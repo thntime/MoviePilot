@@ -17,6 +17,10 @@ AIR_SEARCH_WINDOW_HOURS = 48
 # 取 15 分钟与调度器 5 分钟的扫描粒度对齐
 AIR_SEARCH_RETRY_MINUTES = 15
 
+# 周几兜底窗口（小时）：只在「一集都不缺」时用来兜住 TMDB 没及时更新的情况，
+# 开得越短越不容易在同一集上反复空搜
+AIR_SEARCH_WEEKDAY_WINDOW_HOURS = 2
+
 # 播出时刻的合法形态：24 小时制两位数字
 _AIR_TIME_SEPARATOR = ":"
 
@@ -76,16 +80,16 @@ def parse_air_weekdays(value: Optional[str]) -> tuple[int, ...]:
     return tuple(sorted(numbers))
 
 
-def season_air_dates(info: Any, season: Optional[int]) -> tuple[str, ...]:
+def season_air_dates(info: Any, season: Optional[int]) -> tuple[tuple[int, str], ...]:
     """
-    取某一季各集的播出日期文本。
+    取某一季各集的集号与播出日期。
 
-    只读取识别结果里的分集日期，不做日期比较；未来集的过滤交给窗口判定，
-    这样调用方拿到的是原样事实，判定口径集中在一处。
+    只读取识别结果里的分集事实，不做日期比较；未来集的过滤与「是否已入库」
+    的差集都交给窗口判定，这样调用方拿到的是原样事实，判定口径集中在一处。
 
     :param info: 识别出的媒体信息，需要带 season_info
     :param season: 目标季号；为空时返回空元组
-    :return: 该季各集的 air_date 文本
+    :return: 该季各集的 (集号, air_date 文本)，缺集号或日期的集跳过
     """
     if season is None or info is None:
         return ()
@@ -98,14 +102,19 @@ def season_air_dates(info: Any, season: Optional[int]) -> tuple[str, ...]:
                 continue
         except (TypeError, ValueError):
             continue
-        dates: list[str] = []
+        episodes: list[tuple[int, str]] = []
         for episode in season_info.get("episodes") or ():
             if not isinstance(episode, dict):
                 continue
             air_date = episode.get("air_date")
-            if air_date:
-                dates.append(str(air_date))
-        return tuple(dates)
+            episode_number = episode.get("episode_number")
+            if not air_date or episode_number is None:
+                continue
+            try:
+                episodes.append((int(episode_number), str(air_date)))
+            except (TypeError, ValueError):
+                continue
+        return tuple(episodes)
     return ()
 
 
@@ -122,24 +131,84 @@ def _parse_air_date(value: str) -> Optional[date]:
         return None
 
 
-def _latest_aired_date(air_dates: Optional[Sequence[str]], today: date) -> Optional[date]:
+def pending_episode_dates(
+    air_dates: Optional[Sequence[tuple[int, str]]],
+    today: date,
+    aired_episodes: Optional[Sequence[int]] = None,
+    downloaded_episodes: Optional[Sequence[int]] = None,
+) -> tuple[tuple[int, date], ...]:
     """
-    取不晚于今天的最新播出日期。
+    取「已播出但尚未入库」的集，返回 (集号, 播出日期)。
 
-    未来日期属于尚未播出的集，不能作为触发点，因此在这里统一滤掉。
+    已播出优先用权威的已播出集号（由识别结果按分集日期或 last_episode_to_air 推断）；
+    拿不到时退回「播出日期不晚于今天」。已入库取订阅的 note（提交下载即记账）。
+    note 为空表示一集都没入库，不能当成「全部已入库」，否则新订阅永远不搜。
 
-    :param air_dates: 该季各集的播出日期文本
+    :param air_dates: 该季各集的 (集号, 播出日期文本)
     :param today: 本地今天
-    :return: 最新已播出日期，没有可用日期时为 None
+    :param aired_episodes: 已播出的集号；为空时按日期判断
+    :param downloaded_episodes: 已入库（已提交下载）的集号
+    :return: 待搜集的 (集号, 播出日期)
     """
-    latest: Optional[date] = None
-    for value in air_dates or ():
-        parsed = _parse_air_date(value)
-        if parsed is None or parsed > today:
+    aired = {int(item) for item in (aired_episodes or ())}
+    downloaded = {int(item) for item in (downloaded_episodes or ())}
+    pending: list[tuple[int, date]] = []
+    for item in air_dates or ():
+        try:
+            number, value = item
+            number = int(number)
+        except (TypeError, ValueError):
             continue
-        if latest is None or parsed > latest:
-            latest = parsed
-    return latest
+        parsed = _parse_air_date(str(value))
+        if parsed is None:
+            continue
+        if aired:
+            if number not in aired:
+                continue
+        elif parsed > today:
+            continue
+        if number in downloaded:
+            continue
+        pending.append((number, parsed))
+    return tuple(pending)
+
+
+def _has_usable_air_date(air_dates: Optional[Sequence[tuple[int, str]]]) -> bool:
+    """
+    判断分集日期里是否存在至少一个可解析的日期。
+
+    用来区分「拿不到播出信息」与「拿到了但一集都不缺」：前者要放行，
+    后者必须关窗，否则脏数据会让订阅永久不搜。
+
+    :param air_dates: 该季各集的 (集号, 播出日期文本)
+    :return: 是否有可用日期
+    """
+    for item in air_dates or ():
+        try:
+            _, value = item
+        except (TypeError, ValueError):
+            continue
+        if _parse_air_date(str(value)) is not None:
+            return True
+    return False
+
+
+def _parse_update_time(value: Optional[str]) -> Optional[datetime]:
+    """
+    把订阅的 last_update 文本解析为本地朴素时间。
+
+    写入方用本地时钟格式化，历史值也可能带时区；统一换算到本地时钟再比较，
+    无法解析时返回 None，由调用方按「还没搜到」处理。
+
+    :param value: last_update 文本
+    :return: 本地朴素时间，无法解析时为 None
+    """
+    if not value:
+        return None
+    try:
+        return _local_naive(datetime.fromisoformat(value.strip()))
+    except (AttributeError, TypeError, ValueError):
+        return None
 
 
 def _latest_weekday_trigger(
@@ -184,12 +253,41 @@ def _within_window(now: datetime, trigger: Optional[datetime], window_hours: int
     return trigger <= now < trigger + timedelta(hours=window_hours)
 
 
+def _weekday_window_open(
+    now: datetime,
+    trigger: Optional[datetime],
+    last_update: Optional[str],
+) -> bool:
+    """
+    判断周几兜底窗口是否打开。
+
+    周几兜底只在「一集都不缺」时用来兜住 TMDB 没及时更新的情况，因此窗口很短；
+    触发点之后已经入库过就关掉，否则会在同一集上反复空搜。
+
+    :param now: 本地朴素当前时间
+    :param trigger: 最近一次周几触发点；为空表示未配置周几
+    :param last_update: 订阅最后入库时间文本
+    :return: 是否允许本轮搜索
+    """
+    if not _within_window(now, trigger, AIR_SEARCH_WEEKDAY_WINDOW_HOURS):
+        return False
+    updated = _parse_update_time(last_update)
+    if updated is None:
+        # 还没入库过，或时间不可解析：按「还没搜到」放行，漏集代价高于多搜
+        return True
+    assert trigger is not None
+    return updated < trigger
+
+
 def air_search_window_open(
     now: datetime,
-    air_dates: Optional[Sequence[str]],
+    air_dates: Optional[Sequence[tuple[int, str]]],
     weekdays: Optional[str],
     air_time: Optional[str],
     window_hours: int = AIR_SEARCH_WINDOW_HOURS,
+    aired_episodes: Optional[Sequence[int]] = None,
+    downloaded_episodes: Optional[Sequence[int]] = None,
+    last_update: Optional[str] = None,
 ) -> bool:
     """
     判断定时搜索此刻是否允许放行。
@@ -197,16 +295,20 @@ def air_search_window_open(
     规则按「宁可多搜、不可漏搜」排序：
 
     1. 没配播出时刻，说明订阅没启用播出窗口，直接放行。
-    2. 日历来源：取已播出集里最新的播出日期，触发点为该日播出时刻。
-    3. 周几来源：取最近一次「配置周几 + 播出时刻」，用于兜底日历日期不准或缺失。
-    4. 两个来源取并集，任一落在窗口内即放行。
-    5. 两个来源都没有可用证据时放行，避免因为拿不到播出信息而永久不搜。
+    2. 日历来源：只看「已播出但尚未入库」的集，取其中最新的播出日期作为触发点。
+       这一条就是「搜到就停」——这一集入库后待搜集为空，窗口立刻关。
+    3. 周几来源：仅在待搜集为空时兜底，用来兜住 TMDB 没及时更新的情况；
+       窗口只有 2 小时，且触发点之后已入库就关。
+    4. 完全拿不到播出信息（没有任何分集日期、也没配周几）时放行，避免永久不搜。
 
     :param now: 当前时间，可带时区；带时区时按服务器本地时区换算
-    :param air_dates: 该季已播出集的播出日期文本，顺序不限
+    :param air_dates: 该季各集的 (集号, 播出日期文本)
     :param weekdays: 兜底周几文本，逗号分隔的 ISO 周号 1-7
     :param air_time: 播出日当天的更新时刻 HH:MM
-    :param window_hours: 触发点之后放开搜索的小时数
+    :param window_hours: 日历触发点之后放开搜索的小时数
+    :param aired_episodes: 已播出的集号；为空时按播出日期判断
+    :param downloaded_episodes: 已入库（已提交下载）的集号
+    :param last_update: 订阅最后入库时间文本，用于判断周几触发点之后是否已搜到
     :return: 是否允许本轮定时搜索
     """
     parsed_time = parse_air_time(air_time)
@@ -215,14 +317,16 @@ def air_search_window_open(
 
     local_now = _local_naive(now)
     today = local_now.date()
-    latest_date = _latest_aired_date(air_dates, today)
+    pending = pending_episode_dates(air_dates, today, aired_episodes, downloaded_episodes)
+    latest_date = max((day for _, day in pending), default=None)
     calendar_trigger = datetime.combine(latest_date, parsed_time) if latest_date else None
     weekday_trigger = _latest_weekday_trigger(local_now, parse_air_weekdays(weekdays), parsed_time)
 
-    if calendar_trigger is None and weekday_trigger is None:
-        # 没有播出日期也没有兜底周几：拿不到证据时放行，漏集代价高于多搜
+    if not _has_usable_air_date(air_dates) and weekday_trigger is None:
+        # 没有任何可用播出信息：拿不到证据时放行，漏集代价高于多搜
         return True
 
-    return _within_window(local_now, calendar_trigger, window_hours) or _within_window(
-        local_now, weekday_trigger, window_hours
-    )
+    if _within_window(local_now, calendar_trigger, window_hours):
+        return True
+    # 周几兜底只在「一集都不缺」时生效：还有待搜集时按日历口径判定，避免绕过 48 小时止损
+    return not pending and _weekday_window_open(local_now, weekday_trigger, last_update)

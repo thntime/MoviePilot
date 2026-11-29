@@ -64,6 +64,7 @@ from app.chain.subscribe.searchtask import (
     retry_at_after,
     subscription_search_cancelled,
 )
+from app.domain.aired import aired_seasons
 from app.domain.airwindow import air_search_window_open, season_air_dates
 from app.domain.context import (
     Context,
@@ -1033,7 +1034,8 @@ class SubscribeSearchOwner(_SubscribeSearchQueueOwner):
         """
         if subscribe.type != MediaType.TV.value or not subscribe.air_search_time:
             return True
-        air_dates: tuple[str, ...] = ()
+        air_dates: tuple[tuple[int, str], ...] = ()
+        aired_episodes: tuple[int, ...] = ()
         try:
             meta = build_subscribe_meta(subscribe)
             mediainfo = MediaChain().recognize_media(
@@ -1043,6 +1045,16 @@ class SubscribeSearchOwner(_SubscribeSearchQueueOwner):
                 episode_group=subscribe.episode_group,
             )
             air_dates = season_air_dates(mediainfo, subscribe.season)
+            target_season = subscribe.season
+            if target_season is not None:
+                aired_episodes = next(
+                    (
+                        episodes
+                        for number, episodes in aired_seasons(mediainfo, include_fallback=False)
+                        if number == int(target_season)
+                    ),
+                    (),
+                )
         except Exception as error:
             logger.warning(f"订阅《{subscribe.name}》播出日期读取失败，本轮按放行处理：{error}")
         allowed = air_search_window_open(
@@ -1050,6 +1062,9 @@ class SubscribeSearchOwner(_SubscribeSearchQueueOwner):
             air_dates,
             subscribe.air_search_weekdays,
             subscribe.air_search_time,
+            aired_episodes=aired_episodes,
+            downloaded_episodes=subscribe.note,
+            last_update=subscribe.last_update,
         )
         if not allowed:
             logger.debug(f"订阅《{subscribe.name}》未到播出窗口，本轮定时搜索跳过")

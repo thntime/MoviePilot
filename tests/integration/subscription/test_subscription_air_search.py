@@ -53,13 +53,16 @@ def _subscribe(**overrides) -> SubscriptionSnapshot:
 
 def _mediainfo(*air_dates: str) -> SimpleNamespace:
     """
-    构造带指定播出日期的识别结果。
+    构造带指定播出日期的识别结果，集号按顺序从 1 开始。
     """
     return SimpleNamespace(
         season_info=[
             {
                 "season_number": 1,
-                "episodes": [{"air_date": value} for value in air_dates],
+                "episodes": [
+                    {"episode_number": index, "air_date": value}
+                    for index, value in enumerate(air_dates, start=1)
+                ],
             }
         ]
     )
@@ -138,13 +141,40 @@ def test_recognition_returning_nothing_allows_search(monkeypatch) -> None:
     assert chain._load_search_subscriptions(None, None, "R", scheduled_interval=1) == [subscribe]
 
 
-def test_weekday_fallback_opens_window_without_calendar(monkeypatch) -> None:
+def test_weekday_fallback_closed_after_last_update(monkeypatch) -> None:
     """
-    日历没有可用日期时，配置的兜底周几仍可打开窗口。
+    周几触发点之后已经入库过时兜底窗口关闭，不再空搜。
     """
-    weekday = date.today().isoweekday()
-    subscribe = _subscribe(air_search_time="00:00", air_search_weekdays=str(weekday))
-    _patch_recognize(monkeypatch, _mediainfo())
+    today = date.today()
+    subscribe = _subscribe(
+        air_search_time="00:00",
+        air_search_weekdays=str(today.isoweekday()),
+        note=[1],
+        last_update=f"{today.isoformat()} 01:00:00",
+    )
+    _patch_recognize(monkeypatch, _mediainfo("2020-01-01"))
+    chain = _chain([subscribe])
+
+    assert chain._load_search_subscriptions(None, None, "R", scheduled_interval=1) == []
+
+
+def test_downloaded_latest_episode_closes_window(monkeypatch) -> None:
+    """
+    最新一集已入库时窗口关闭，该订阅本轮不进入搜索。
+    """
+    subscribe = _subscribe(air_search_time="00:00", note=[1])
+    _patch_recognize(monkeypatch, _mediainfo(date.today().isoformat()))
+    chain = _chain([subscribe])
+
+    assert chain._load_search_subscriptions(None, None, "R", scheduled_interval=1) == []
+
+
+def test_undownloaded_latest_episode_keeps_window_open(monkeypatch) -> None:
+    """
+    最新一集还没入库时窗口保持打开，该订阅继续进入搜索。
+    """
+    subscribe = _subscribe(air_search_time="00:00", note=[])
+    _patch_recognize(monkeypatch, _mediainfo(date.today().isoformat()))
     chain = _chain([subscribe])
 
     assert chain._load_search_subscriptions(None, None, "R", scheduled_interval=1) == [subscribe]
@@ -333,13 +363,14 @@ def test_schema_rejects_non_text_air_search_fields(payload) -> None:
 @pytest.mark.parametrize("air_time,weekdays,expected", [
     ("11:00", None, False),
     (None, None, True),
-    ("11:00", "1,2,3,4,5,6,7", True),
+    ("11:00", "1,2,3,4,5,6,7", False),
 ])
 def test_air_search_allowed_matrix(monkeypatch, air_time, weekdays, expected) -> None:
     """
-    门控入口对窗口关、未启用与周几兜底三种形态给出确定结果。
+    门控入口对窗口关、未启用与「待搜集非空 + 周几配置」三种形态给出确定结果。
 
-    第三条覆盖兜底周几：配置了全部周几时，最近一次触发点必定在一天之内，窗口必然打开。
+    第三条覆盖新口径：还有待搜集时按日历判定，周几兜底不参与，
+    所以即使把七个周几全配上，触发点早过 48 小时也仍然关窗。
     """
     subscribe = _subscribe(air_search_time=air_time, air_search_weekdays=weekdays)
     _patch_recognize(monkeypatch, _mediainfo("2020-01-01"))
