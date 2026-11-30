@@ -657,6 +657,9 @@
     "未配置 Follow 订阅用户，跳过刷新": "No Follow subscription users configured, skipping refresh",
     "订阅日历预缓存完成": "Subscription calendar precache completed",
     "订阅活动暂时不可用": "Subscription activity is temporarily unavailable",
+    "起始时间和截止时间必须成对提供，且不能与最近天数同时使用": "Start time and end time must be provided together and cannot be combined with recent days",
+    "起始时间和截止时间必须包含时区": "Start time and end time must include a timezone",
+    "截止时间必须晚于起始时间": "End time must be later than start time",
     "TMDB 链接查找服务尚未就绪": "TMDB link lookup is not ready yet",
     "同时查找的条目过多，请稍后重试": "Too many lookups are in progress, please try again later",
     "查找 TMDB 链接失败，请稍后重试": "Failed to look up the TMDB link, please try again later",
@@ -704,7 +707,10 @@
     "网盘站点不支持该能力": "Netdisk sites do not support this capability",
     "只支持删除本地文件": "Only local files can be deleted",
     "路径不在下载目录内，已拒绝删除": "The path is not inside the download directory, so deletion was rejected",
-    "文件不存在或删除失败": "The file does not exist or could not be deleted"
+    "文件不存在或删除失败": "The file does not exist or could not be deleted",
+    "媒体服务器账号绑定已失效，请重新绑定": "The media server account binding has expired. Please bind the account again.",
+    "请先绑定有效的媒体服务器账号": "Please bind a valid media server account first.",
+    "媒体服务器未确认修改，请检查账号权限与服务支持": "The media server did not confirm the change. Please check account permissions and server support."
   },
   "message_patterns": [
     {

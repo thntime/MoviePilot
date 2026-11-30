@@ -1,0 +1,43 @@
+"""
+本地发布版本递增规则的单元测试。
+"""
+
+from pathlib import Path
+
+import pytest
+
+from scripts import bump_version
+
+
+@pytest.mark.parametrize(
+    ("current", "upstream", "expected"),
+    [
+        ("3.2.15.8", "3.2.17", "3.2.17.0"),
+        ("3.2.17", "3.2.17", "3.2.17.0"),
+        ("3.2.17.0", "3.2.17", "3.2.17.1"),
+        ("3.2.17.3", "3.2.18", "3.2.18.0"),
+    ],
+)
+def test_next_version_follows_upstream_rules(current: str, upstream: str, expected: str) -> None:
+    """
+    上游前三段变化时归零，相同时从 0 开始或递增小版本。
+    """
+    assert bump_version.next_version(current, upstream) == expected
+
+
+def test_write_version_keeps_both_fields_in_sync(tmp_path: Path) -> None:
+    """
+    写回时 APP_VERSION 与 FRONTEND_VERSION 使用同一版本，其余内容不变。
+    """
+    version_file = tmp_path / "version.py"
+    version_file.write_text(
+        '"""\n声明发布版本。\n"""\n\nAPP_VERSION = \'v3.2.17\'\nFRONTEND_VERSION = \'v3.2.17\'\n',
+        encoding="utf-8",
+    )
+
+    bump_version.write_version(version_file, "3.2.17.0")
+
+    text = version_file.read_text(encoding="utf-8")
+    assert "APP_VERSION = 'v3.2.17.0'" in text
+    assert "FRONTEND_VERSION = 'v3.2.17.0'" in text
+    assert '"""' in text
