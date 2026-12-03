@@ -20,6 +20,7 @@ from app.application.history.retry import (
     is_skip_action,
 )
 from app.application.netdisk.download_verify import record_for_result, verify_downloaded_content
+from app.application.storage import StorageSnapshot
 from app.application.transfer.history import history_file_fingerprint
 from app.application.transfer.workflow import (
     TransferAdmission,
@@ -54,6 +55,57 @@ from .request import (
     _TransferSubmissionCollector,
     build_transfer_preview_item,
 )
+
+
+def _bind_transfer_request_storage(
+        *, fileitem: FileItem, target_directory: Optional[TransferDirectoryConf], target_storage: Optional[str],
+        cleanup_dest_fileitem: Optional[FileItem], selected_fileitems: Optional[list[FileItem]], recovery: bool,
+) -> tuple[Optional[StorageSnapshot], FileItem, Optional[TransferDirectoryConf], Optional[str], Optional[FileItem], Optional[list[FileItem]]]:
+    """
+    在扫描之前一次固定新请求的全部账号，旧恢复入口原样返回冻结引用。
+
+    :param fileitem: 请求根文件项
+    :param target_directory: 显式选择的目录配置
+    :param target_storage: 显式选择的目标存储
+    :param cleanup_dest_fileitem: 重整时待清理的旧目标
+    :param selected_fileitems: 同批显式选择的文件
+    :param recovery: 是否恢复既有持久任务
+    :return: 无凭据身份快照与独立绑定后的请求参数
+    """
+    if recovery:
+        return None, fileitem, target_directory, target_storage, cleanup_dest_fileitem, selected_fileitems
+    snapshot = StorageSnapshot.capture()
+    return (
+        snapshot, snapshot.bind_fileitem(fileitem),
+        snapshot.bind_directory(target_directory) if target_directory is not None else None,
+        snapshot.get_id(target_storage) if target_storage else target_storage,
+        snapshot.bind_fileitem(cleanup_dest_fileitem) if cleanup_dest_fileitem is not None else None,
+        [snapshot.bind_fileitem(item) for item in selected_fileitems] if selected_fileitems is not None else None,
+    )
+
+
+def _bind_transfer_candidate_storage(
+        candidates: List[Tuple[FileItem, bool]], snapshot: Optional[StorageSnapshot],
+) -> List[Tuple[FileItem, bool]]:
+    """
+    将扫描期间产生的旧插件文件视图绑定到入口账号，恢复候选保持原对象。
+
+    :param candidates: 文件项及蓝光目录标记
+    :param snapshot: 新请求入口快照；恢复任务为 None
+    :return: 账号已经固定的候选列表
+    """
+    return [(snapshot.bind_fileitem(item), bluray) for item, bluray in candidates] if snapshot is not None else candidates
+
+
+def _bind_transfer_workflow_task_storage(task: TransferTask, snapshot: Optional[StorageSnapshot]) -> None:
+    """
+    在生成持久输入前绑定新任务，恢复任务不读取或应用当前配置。
+
+    :param task: 本批候选构建的工作项
+    :param snapshot: 新请求入口快照；恢复任务为 None
+    """
+    if snapshot is not None:
+        task.bind_storage_identity(snapshot)
 
 
 def _normalize_transfer_identity(
@@ -835,6 +887,12 @@ class TransferWorkflowOwner(_TransferOwnerBase):
             整理轮询对只选中部分文件的任务经 ``_execute_transfer`` 提供，公开的 ``do_transfer`` 不接收此参数
         返回：成功标识，错误信息
         """
+        (storage_snapshot, fileitem, target_directory, target_storage,
+         cleanup_dest_fileitem, selected_fileitems) = _bind_transfer_request_storage(
+            fileitem=fileitem, target_directory=target_directory, target_storage=target_storage,
+            cleanup_dest_fileitem=cleanup_dest_fileitem, selected_fileitems=selected_fileitems,
+            recovery=recovery_admission is not None,
+        )
         selected_music_album: Optional[MusicAlbumInfo]
         if isinstance(mediainfo, MusicAlbumInfo):
             selected_music_album = mediainfo
@@ -906,6 +964,7 @@ class TransferWorkflowOwner(_TransferOwnerBase):
         except OperationInterrupted:
             return submission.result(False, [f"{fileitem.name} 已取消"], preview=False, preview_items=[])
 
+        file_items = _bind_transfer_candidate_storage(file_items, storage_snapshot)
         if not file_items:
             return _empty_candidates_result(
                 fileitem=fileitem,
@@ -915,9 +974,12 @@ class TransferWorkflowOwner(_TransferOwnerBase):
                 matched_episode_format_template=matched_episode_format_template,
             )
 
-        file_items = self._filter_manual_transfer_history(file_items, bool(manual and skip_success), submission.record_history_skip)
+        file_items = self._filter_manual_transfer_history(
+            file_items, bool(manual and skip_success), submission.record_history_skip, storage_snapshot=storage_snapshot,
+        )
         file_items = self._filter_automatic_pending_transfers(
             file_items, not (manual or preview or recovery_admission), submission.record,
+            storage_snapshot=storage_snapshot,
         )
         if not file_items:
             return submission.result(True, [], preview=bool(preview), preview_items=[])
@@ -996,6 +1058,7 @@ class TransferWorkflowOwner(_TransferOwnerBase):
                 selected_music_track_map=selected_music_track_map,
                 submission=submission,
                 music_target_path=music_target_path,
+                storage_snapshot=storage_snapshot,
             )
         except OperationInterrupted:
             return submission.result(False, [f"{fileitem.name} 已取消"], preview=False, preview_items=[])
@@ -1023,6 +1086,8 @@ class TransferWorkflowOwner(_TransferOwnerBase):
             fileitems: List[Tuple[FileItem, bool]],
             enabled: bool,
             record_skipped: Callable[[FileItem, Literal["skipped"], str], None],
+            *,
+            storage_snapshot: Optional[StorageSnapshot] = None,
     ) -> List[Tuple[FileItem, bool]]:
         """
         自动发现跳过已有持久任务的源文件，同批未准入成员继续规划。
@@ -1030,15 +1095,18 @@ class TransferWorkflowOwner(_TransferOwnerBase):
         :param fileitems: 本轮已收集的精确文件项
         :param enabled: 自动新任务时启用；手动、预览及明确恢复保留原入口
         :param record_skipped: 记录本次发现跳过，不声称原任务已经完成
+        :param storage_snapshot: 本轮请求的首项别名表；旧调用未提供时只查原身份
         :return: 尚无持久任务的候选；不重写原任务或建立新恢复流程
         """
         if not enabled:
             return fileitems
         candidates = []
         for fileitem, bluray_dir in fileitems:
-            task_id = self.transfer_admission_repository.get_task_id_by_identity(
-                storage=fileitem.storage or "local", src_path=fileitem.path,
-            )
+            storage = fileitem.storage or "local"
+            aliases = storage_snapshot.get_aliases(storage) if storage_snapshot else (storage,)
+            task_id = next((task_id for alias in aliases if (
+                task_id := self.transfer_admission_repository.get_task_id_by_identity(storage=alias, src_path=fileitem.path)
+            )), None)
             if task_id:
                 message = "源文件已有持久整理任务，由原任务继续处理"
                 record_skipped(fileitem, "skipped", message)
@@ -1096,6 +1164,7 @@ class TransferWorkflowOwner(_TransferOwnerBase):
         selected_music_track_map: dict[str, MusicInfo],
         submission: _TransferSubmissionCollector,
         music_target_path: Optional[Path] = None,
+        storage_snapshot: Optional[StorageSnapshot] = None,
     ) -> Tuple[List[TransferTask], bool, List[str], int, set[Tuple[str, str]]]:
         """
         从冻结候选构建任务，并集中执行历史去重与 持久化 绑定。
@@ -1146,6 +1215,7 @@ class TransferWorkflowOwner(_TransferOwnerBase):
                         fileitem=file_item,
                         transfer_history_oper=transfer_history_oper,
                         include_move_dest=bool(manual and reorganize),
+                        storage_aliases=storage_snapshot.get_aliases(file_item.storage or "local") if storage_snapshot else (),
                     )
                     if transferd:
                         should_reorganize = manual and (reorganize or not transferd.status)
@@ -1169,6 +1239,7 @@ class TransferWorkflowOwner(_TransferOwnerBase):
                             state, message = self._delete_manual_transfer_history(
                                 history=transferd,
                                 transfer_history_oper=transfer_history_oper,
+                                storage_snapshot=storage_snapshot,
                             )
                             if not state:
                                 submission.record(file_item, "failed", message)
@@ -1286,6 +1357,7 @@ class TransferWorkflowOwner(_TransferOwnerBase):
                     preview=preview,
                 )
                 cleanup_intent = cleanup_dest_fileitem if not preview and not cleanup_intent_assigned else None
+                _bind_transfer_workflow_task_storage(transfer_task, storage_snapshot)
                 transfer_task.bind_planning_input(
                     self._build_music_planning_input(transfer_task, music_batch_context, cleanup_intent,
                                                     music_release_regions, music_release_scripts,

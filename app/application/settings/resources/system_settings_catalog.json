@@ -72,7 +72,7 @@
       "source_file": "app/runtime/config.py"
     },
     "AI_RECOMMEND_ENABLED": {
-      "description": "是否启用AI推荐（含网盘候选试用）",
+      "description": "是否启用AI推荐",
       "group": "ai_agent",
       "source_file": "app/runtime/config.py"
     },
@@ -937,8 +937,18 @@
       "source_file": "app/runtime/config.py"
     },
     "MP_SERVER_HOST": {
-      "description": "服务器地址，对应 https://github.com/thntime/MoviePilot-Server 项目",
+      "description": "服务器地址，对应 https://github.com/jxxghp/MoviePilot-Server 项目",
       "group": "services",
+      "source_file": "app/runtime/config.py"
+    },
+    "MUSIC_ARTIST_CANONICAL_NAME": {
+      "description": "是否在音乐整理前按 MusicBrainz 规范艺名统一艺术家和专辑艺术家",
+      "group": "music",
+      "source_file": "app/runtime/config.py"
+    },
+    "MUSIC_ARTIST_NAME_FALLBACK": {
+      "description": "MusicBrainz 规范名为非汉字、非拉丁文字时的别名显示策略：zh_then_latin先中文、latin_then_zh先拉丁、none保留规范名",
+      "group": "music",
       "source_file": "app/runtime/config.py"
     },
     "MUSIC_COVER_FILE_PATTERNS": {
@@ -1019,6 +1029,26 @@
     "PACKAGE_CACHE_ROOT": {
       "description": "pip/uv 包下载缓存根目录，留空时使用配置目录下的 .cache",
       "group": "cache",
+      "source_file": "app/runtime/config.py"
+    },
+    "PASSKEY_NATIVE_ANDROID_ORIGIN": {
+      "description": "原生 Passkey Android 客户端允许的 android:apk-key-hash Origin；逗号分隔用于签名身份轮换",
+      "group": "security",
+      "source_file": "app/runtime/config.py"
+    },
+    "PASSKEY_NATIVE_HARMONY_ORIGIN": {
+      "description": "原生 Passkey HarmonyOS 客户端允许的 WebAuthn Origin；逗号分隔用于签名身份轮换",
+      "group": "security",
+      "source_file": "app/runtime/config.py"
+    },
+    "PASSKEY_NATIVE_INSTANCE_URLS": {
+      "description": "原生 Passkey 允许的实例入口，逗号分隔；APP_DOMAIN 自动加入，额外填写内网地址或反代子路径",
+      "group": "security",
+      "source_file": "app/runtime/config.py"
+    },
+    "PASSKEY_NATIVE_IOS_ORIGIN": {
+      "description": "原生 Passkey iOS 客户端允许的 WebAuthn Origin；逗号分隔用于签名身份轮换",
+      "group": "security",
       "source_file": "app/runtime/config.py"
     },
     "PASSKEY_REQUIRE_UV": {
@@ -1523,94 +1553,9 @@
       "enum_name": "MountedLocalDiskDeleteEmptyDirs",
       "source_file": "app/schemas/types.py"
     },
-    "NetdiskAutoTransferEnabled": {
-      "description": "网盘自动转存开关",
-      "enum_name": "NetdiskAutoTransferEnabled",
-      "source_file": "app/schemas/types.py"
-    },
-    "NetdiskDownloadBufferSize": {
-      "description": "网盘下载读缓冲大小（字节）",
-      "enum_name": "NetdiskDownloadBufferSize",
-      "source_file": "app/schemas/types.py"
-    },
-    "NetdiskDownloadRetries": {
-      "description": "网盘分片重试次数",
-      "enum_name": "NetdiskDownloadRetries",
-      "source_file": "app/schemas/types.py"
-    },
-    "NetdiskDownloadSpeedLimit": {
-      "description": "网盘全局限速（字节/秒，0 表示不限）",
-      "enum_name": "NetdiskDownloadSpeedLimit",
-      "source_file": "app/schemas/types.py"
-    },
-    "NetdiskDownloadThreads": {
-      "description": "网盘下载默认并发连接数",
-      "enum_name": "NetdiskDownloadThreads",
-      "source_file": "app/schemas/types.py"
-    },
-    "NetdiskEnabledPlatforms": {
-      "description": "网盘平台启用集合：未配置表示全部启用，空列表表示全部禁用",
-      "enum_name": "NetdiskEnabledPlatforms",
-      "source_file": "app/schemas/types.py"
-    },
-    "NetdiskLinkRefreshSeconds": {
-      "description": "网盘直链刷新节流（秒）",
-      "enum_name": "NetdiskLinkRefreshSeconds",
-      "source_file": "app/schemas/types.py"
-    },
-    "NetdiskMaxConcurrentDownloads": {
-      "description": "网盘全局同时运行的任务槽上限",
-      "enum_name": "NetdiskMaxConcurrentDownloads",
-      "source_file": "app/schemas/types.py"
-    },
-    "NetdiskMaxConcurrentFiles": {
-      "description": "网盘单任务最大并发下载文件数",
-      "enum_name": "NetdiskMaxConcurrentFiles",
-      "source_file": "app/schemas/types.py"
-    },
-    "NetdiskMultiSourceEnabled": {
-      "description": "网盘多账号多源开关",
-      "enum_name": "NetdiskMultiSourceEnabled",
-      "source_file": "app/schemas/types.py"
-    },
-    "NetdiskProbeBudgetSeconds": {
-      "description": "网盘有效性检查总预算（秒）",
-      "enum_name": "NetdiskProbeBudgetSeconds",
-      "source_file": "app/schemas/types.py"
-    },
-    "NetdiskProbeConcurrency": {
-      "description": "网盘有效性检查并发数",
-      "enum_name": "NetdiskProbeConcurrency",
-      "source_file": "app/schemas/types.py"
-    },
-    "NetdiskProbeLimit": {
-      "description": "网盘单次搜索最多检查候选数",
-      "enum_name": "NetdiskProbeLimit",
-      "source_file": "app/schemas/types.py"
-    },
-    "NetdiskShortDramaMaxDuration": {
-      "description": "网盘短剧判定：平均每集时长上限（秒）",
-      "enum_name": "NetdiskShortDramaMaxDuration",
-      "source_file": "app/schemas/types.py"
-    },
-    "NetdiskShortDramaMaxSize": {
-      "description": "网盘短剧判定：平均每集大小上限（MB）",
-      "enum_name": "NetdiskShortDramaMaxSize",
-      "source_file": "app/schemas/types.py"
-    },
-    "NetdiskSlowPreemptEnabled": {
-      "description": "网盘慢连接抢占开关",
-      "enum_name": "NetdiskSlowPreemptEnabled",
-      "source_file": "app/schemas/types.py"
-    },
-    "NetdiskSlowPreemptMinAge": {
-      "description": "网盘慢连接判定时长（秒）",
-      "enum_name": "NetdiskSlowPreemptMinAge",
-      "source_file": "app/schemas/types.py"
-    },
-    "NetdiskSlowPreemptMinBps": {
-      "description": "网盘慢连接判定阈值（字节/秒）",
-      "enum_name": "NetdiskSlowPreemptMinBps",
+    "NativePasskeyInstanceUrls": {
+      "description": "管理员在官方 App 中明确确认的原生通行密钥实例入口",
+      "enum_name": "NativePasskeyInstanceUrls",
       "source_file": "app/schemas/types.py"
     },
     "NotificationClearBefore": {

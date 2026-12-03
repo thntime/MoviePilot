@@ -19,7 +19,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 # 与对应 SKILL.md 同步维护，重新生成不能回退用户同步所需的版本。
 MOVIEPILOT_API_SKILL_VERSION = "81"
-DATABASE_OPERATION_SKILL_VERSION = "20"
+DATABASE_OPERATION_SKILL_VERSION = "21"
 
 
 DATABASE_TABLE_GUIDES: dict[str, tuple[str, str, str]] = {
@@ -88,10 +88,22 @@ DATABASE_TABLE_GUIDES: dict[str, tuple[str, str, str]] = {
         "Checking library presence, server/library/path placement, and season information.",
         "This is a rebuildable projection; writes and cleanup belong to media-server synchronization.",
     ),
+    "mcpapikey": (
+        "Stores per-user personal MCP API key metadata, expiry, last-used timestamp, and SHA-256 digests; "
+        "raw secrets are never stored and credentials are restricted to MCP endpoints.",
+        "Authorized diagnostics of a user's MCP key ownership, expiry, or revocation status without disclosing digests.",
+        "Security-sensitive; create or revoke only through the authenticated /api/v1/mcp/keys API. "
+        "Never insert keys, extend expiry, change ownership, or copy digests into login credentials.",
+    ),
     "message": (
         "Stores inbound and outbound messages, channels, content, attachments, users, and timestamps.",
         "Paging notification history, distinguishing direction, or tracing duplicates by source.",
         "Written by messaging and notification services; clean it through the message API or retention job.",
+    ),
+    "musicartistalias": (
+        "Stores MusicBrainz artist IDs, canonical names, confirmed source-name or alias mappings, alias locale/type/primary metadata, and an optional manual display-name override.",
+        "Checking whether a previously seen music artist name already resolves to one MusicBrainz identity.",
+        "Written by optional artist-name normalization during music transfer; preserve ambiguous names and never merge identities by alias text alone. A manual display_name override applies to one MusicBrainz artist.",
     ),
     "outboxmessage": (
         "Stores externally visible side-effect intents committed atomically with business transactions.",

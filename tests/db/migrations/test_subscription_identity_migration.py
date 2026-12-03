@@ -87,13 +87,16 @@ def test_identity_upgrade_chain_preserves_plugin_installation_snapshot(monkeypat
     config = Config()
     config.set_main_option("script_location", "database")
     script = ScriptDirectory.from_config(config)
-    assert script.get_heads() == ["c3f8a1d6e2b4"]
+    assert script.get_heads() == ["f2b8d4a6c1e9"]
+    assert script.get_revision("f2b8d4a6c1e9").down_revision == ("c3f8a1d6e2b4", "c3e8b5a1d942")
     assert script.get_revision("c3f8a1d6e2b4").down_revision == "b7e1c4a9d2f3"
     assert script.get_revision("b7e1c4a9d2f3").down_revision == "4c02986bd95d"
     assert script.get_revision("4c02986bd95d").down_revision == ("a3d7f1c85b42", "c4e8f1a29b03")
     assert script.get_revision("a3d7f1c85b42").down_revision == "c9e5a1f7b3d2"
     assert script.get_revision("c9e5a1f7b3d2").down_revision == "d8a4c6e29170"
-    assert script.get_revision("c4e8f1a29b03").down_revision == "d8a4c6e29170"
+    assert script.get_revision("c3e8b5a1d942").down_revision == "a6d9e4c2b731"
+    assert script.get_revision("a6d9e4c2b731").down_revision == "bd47f1c9e2a6"
+    assert script.get_revision("bd47f1c9e2a6").down_revision == "c4e8f1a29b03"
     assert script.get_revision("c4e8f1a29b03").down_revision == "d8a4c6e29170"
     assert script.get_revision("d8a4c6e29170").down_revision == "b7c1e3d5f9a2"
     assert script.get_revision("b7c1e3d5f9a2").down_revision == "a7383c1d9e20"
