@@ -4807,6 +4807,28 @@
       "timeout_policy": "caller_budget",
       "version": 1
     },
+    "async_search_netdisk_torrents": {
+      "aggregation": "ordered_list_merge",
+      "error_policy": "isolate_provider",
+      "execution": "sync_or_async",
+      "family": "media-discovery",
+      "input_contract": "TorrentSearchRequest",
+      "optional_parameters": [],
+      "plugin_short_circuit": true,
+      "public_to_plugins": true,
+      "required_parameters": [
+        "keyword",
+        "mtype",
+        "page",
+        "site"
+      ],
+      "result_contract": "list[TorrentInfo]",
+      "result_shape": "list",
+      "supports_async": true,
+      "supports_sync": true,
+      "timeout_policy": "caller_budget",
+      "version": 1
+    },
     "async_search_persons": {
       "aggregation": "ordered_list_merge",
       "error_policy": "isolate_provider",
@@ -5420,6 +5442,31 @@
       "timeout_policy": "caller_budget",
       "version": 1
     },
+    "cleanup_orphans": {
+      "aggregation": "first_non_empty",
+      "error_policy": "isolate_provider",
+      "execution": "sync_or_async",
+      "family": "downloader",
+      "input_contract": "NetdiskCleanupRequest",
+      "optional_parameters": [
+        "active_paths",
+        "empty_grace_seconds",
+        "is_transferred",
+        "nonempty_grace_seconds",
+        "record_ttl_seconds"
+      ],
+      "plugin_short_circuit": true,
+      "public_to_plugins": true,
+      "required_parameters": [
+        "download_dirs"
+      ],
+      "result_contract": "dict[str, int]",
+      "result_shape": "any",
+      "supports_async": true,
+      "supports_sync": true,
+      "timeout_policy": "caller_budget",
+      "version": 1
+    },
     "clear_cache": {
       "aggregation": "fan_out",
       "error_policy": "isolate_provider",
@@ -5776,7 +5823,15 @@
       "optional_parameters": [
         "confirmed_selection",
         "custom_words",
+        "download_type",
         "episode_selection",
+        "episode_targets",
+        "media_runtime",
+        "netdisk_platform",
+        "netdisk_share_token",
+        "season",
+        "share_password",
+        "source",
         "user_specified"
       ],
       "plugin_short_circuit": true,
@@ -5833,6 +5888,35 @@
       ],
       "result_contract": "bytes | None",
       "result_shape": "bytes",
+      "supports_async": true,
+      "supports_sync": true,
+      "timeout_policy": "caller_budget",
+      "version": 1
+    },
+    "download_existing": {
+      "aggregation": "first_non_empty",
+      "error_policy": "isolate_provider",
+      "execution": "sync_or_async",
+      "family": "downloader",
+      "input_contract": "DownloadTaskRequest",
+      "optional_parameters": [
+        "category",
+        "downloader",
+        "episodes",
+        "media_runtime",
+        "season",
+        "source",
+        "title"
+      ],
+      "plugin_short_circuit": true,
+      "public_to_plugins": true,
+      "required_parameters": [
+        "account_id",
+        "download_dir",
+        "files"
+      ],
+      "result_contract": "DownloadTaskResult | None",
+      "result_shape": "any",
       "supports_async": true,
       "supports_sync": true,
       "timeout_policy": "caller_budget",
@@ -6642,6 +6726,27 @@
       ],
       "result_contract": "dict[str, Any] | None",
       "result_shape": "mapping",
+      "supports_async": true,
+      "supports_sync": true,
+      "timeout_policy": "caller_budget",
+      "version": 1
+    },
+    "mark_reconciled": {
+      "aggregation": "fan_out",
+      "error_policy": "isolate_provider",
+      "execution": "sync_or_async",
+      "family": "downloader",
+      "input_contract": "NetdiskReconcileHook",
+      "optional_parameters": [
+        "downloader"
+      ],
+      "plugin_short_circuit": false,
+      "public_to_plugins": true,
+      "required_parameters": [
+        "hashs"
+      ],
+      "result_contract": "None",
+      "result_shape": "any",
       "supports_async": true,
       "supports_sync": true,
       "timeout_policy": "caller_budget",
@@ -7922,6 +8027,25 @@
       "timeout_policy": "caller_budget",
       "version": 1
     },
+    "refresh_netdisk_token": {
+      "aggregation": "first_non_empty",
+      "error_policy": "isolate_provider",
+      "execution": "sync_or_async",
+      "family": "site",
+      "input_contract": "SiteTokenRefreshRequest",
+      "optional_parameters": [],
+      "plugin_short_circuit": true,
+      "public_to_plugins": true,
+      "required_parameters": [
+        "site"
+      ],
+      "result_contract": "bool | None",
+      "result_shape": "any",
+      "supports_async": true,
+      "supports_sync": true,
+      "timeout_policy": "caller_budget",
+      "version": 1
+    },
     "refresh_torrents": {
       "aggregation": "ordered_list_merge",
       "error_policy": "isolate_provider",
@@ -8136,6 +8260,28 @@
         "name"
       ],
       "result_contract": "list[MusicArtistInfo]",
+      "result_shape": "list",
+      "supports_async": true,
+      "supports_sync": true,
+      "timeout_policy": "caller_budget",
+      "version": 1
+    },
+    "search_netdisk_torrents": {
+      "aggregation": "ordered_list_merge",
+      "error_policy": "isolate_provider",
+      "execution": "sync_or_async",
+      "family": "media-discovery",
+      "input_contract": "TorrentSearchRequest",
+      "optional_parameters": [],
+      "plugin_short_circuit": true,
+      "public_to_plugins": true,
+      "required_parameters": [
+        "keyword",
+        "mtype",
+        "page",
+        "site"
+      ],
+      "result_contract": "list[TorrentInfo]",
       "result_shape": "list",
       "supports_async": true,
       "supports_sync": true,
@@ -8397,6 +8543,25 @@
       ],
       "result_contract": "bool | None",
       "result_shape": "boolean",
+      "supports_async": true,
+      "supports_sync": true,
+      "timeout_policy": "caller_budget",
+      "version": 1
+    },
+    "test_netdisk_site": {
+      "aggregation": "first_non_empty",
+      "error_policy": "isolate_provider",
+      "execution": "sync_or_async",
+      "family": "site",
+      "input_contract": "SiteTestRequest",
+      "optional_parameters": [],
+      "plugin_short_circuit": true,
+      "public_to_plugins": true,
+      "required_parameters": [
+        "site"
+      ],
+      "result_contract": "tuple[bool, str] | None",
+      "result_shape": "any",
       "supports_async": true,
       "supports_sync": true,
       "timeout_policy": "caller_budget",
@@ -9098,10 +9263,10 @@
     }
   },
   "run_module": {
-    "call_count": 296,
+    "call_count": 307,
     "dynamic_call_count": 0,
     "dynamic_calls": [],
-    "method_count": 240,
+    "method_count": 245,
     "methods": {
       "anilist_credits": [
         {
@@ -9748,6 +9913,13 @@
           "mode": "sync"
         }
       ],
+      "cleanup_orphans": [
+        {
+          "caller": "app.chain.download.reconcile",
+          "count": 1,
+          "mode": "sync"
+        }
+      ],
       "clear_cache": [
         {
           "caller": "app.chain.base",
@@ -9885,6 +10057,13 @@
         {
           "caller": "app.chain.message",
           "count": 2,
+          "mode": "sync"
+        }
+      ],
+      "download_existing": [
+        {
+          "caller": "app.chain.download.reconcile",
+          "count": 1,
           "mode": "sync"
         }
       ],
@@ -10107,6 +10286,13 @@
         {
           "caller": "app.chain._messaging",
           "count": 1,
+          "mode": "sync"
+        }
+      ],
+      "mark_reconciled": [
+        {
+          "caller": "app.chain.download.reconcile",
+          "count": 3,
           "mode": "sync"
         }
       ],
@@ -10558,6 +10744,13 @@
           "mode": "sync"
         }
       ],
+      "refresh_netdisk_token": [
+        {
+          "caller": "app.chain.base",
+          "count": 1,
+          "mode": "sync"
+        }
+      ],
       "refresh_torrents": [
         {
           "caller": "app.chain.base",
@@ -10582,6 +10775,11 @@
       "remove_torrents": [
         {
           "caller": "app.chain.base",
+          "count": 1,
+          "mode": "sync"
+        },
+        {
+          "caller": "app.chain.download.reconcile",
           "count": 1,
           "mode": "sync"
         }
@@ -10734,6 +10932,18 @@
           "mode": "sync"
         }
       ],
+      "test_netdisk_site": [
+        {
+          "caller": "app.chain.base",
+          "count": 1,
+          "mode": "sync"
+        },
+        {
+          "caller": "app.chain.site",
+          "count": 2,
+          "mode": "sync"
+        }
+      ],
       "test_site": [
         {
           "caller": "app.chain.site",
@@ -10882,6 +11092,11 @@
       "transfer_completed": [
         {
           "caller": "app.chain.base",
+          "count": 1,
+          "mode": "sync"
+        },
+        {
+          "caller": "app.chain.download.reconcile",
           "count": 1,
           "mode": "sync"
         }

@@ -204,6 +204,12 @@ and pass the flag only for an explicitly authorized repair.
 - Write boundary: Consumed atomically by two-sided identity verification; never extend expiry, forge digests, or replace owners directly.
 - Columns: `id`, `user_id`, `user_identity`, `expires_at`
 
+### `contentverify`
+- Purpose: Stores content-verification records for netdisk downloads: verdict, tier, scores, evidence frames, and file references.
+- Useful queries: Reviewing pending audit items, tier counts, and verification evidence through the history verify API.
+- Write boundary: Written by the transfer content verification chain; delete rejected files only through the history verify delete endpoint.
+- Columns: `id`, `src`, `storage`, `title`, `media_type`, `season`, `episodes`, `score`, `confidence`, `reason`, `hits`, `frames`, `file_count`, `total_size`, `median_duration`, `platform`, `share_code`, `download_hash`, `decision`, `tier`, `created_at`, `updated_at`
+
 ### `downloadfailure`
 - Purpose: Stores stable fingerprints, media/torrent context, errors, and retry scheduling for failed downloads.
 - Useful queries: Analyzing failure causes, retry counts, next retry time, and affected media or sites.
@@ -252,6 +258,12 @@ and pass the flag only for an explicitly authorized repair.
 - Write boundary: Written by optional artist-name normalization during music transfer; preserve ambiguous names and never merge identities by alias text alone. A manual display_name override applies to one MusicBrainz artist.
 - Columns: `id`, `musicbrainz_artist_id`, `canonical_name`, `alias_name`, `alias_key`, `alias_locale`, `alias_type`, `alias_primary`, `display_name`
 
+### `netdiskaccount`
+- Purpose: Stores encrypted cloud-drive credentials, primary-account markers, and sign-in status.
+- Useful queries: Checking account status and primary selection when a netdisk download reports an authentication failure.
+- Write boundary: Owned by the netdisk account service; credentials are encrypted and must never be read or written directly.
+- Columns: `id`, `platform`, `name`, `credential_enc`, `is_primary`, `nickname`, `quota_used`, `quota_total`, `status`, `expires_at`, `last_checked_at`, `created_at`, `updated_at`
+
 ### `outboxmessage`
 - Purpose: Stores externally visible side-effect intents committed atomically with business transactions.
 - Useful queries: Diagnosing pending/processing/failed state, leases, attempts, and the last error.
@@ -298,7 +310,7 @@ and pass the flag only for an explicitly authorized repair.
 - Purpose: Stores private-tracker URLs, RSS, credentials, rate limits, proxy state, and downloader binding.
 - Useful queries: Inspecting enablement, domain, rate limits, or downloader binding with minimal credential exposure.
 - Write boundary: Contains cookies, API keys, and tokens; manage it through the site API.
-- Columns: `id`, `name`, `domain`, `url`, `pri`, `rss`, `cookie`, `ua`, `apikey`, `token`, `proxy`, `filter`, `render`, `public`, `note`, `limit_interval`, `limit_count`, `limit_seconds`, `timeout`, `is_active`, `lst_mod_date`, `downloader`
+- Columns: `id`, `name`, `domain`, `url`, `pri`, `rss`, `cookie`, `ua`, `apikey`, `token`, `proxy`, `filter`, `render`, `public`, `note`, `limit_interval`, `limit_count`, `limit_seconds`, `timeout`, `is_active`, `lst_mod_date`, `downloader`, `kind`, `auth_type`, `username`, `password`, `auth_refresh_interval`
 
 ### `siteicon`
 - Purpose: Caches site names, domains, icon URLs, and Base64 icon content.
@@ -322,7 +334,7 @@ and pass the flag only for an explicitly authorized repair.
 - Purpose: Stores active movie, TV, or music subscriptions, filters, progress, and download targets.
 - Useful queries: Inspecting state, missing episodes/tracks, quality rules, site scope, and match progress.
 - Write boundary: Create, update, search, or delete through the subscription API to preserve state-machine consistency.
-- Columns: `id`, `activity_key`, `identity_key`, `name`, `year`, `type`, `search_interval`, `keyword`, `media_source`, `media_id`, `music_type`, `total_tracks`, `downloaded_tracks`, `season`, `poster`, `backdrop`, `vote`, `description`, `filter`, `include`, `exclude`, `quality`, `resolution`, `effect`, `audio_quality`, `audio_format`, `min_bitrate`, `min_bit_depth`, `min_sample_rate`, `total_episode`, `start_episode`, `lack_episode`, `note`, `state`, `last_search`, `last_update`, `date`, `username`, `sites`, `downloader`, `best_version`, `best_version_full`, `current_priority`, `current_audio_format`, `current_bitrate`, `current_bit_depth`, `current_sample_rate`, `episode_priority`, `save_path`, `search_imdbid`, `manual_total_episode`, `custom_words`, `media_category_id`, `media_category`, `filter_groups`, `episode_group`
+- Columns: `id`, `activity_key`, `identity_key`, `name`, `year`, `type`, `search_interval`, `air_search_time`, `air_search_weekdays`, `air_search_interval_minutes`, `keyword`, `media_source`, `media_id`, `music_type`, `total_tracks`, `downloaded_tracks`, `season`, `poster`, `backdrop`, `vote`, `description`, `filter`, `include`, `exclude`, `quality`, `resolution`, `effect`, `audio_quality`, `audio_format`, `min_bitrate`, `min_bit_depth`, `min_sample_rate`, `total_episode`, `start_episode`, `lack_episode`, `note`, `state`, `last_search`, `last_update`, `date`, `username`, `sites`, `downloader`, `best_version`, `best_version_full`, `current_priority`, `current_audio_format`, `current_bitrate`, `current_bit_depth`, `current_sample_rate`, `episode_priority`, `save_path`, `search_imdbid`, `manual_total_episode`, `custom_words`, `media_category_id`, `media_category`, `filter_groups`, `episode_group`
 
 ### `subscribeactivity`
 - Purpose: Structured subscription business events and resumable search-round progress, recorded after the feature upgrade.
