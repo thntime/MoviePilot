@@ -251,6 +251,34 @@ def test_search_parses_merge_response_into_candidates(
     assert candidate.site == 7
 
 
+def test_search_strips_channel_note_prefix_from_title(
+    server: FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    频道文案的「资源名称：」模板前缀不能进入候选标题，否则识别名会变成「资源名称：无耻之徒」而匹配不上。
+    """
+    server.responses["/api/search"] = FakeResponse(_merge_payload({
+        "quark": [{
+            "url": "https://pan.quark.cn/s/8de221138d08",
+            "password": "",
+            "note": "资源名称：无耻之徒 1-11",
+            "datetime": "2023-05-11T09:41:45Z",
+            "source": "plugin:yunso",
+        }],
+    }))
+    _install_walk(monkeypatch, files={
+        "8de221138d08": [ShareFile(file_id="f1", name="S01E01.mkv", size=1024, duration=2400)],
+    })
+
+    results = PansouModule().search_netdisk_torrents(_ps_site(), "Shameless")
+
+    assert results is not None
+    assert len(results) == 1
+    assert results[0].title.startswith("无耻之徒")
+    assert "资源名称" not in results[0].title
+
+
 def test_search_decodes_utf8_title_without_charset_header(
     server: FakeServer,
     monkeypatch: pytest.MonkeyPatch,

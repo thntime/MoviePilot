@@ -30,6 +30,10 @@ _ALIVE_CACHE_LIMIT = 2000
 _alive_cache: Dict[str, Tuple[float, bool, Optional[Dict[str, Any]]]] = {}
 _alive_lock = threading.Lock()
 
+# 频道文案的模板前缀（「资源名称：无耻之徒 1-11」）：前缀会粘进候选标题，
+# 识别出的作品名变成「资源名称：无耻之徒」，媒体身份匹配必然失败，分享收录了却永远不展示。
+_NOTE_PREFIX_PATTERN = re.compile(r"^\s*(?:资源名称|资源名|片名|名称)\s*[:：]\s*")
+
 # 标题里声明的总集数（更新218集 / 全219集 / 共12话）；频道文案经常与实际分享不符。
 _CLAIM_EPISODE_PATTERN = re.compile(r"(?:更新至?|全集?|共)\s*(\d{1,4})\s*[集话]")
 # 声明集数低于该值时不做一致性判断，避免短片、综艺等正常分集被误伤。
@@ -61,6 +65,16 @@ _CLOUD_TYPE_BY_PLATFORM = {
     "xunlei": "xunlei",
     "tianyi": "tianyi",
 }
+
+
+def _strip_note_prefix(title: str) -> str:
+    """
+    去掉频道文案的模板前缀，只保留真正的片名部分。
+
+    :param title: 频道文案归一化后的标题
+    :return: 剥掉「资源名称：」这类前缀后的标题
+    """
+    return _NOTE_PREFIX_PATTERN.sub("", title or "").strip()
 
 
 class PansouModule(_ModuleBase):
@@ -299,7 +313,7 @@ class PansouModule(_ModuleBase):
             if dedup_key in seen:
                 continue
             seen.add(dedup_key)
-            title = self._as_text(entry.get("title"))
+            title = _strip_note_prefix(self._as_text(entry.get("title")))
             source = self._as_text(entry.get("source"))
             torrents.append(TorrentInfo(
                 site=site.get("id"),
