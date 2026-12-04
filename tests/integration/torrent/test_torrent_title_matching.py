@@ -193,3 +193,68 @@ def test_contains_match_skips_english_alias_substring(target):
     )
 
     assert not TorrentHelper.match_torrent(target, MetaInfo(torrent.title, torrent.description), torrent)
+
+
+@pytest.fixture
+def shameless() -> MediaInfo:
+    """
+    构造《无耻之徒》(2011) 的目标身份，带各季年份与集数拓扑。
+    """
+    return MediaInfo(
+        media_source=MediaSource.TMDB,
+        media_id="34307",
+        tmdb_id=34307,
+        title="无耻之徒",
+        original_title="Shameless",
+        names=["无耻之徒", "Shameless", "無恥之徒"],
+        type=MediaType.TV,
+        year="2011",
+        season_years={season: str(2010 + season) for season in range(1, 12)},
+        seasons={season: list(range(1, 13)) for season in range(1, 12)},
+    )
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "无耻之徒（1-11季）S01E01-E12",
+        "无耻之徒（全集）S01E01-E12",
+        "《无耻之徒》S01E01-E12",
+    ],
+)
+def test_full_width_bracket_and_book_title_match_same_work(shameless, title):
+    """
+    全角括号或书名号紧贴剧名时仍应识别出同一作品，不再被判身份不匹配。
+    """
+    torrent = TorrentInfo(
+        title=title,
+        description=None,
+        download_type="netdisk",
+        netdisk_platform="quark",
+    )
+
+    assert TorrentHelper.match_torrent(shameless, MetaInfo(torrent.title), torrent)
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "大汉无耻之徒 王者勿扰 S01E01-E12",
+        "法国电影《无耻之徒》 [2024] S01E01-E12",
+        "无耻之徒之无耻堂 S01E01-E12",
+        "无耻之徒（2024）S01E01-E12",
+        "俄版无耻之徒 犯罪喜剧类俄剧 S01E01-E12",
+    ],
+)
+def test_same_name_other_works_still_rejected(shameless, title):
+    """
+    同名不同作品、带修饰前缀或年份不同的标题仍不得匹配。
+    """
+    torrent = TorrentInfo(
+        title=title,
+        description=None,
+        download_type="netdisk",
+        netdisk_platform="quark",
+    )
+
+    assert not TorrentHelper.match_torrent(shameless, MetaInfo(torrent.title), torrent)

@@ -384,9 +384,14 @@ class MetaVideo(MetaBase):
     def __fix_name(self, name: Optional[str]) -> Optional[str]:
         """
         去掉名字中不需要的干扰字符。
+
+        书名号是引用标记而不是作品名的一部分：词元流虽然会按书名号切分，但副标题
+        推断出的名称仍可能带首尾书名号，这里统一剥掉，避免「《无耻之徒》」因多出
+        两个标点而匹配不上。
         """
         if not name:
             return name
+        name = name.strip("《》").strip()
         name = self._name_nostring_pattern.sub('', name).strip()
         name = SPACE_RE.sub(' ', name)
         if name.isdecimal() \

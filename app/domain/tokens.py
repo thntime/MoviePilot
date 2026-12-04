@@ -26,8 +26,15 @@ class Tokens:
     def load_text(self, text: str) -> None:
         """
         拆分文本并追加有效词元。
+
+        全角括号与半角括号承担同一种分组语义：标题里的「（1-11季）」必须像
+        「(1-11季)」一样被切开，否则季集说明会粘进作品名，导致身份匹配失败。
+        书名号同理是引用标记：「《无耻之徒》S01E01」要拆成名称和季集两部分。
         """
-        splitted_text = re.split(r"\.|\s+|\(|\)|\[|]|-|【|】|/|～|;|&|\||#|_|「|」|~", text)
+        splitted_text = re.split(
+            r"\.|\s+|\(|\)|（|）|\[|]|-|【|】|《|》|/|～|;|&|\||#|_|「|」|~",
+            text,
+        )
         for sub_text in splitted_text:
             if sub_text:
                 self._tokens.append(sub_text)

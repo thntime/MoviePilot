@@ -1188,3 +1188,29 @@ def test_subtitle_period_does_not_override_explicit_title_episode(use_rust: bool
     assert meta.begin_episode == 2
     assert meta.end_episode is None
     assert meta.total_episode == 1
+
+
+@pytest.mark.parametrize("use_rust", [True, False])
+@pytest.mark.parametrize(
+    ("title", "expected_name"),
+    [
+        ("无耻之徒（1-11季）S01E01-E12", "无耻之徒"),
+        ("无耻之徒（美版）第一季", "无耻之徒"),
+        ("《无耻之徒》S01E01-E12", "无耻之徒"),
+    ],
+)
+def test_full_width_brackets_and_book_marks_do_not_pollute_name(
+    use_rust: bool,
+    title: str,
+    expected_name: str,
+) -> None:
+    """
+    全角括号与书名号不得把季集说明或标点粘进作品名，半角写法是既有正确行为。
+
+    :param use_rust: 是否启用 Rust 快速解析入口
+    :param title: 待解析的标题
+    :param expected_name: 期望的中文作品名
+    """
+    meta = _parse_meta_with_backend(title, None, use_rust)
+
+    assert meta.cn_name == expected_name

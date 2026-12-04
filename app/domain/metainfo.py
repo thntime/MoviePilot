@@ -94,6 +94,11 @@ _SEASON_DIR_WITH_YEAR_RE = re.compile(
     r"^(?:Season\s+|S)(\d{1,3})\s*\(\d{4}\)$",
     re.IGNORECASE,
 )
+# 全角括号与书名号是中文标题常见的季集说明和引用标记：
+# Rust 加速器仍把「无耻之徒（1-11季）」识别成「无耻之徒（1」、把「《无耻之徒》」
+# 连同书名号当成作品名，导致媒体身份匹配失败，必须由 Python 参考解析器处理；
+# 待 Rust 侧对齐后可移除该分流。
+_FULL_WIDTH_NAME_BRACKET_RE = re.compile(r"[（）《》]")
 _RUST_PARSE_OPTIONS_CACHE_KEY = "_cache_key"
 logger = logging.getLogger(__name__)
 
@@ -528,6 +533,8 @@ def _requires_python_metainfo(
 
     除媒体身份标签外，季目录全名带年份（如 Season 5 (2026)）也必须由
     Python 参考解析器处理：Rust 加速器仍把拼写出的季名误读为剧集名。
+    全角括号与书名号同理：Rust 仍把「无耻之徒（1-11季）」识别成「无耻之徒（1」，
+    把「《无耻之徒》」连同书名号当成作品名，必须交给 Python 参考解析器。
 
     :param title: 原始标题或路径上下文
     :param custom_words: 临时识别词
@@ -549,6 +556,11 @@ def _requires_python_metainfo(
         return True
     if any(
         _SEASON_DIR_WITH_YEAR_RE.match(candidate)
+        for candidate in [*candidates, *(path_parts or ())]
+    ):
+        return True
+    if any(
+        _FULL_WIDTH_NAME_BRACKET_RE.search(candidate)
         for candidate in [*candidates, *(path_parts or ())]
     ):
         return True
