@@ -454,10 +454,22 @@ class PansouModule(_ModuleBase):
                 platform,
             )
         except NetdiskError as error:
+            # 判失效与无法判定都留痕：只有计数没有名单时，用户反馈「这条为什么没搜到」无从查起。
             if error.code is NetdiskErrorCode.SHARE_INVALID:
+                logger.info(
+                    f"{torrent.title} 判分享失效，已丢弃：{error.code.value} {error.message} "
+                    f"| {torrent.enclosure}"
+                )
                 return {"alive": False}, False
+            logger.info(
+                f"{torrent.title} 无法判定有效性，已丢弃：{error.code.value} {error.message} "
+                f"| {torrent.enclosure}"
+            )
             return {"alive": True, "unverified": True}, True
-        except Exception:  # noqa: BLE001 - 网络与超时统一按未验证保留
+        except Exception as error:  # noqa: BLE001 - 网络与超时统一按未验证保留
+            logger.info(
+                f"{torrent.title} 校验异常，已丢弃：{type(error).__name__} {error} | {torrent.enclosure}"
+            )
             return {"alive": True, "unverified": True}, True
         files = [
             {
