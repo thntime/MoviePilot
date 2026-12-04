@@ -84,6 +84,25 @@ def _passed(title: str, entries: List[Dict[str, Any]], media_type: Any = None) -
     )
 
 
+def test_cross_season_pack_marks_season_range_in_title() -> None:
+    """
+    跨季整包的标题要写季区间：只写首季会被下游当成首季集号越界而整包丢弃。
+
+    现场案例：`资源名称：无耻之徒 1-11` 的分享树是 S01..S11，标题原本只补成
+    `S01E01-E14`，被判「S01 只有 12 集，E13/E14 越界」直接丢掉。
+    """
+    entries = [
+        _entry(f"Shameless.S{season:02d}E{episode:02d}.mkv", path=f"w无耻之徒/S{season:02d}/Shameless.S{season:02d}E{episode:02d}.mkv")
+        for season in (1, 2, 3)
+        for episode in (1, 2)
+    ]
+
+    torrent = _run("无耻之徒 1-11", entries, MediaType.TV)
+
+    assert "S01-S03" in (torrent.title or "")
+    assert torrent.episodes == [1, 2]
+
+
 def test_audio_only_share_is_dropped() -> None:
     """纯 mp3 有声小说分享不再通过影视质量门。"""
     entries = [_entry(f"斗破苍穹 有声小说 第{index:03d}集.mp3", size_mb=20, duration=900)

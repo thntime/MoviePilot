@@ -130,12 +130,14 @@ class EpisodeForm:
     :param season: 季号，无法识别时为 1
     :param episodes: 集号并集，单片与合集为空
     :param source: 集号来源，file/title/path/none
+    :param seasons: 文件树里出现的全部季号；跨季整包要据此生成季区间标记
     """
 
     kind: str
     season: int
     episodes: Tuple[int, ...] = ()
     source: str = "none"
+    seasons: Tuple[int, ...] = ()
 
     @property
     def episode_count(self) -> int:
@@ -509,6 +511,7 @@ def episode_form(torrent: TorrentInfo, groups: FileGroups) -> Optional[EpisodeFo
     features = list(groups.feature)
     if not features:
         return None
+    seasons = _seasons_of_entries(features)
     season = _season_of_entries(features) or 1
     windows = episode_rules.declared_episode_window(str(torrent.title or ""))
     window: Set[int] = set()
@@ -517,22 +520,22 @@ def episode_form(torrent: TorrentInfo, groups: FileGroups) -> Optional[EpisodeFo
     numbers = [_entry_episodes(entry, window) for entry in features]
     if features and all(_is_bluray(entry) for entry in features):
         # 蓝光原盘：文件全是 00001.m2ts 这类命名，不能按集数判断。
-        return EpisodeForm("feature", season, (), "path")
+        return EpisodeForm("feature", season, (), "path", seasons)
     if len(features) >= 2:
         if _coverage_ratio(features, numbers, str(torrent.title or "")) >= _EPISODE_COVERAGE_THRESHOLD:
             union = sorted({number for item in numbers for number in item})
-            return EpisodeForm("series", season, tuple(union), "file")
+            return EpisodeForm("series", season, tuple(union), "file", seasons)
         if _looks_like_collection(features):
-            return EpisodeForm("collection", season, (), "file")
+            return EpisodeForm("collection", season, (), "file", seasons)
         return None
     single = numbers[0]
     if single:
-        return EpisodeForm("single", season, tuple(sorted(set(single))), "file")
+        return EpisodeForm("single", season, tuple(sorted(set(single))), "file", seasons)
     title_numbers = episode_rules.title_episode_numbers(str(torrent.title or ""))
     if title_numbers:
-        return EpisodeForm("single", season, tuple(title_numbers), "title")
+        return EpisodeForm("single", season, tuple(title_numbers), "title", seasons)
     if _is_standalone_feature(features[0]):
-        return EpisodeForm("feature", season, (), "none")
+        return EpisodeForm("feature", season, (), "none", seasons)
     return None
 
 
@@ -761,6 +764,27 @@ def _is_music_type(media_type: Optional[Any]) -> bool:
         return False
     value = getattr(media_type, "value", media_type)
     return str(value or "").strip().lower() in {"music", "音乐"}
+
+
+def _seasons_of_entries(entries: List[Dict[str, Any]]) -> Tuple[int, ...]:
+    """
+    汇总正片文件相对路径里出现的全部季号。
+
+    跨季整包（如 S01..S11 全季）必须按季区间生成标记：只写首季会被下游当成
+    「单季但集号超出该季上限」而整包丢弃。
+
+    :param entries: 正片文件条目
+    :return: 升序季号元组
+    """
+    seasons = set()
+    for entry in entries:
+        matched = _SEASON_PATTERN.search(_entry_path(entry))
+        if not matched:
+            continue
+        value = matched.group(1) or matched.group(2) or matched.group(3)
+        if value and 0 < int(value) <= 99:
+            seasons.add(int(value))
+    return tuple(sorted(seasons))
 
 
 def _season_of_entries(entries: List[Dict[str, Any]]) -> Optional[int]:
@@ -1022,6 +1046,9 @@ def _form_token(form: EpisodeForm) -> Optional[str]:
         return None
     begin, end = min(form.episodes), max(form.episodes)
     prefix = f"S{form.season:02d}"
+    if len(form.seasons) > 1:
+        # 跨季整包写季区间，避免下游把 S02..S11 的集号当成首季越界而丢弃整包。
+        prefix = f"S{form.seasons[0]:02d}-S{form.seasons[-1]:02d}"
     if begin == end:
         return f"{prefix}E{begin:02d}"
     return f"{prefix}E{begin:02d}-E{end:02d}"
