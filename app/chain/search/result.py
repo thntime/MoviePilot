@@ -388,6 +388,21 @@ def stored_meta(record: dict[str, Any]) -> MetaBase:
     return meta
 
 
+def _duplicate_key(context: Context) -> str:
+    """
+    生成搜索结果去重键：站点、标题、描述加资源自身标识。
+
+    :param context: 待去重的搜索结果
+    :return: 同一份资源稳定相同的去重键
+    """
+    torrent = context.torrent_info
+    if torrent is None:
+        return ""
+    identity = f"{torrent.site_name}_{torrent.title}_{torrent.description}"
+    unique = str(torrent.enclosure or torrent.page_url or "")
+    return f"{identity}_{unique}"
+
+
 class SearchResultOwner(_SearchOwnerBase):
     """
     负责搜索资源的过滤、匹配、上下文投影与去重。
@@ -556,11 +571,15 @@ class SearchResultOwner(_SearchOwnerBase):
     @staticmethod
     def _remove_duplicate(_torrents: List[Context]) -> List[Context]:
         """
-        按站点、标题和描述去重，并保留既有顺序语义。
+        按站点、标题、描述和资源自身标识去重，并保留既有顺序语义。
+
+        频道文案常常只有片名（如多条分享都叫「无耻之徒」）且没有描述，只用站点、
+        标题和描述会把不同分享判成同一条，导致后面的候选被静默顶掉；这里再带上
+        下载链接或详情页地址，只有指向同一份资源的重复项才会合并。
         """
         return list(
             {
-                f"{item.torrent_info.site_name if item.torrent_info else ''}_{item.torrent_info.title if item.torrent_info else ''}_{item.torrent_info.description if item.torrent_info else ''}": item
+                _duplicate_key(item): item
                 for item in _torrents
             }.values()
         )

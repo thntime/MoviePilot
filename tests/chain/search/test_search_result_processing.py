@@ -2,6 +2,8 @@
 SearchChain 结果处理的输入所有权与生命周期回归测试。
 """
 
+from typing import Optional
+
 import pytest
 
 from app.chain.search import SearchChain
@@ -63,7 +65,12 @@ def _media() -> MediaInfo:
     return media
 
 
-def _torrent(site: int, title: str, description: str = "描述") -> TorrentInfo:
+def _torrent(
+    site: int,
+    title: str,
+    description: Optional[str] = "描述",
+    enclosure: Optional[str] = None,
+) -> TorrentInfo:
     """
     构造一条可稳定匹配的测试资源。
     """
@@ -72,6 +79,7 @@ def _torrent(site: int, title: str, description: str = "描述") -> TorrentInfo:
         site_name=f"站点{site}",
         title=title,
         description=description,
+        enclosure=enclosure,
         category=MediaType.MOVIE.value,
     )
 
@@ -127,9 +135,10 @@ def test_parse_result_keeps_sort_and_duplicate_contract(monkeypatch):
     排序后去重应保留键的首次位置，并采用该键最后出现的资源。
     """
     _patch_match(monkeypatch)
-    first = _torrent(1, "测试电影 2024 1080p")
+    share = "https://pan.quark.cn/s/duplicate"
+    first = _torrent(1, "测试电影 2024 1080p", enclosure=share)
     unique = _torrent(2, "测试电影 2024 2160p")
-    replacement = _torrent(1, "测试电影 2024 1080p")
+    replacement = _torrent(1, "测试电影 2024 1080p", enclosure=share)
     torrents = [first, unique, replacement]
     monkeypatch.setattr(
         result_module.TorrentHelper,
@@ -145,6 +154,31 @@ def test_parse_result_keeps_sort_and_duplicate_contract(monkeypatch):
 
     assert [context.torrent_info for context in contexts] == [unique, first]
     assert torrents == [first, unique, replacement]
+
+
+def test_parse_result_keeps_different_shares_with_same_title(monkeypatch):
+    """
+    同站点、同标题、同描述但分享链接不同的网盘资源不得互相顶掉。
+    """
+    _patch_match(monkeypatch)
+    monkeypatch.setattr(
+        result_module.TorrentHelper,
+        "sort_torrents",
+        staticmethod(lambda contexts: contexts),
+    )
+    first = _torrent(1, "无耻之徒", description=None, enclosure="https://pan.quark.cn/s/aaa")
+    second = _torrent(1, "无耻之徒", description=None, enclosure="https://pan.quark.cn/s/bbb")
+
+    contexts = object.__new__(SearchChain)._parse_result(
+        torrents=[first, second],
+        mediainfo=_media(),
+        rule_groups=[],
+    )
+
+    assert [context.torrent_info.enclosure for context in contexts] == [
+        "https://pan.quark.cn/s/aaa",
+        "https://pan.quark.cn/s/bbb",
+    ]
 
 
 def test_progress_ends_when_rule_filter_returns_empty(monkeypatch):
