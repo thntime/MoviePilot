@@ -8,7 +8,8 @@ import time
 from typing import Any, AsyncGenerator, AsyncIterator, Coroutine, Iterator, List, Optional, cast
 from uuid import uuid4
 
-from fastapi import Body, Depends, Request
+from fastapi import Body, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
 from app.adapters.web.security.access import verify_resource_token, verify_token
@@ -17,11 +18,13 @@ from app.api.response import (
     CompatiblePageParam,
     ResponseAPIRouter,
 )
+from app.application.netdisk.custom import build_custom_context
 from app.application.search.state import SearchStateService
 from app.application.security.url import SecurityUtils
 from app.chain.search.facade import SearchChain
 from app.domain.context import Context
 from app.domain.media import normalize_music_type
+from app.domain.netdisk import NetdiskError
 from app.runtime.localization import LocaleHelper
 from app.runtime.log import logger
 from app.schemas.context import Context as _SchemaContext
@@ -938,3 +941,33 @@ async def recommend_search_results(
 
     # 返回当前状态
     return _SchemaResponse(success=True, data=status_data)
+
+
+@router.post(
+    "/custom",
+    summary="添加自定义网盘资源",
+    response_model=_SchemaResponse[_SchemaContext],
+)
+async def create_custom_resource(
+    url: str = Body(..., embed=True, description="网盘分享链接"),
+    password: Optional[str] = Body(None, embed=True, description="分享提取码，可为空"),
+    _: _SchemaTokenPayload = Depends(verify_token),
+) -> Any:
+    """
+    把一条网盘分享链接解析成搜索结果同构的资源，供结果页手动添加。
+
+    不做质量闸门：用户明确指定了这条分享，只要链接可用、平台已启用就返回候选；
+    链接无效、平台不支持或未启用、分享失效时返回 400 与可直接展示的原因。
+
+    :param url: 网盘分享链接
+    :param password: 分享提取码，可为空
+    :param _: 已验证的访问令牌
+    :return: 单条资源上下文；失败时返回 400
+    """
+    if not (url or "").strip():
+        raise HTTPException(status_code=400, detail="请填写网盘分享链接")
+    try:
+        context = await run_in_threadpool(build_custom_context, url, password)
+    except NetdiskError as error:
+        raise HTTPException(status_code=400, detail=error.message or "分享解析失败") from error
+    return _SchemaResponse(success=True, data=context.to_dict())
