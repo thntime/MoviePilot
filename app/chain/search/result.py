@@ -293,6 +293,7 @@ def _match_torrents(
             season_episodes=season_episodes,
         ):
             diagnostics["scope_mismatch"] += 1
+            logger.info(f"{torrent.title} 集数范围不匹配，已丢弃 | {torrent.enclosure}")
             continue
         if isinstance(mediainfo, MusicInfo):
             match = match_music_resource(
@@ -317,6 +318,7 @@ def _match_torrents(
             matches.append(MatchedTorrent(torrent, meta, source))
         else:
             diagnostics["identity_mismatch"] += 1
+            logger.info(f"{torrent.title} 身份不匹配，已丢弃 | {torrent.enclosure}")
     logger.info(f"匹配完成，共匹配到 {len(matches)} 个资源")
     progress.update(value=97, text=f"匹配完成，共匹配到 {len(matches)} 个资源")
     return matches
