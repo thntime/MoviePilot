@@ -21,6 +21,7 @@ from app.application.classification.reference import (
 )
 from app.application.directory import DirectoryHelper, build_media_library_path
 from app.application.messaging.message import TemplateHelper
+from app.application.storage import StorageHelper
 from app.application.transfer.execution import (
     TransferExecutionConflictError,
     TransferOperationObservation,
@@ -38,6 +39,7 @@ from app.application.transfer.workflow import (
 from app.domain.context import MediaInfo, MusicInfo
 from app.domain.meta.metabase import MetaBase
 from app.domain.meta.metamusic import MetaMusic
+from app.domain.meta.variant import normalize_content_variant_key
 from app.domain.metainfo import MetaInfoPath
 from app.modules.filemanager.storages import StorageBase
 from app.runtime.events import eventmanager
@@ -57,6 +59,11 @@ from app.schemas.transfer import TransferInfo
 from app.schemas.types import ChainEventType, MediaType
 
 _MEDIA_IMAGE_SUFFIXES = frozenset({".jpg", ".jpeg", ".png", ".webp"})
+# 仅匹配单一且无范围后缀的标准 SxxEyy 季集标记，供 latest 旧版本扫描快速跳过无关集号。
+_EXPLICIT_SINGLE_SE_RE = re.compile(
+    r"(?:^|[\s.\-_\[【(（])S(\d{1,3})E(\d{1,4})(?!\s*-?\s*E\d)(?=$|[\s.\-_\]】)）])",
+    re.IGNORECASE | re.ASCII,
+)
 
 
 class TransHandler:
@@ -770,6 +777,23 @@ class TransHandler:
                 overwrite_skipped=True,
             )
         if overwrite_mode in {"always", "latest"}:
+            source_variant = normalize_content_variant_key(getattr(meta, "content_variant", None))
+            target_variant = normalize_content_variant_key(MetaInfoPath(target_file).content_variant)
+            if source_variant != target_variant:
+                variant_label = getattr(meta, "content_variant", None) or "正片"
+                return False, False, TransferInfo(
+                    success=False,
+                    message=(
+                        f"媒体库存在同名不同内容变体文件（当前：{variant_label}），"
+                        "请在重命名格式中加入 {{variant}} 后再整理，已跳过以避免误覆盖"
+                    ),
+                    fileitem=fileitem,
+                    target_item=target_item,
+                    fail_list=[fileitem.path] if fileitem.path else [],
+                    transfer_type=transfer_type,
+                    need_notify=need_notify,
+                    overwrite_skipped=True,
+                )
             return True, False, None
         if overwrite_mode == "never":
             return False, False, TransferInfo(
@@ -853,13 +877,18 @@ class TransHandler:
     @staticmethod
     def __assert_storage_identity(expected: FileItem, current: Optional[FileItem]) -> None:
         """
-        核对同一路径账号查询，空结果交由原有存在性规则处理。
+        核对查询结果的存储实例与路径，空结果交由原有存在性规则处理。
+
+        旧类型别名只匹配其绑定的首实例，不放宽跨账号或路径变化的清理保护。
 
         :param expected: 已冻结的同账号、同路径文件项
         :param current: 本次严格查询结果
         :raises TransferExecutionConflictError: 适配器回传了其它账号或路径
         """
-        if current is not None and (current.storage != expected.storage or current.path != expected.path):
+        if current is not None and (
+            current.path != expected.path
+            or not StorageHelper().is_same_storage(current.storage, expected.storage)
+        ):
             raise TransferExecutionConflictError(f"文件 {expected.path} 的存储身份已变化，禁止清理")
 
     @staticmethod
@@ -870,6 +899,7 @@ class TransHandler:
         本地链接的查询沿用 stat 语义，硬链接和软链接均比较实际内容的身份。
         本地必须核对修改时间，优先纳秒证据；同路径还核对状态时间。
         FUSE 可在写入收尾后单独更新状态时间，完整身份一致时按挂载类型兼容。
+        FUSE 重挂载仅设备号变化时，必须同路径、inode 及纳秒修改和状态时间全部一致。
         rename 合法改变状态时间，因此跨路径只比较修改时间。旧本地快照回退到秒级修改时间，
         缺少时间凭据时转人工复核。云盘修改时间可能在上传后变化或缺失，不参与校验。
 
@@ -890,9 +920,38 @@ class TransHandler:
             if not current.fileid:
                 raise StorageQueryError(f"文件 {expected.path} 缺少 fileid 身份凭据，需人工复核")
             if expected.fileid != current.fileid:
-                raise TransferExecutionConflictError(f"文件 {expected.path} 已被替换，禁止清理")
+                if not TransHandler.__is_fuse_remount(expected, current):
+                    raise TransferExecutionConflictError(f"文件 {expected.path} 已被替换，禁止清理")
+                logger.warning(f"文件 {expected.path} 的 FUSE 设备号已变化，路径、inode、大小、类型及纳秒修改和状态时间一致，继续清理")
         if expected.storage == "local":
             TransHandler.__assert_local_file_version(expected, current)
+
+    @staticmethod
+    def __is_fuse_remount(expected: FileItem, current: FileItem) -> bool:
+        """
+        在大小和类型已核对后，仅接纳 FUSE 同路径文件单独变化的挂载设备号。
+
+        设备号属于挂载身份；重挂载兼容仍要求有效 inode 和完整纳秒时间全部一致。
+        不与状态时间漂移兼容叠加，避免凭据同时变化时放过被替换或改写的文件。
+
+        :param expected: 已核对大小和类型的冻结文件身份
+        :param current: 当前严格查询结果
+        :return: 仅设备号变化且当前挂载确认为 FUSE 时返回 True
+        :raises OSError: 路径解析或挂载类型查询失败，交由上层保留文件并复核
+        """
+        if (expected.storage != "local" or current.storage != "local" or expected.type != "file"
+                or not expected.path or expected.path != current.path):
+            return False
+        expected_id = re.fullmatch(r"([0-9]+):([1-9][0-9]*)", expected.fileid or "")
+        current_id = re.fullmatch(r"([0-9]+):([1-9][0-9]*)", current.fileid or "")
+        if (not expected_id or not current_id
+                or expected_id[1] == current_id[1] or expected_id[2] != current_id[2]):
+            return False
+        if expected.modify_time_ns is None or expected.change_time_ns is None:
+            return False
+        if (expected.modify_time_ns, expected.change_time_ns) != (current.modify_time_ns, current.change_time_ns):
+            return False
+        return fsproxy.is_fuse_path(Path(expected.path))
 
     @staticmethod
     def __assert_local_file_version(expected: FileItem, current: FileItem) -> None:
@@ -2541,14 +2600,20 @@ class TransHandler:
                 need_notify=checkpoint.need_notify,
             )
         if delete_versions:
+            source_variant = getattr(meta, "content_variant", None)
             if step_runner is None:
-                self.__delete_version_files(target_oper, target_file)
+                self.__delete_version_files(
+                    target_oper,
+                    target_file,
+                    source_variant=source_variant,
+                )
             else:
                 self.__delete_version_files_with_steps(
                     step_runner=step_runner,
                     storage_oper=target_oper,
                     target_storage=target_storage,
                     path=target_file,
+                    source_variant=source_variant,
                 )
         self.__cleanup_with_step(
             step_runner=step_runner,
@@ -3150,17 +3215,163 @@ class TransHandler:
         return naming_context
 
     @staticmethod
-    def __find_version_files(
-            storage_oper: StorageBase,
-            path: Path,
+    def _single_episode_key(target_meta: MetaBase) -> Optional[tuple[int, int]]:
+        """
+        提取无范围后缀的单集季集二元组；多集或非剧集返回 None。
+        """
+        if (
+            target_meta.begin_season is None
+            or target_meta.begin_episode is None
+            or target_meta.end_season is not None
+            or target_meta.end_episode is not None
+        ):
+            return None
+        return (target_meta.begin_season, target_meta.begin_episode)
+
+    @staticmethod
+    def _fast_path_stem(path_str: str) -> str:
+        """
+        纯字符串提取路径不含后缀的文件名，语义与 ``PurePosixPath.stem`` 一致，避免在热循环中构造 ``Path``。
+        """
+        slash = path_str.rfind("/")
+        bslash = path_str.rfind("\\")
+        name = path_str[max(slash, bslash) + 1:] if (slash >= 0 or bslash >= 0) else path_str
+        dot = name.rfind(".")
+        if dot > 0 and name[:dot] != "." * dot:
+            return name[:dot]
+        return name
+
+    @staticmethod
+    def _can_skip_version_candidate_for_se(
+        target_se: tuple[int, int],
+        candidate_stem: str,
+    ) -> bool:
+        """
+        使用预提取的 ``(season, episode)`` 对候选文件名执行零列表分配的单集预检。
+        """
+        if "{[" in candidate_stem:
+            return False
+        first = _EXPLICIT_SINGLE_SE_RE.search(candidate_stem)
+        if first is None or _EXPLICIT_SINGLE_SE_RE.search(candidate_stem, first.end()) is not None:
+            return False
+        return (
+            int(first.group(1)) != target_se[0]
+            or int(first.group(2)) != target_se[1]
+        )
+
+    @classmethod
+    def _can_skip_version_candidate_by_name(
+        cls,
+        target_meta: MetaBase,
+        candidate_stem: str,
+    ) -> bool:
+        """
+        单集电视剧在目标同目录扫描旧版本时，用标准 SxxEyy 预检跳过明显不同季集的文件。
+
+        仅当目标与候选均为唯一、无多集范围、无显式 ``{[...]}`` 覆盖标签的单集季集，
+        且季号或集号不一致时返回 True；其他任何模糊形态一律回退完整 ``MetaInfoPath``。
+
+        :param target_meta: 本次入库目标文件的识别元数据
+        :param candidate_stem: 同目录候选文件不含后缀的文件名
+        :return: 是否可以安全跳过对该候选文件的完整路径识别
+        """
+        target_se = cls._single_episode_key(target_meta)
+        if target_se is None:
+            return False
+        return cls._can_skip_version_candidate_for_se(target_se, candidate_stem)
+
+    @staticmethod
+    def _is_same_version_candidate(
+        target_meta: MetaBase,
+        candidate_meta: MetaBase,
+        *,
+        source_variant: Optional[str] = None,
+    ) -> bool:
+        """
+        判断目标目录已有视频是否属于本次入库文件的同一内容旧版本。
+
+        按 ``(season, episode, part, content_variant)`` 隔离，确保多 Part（#5862）
+        以及不同内容变体（如正片 vs 加更/纯享/花絮）在 ``latest`` 模式下不互相删除。
+
+        :param target_meta: 本次保留目标文件的识别结果
+        :param candidate_meta: 目录内候选已有文件的识别结果
+        :param source_variant: 源文件识别出的内容变体，兜底模板未写 ``{{variant}}`` 的场景
+        :return: 是否属于可清理的同内容旧版本
+        """
+        if candidate_meta.season != target_meta.season or candidate_meta.episode != target_meta.episode:
+            return False
+        if target_meta.part and candidate_meta.part and candidate_meta.part != target_meta.part:
+            return False
+        expected_variant = normalize_content_variant_key(
+            source_variant or target_meta.content_variant
+        )
+        candidate_variant = normalize_content_variant_key(candidate_meta.content_variant)
+        return candidate_variant == expected_variant
+
+    @classmethod
+    def _iter_matching_version_files(
+        cls,
+        media_files: list[FileItem],
+        path: Path,
+        meta: MetaBase,
+        *,
+        source_variant: Optional[str] = None,
     ) -> list[FileItem]:
         """
-        稳定列出目标同目录、同季集且分片标识不冲突的其他视频版本。
+        过滤同目录中与目标季集、内容变体一致且分片标识不冲突的其他视频文件。
 
-        仅当双方都有 Part 标识且不同才排除；不会把新目标或非视频附件列入候选。
+        热循环内避免为被跳过的无关集号构造 ``Path`` 或拼接扩展名字符串，仅对通过预检的
+        少量候选构造 ``Path`` 并执行完整 ``MetaInfoPath`` 识别。
+        """
+        media_exts = frozenset(
+            ext.lstrip(".").lower() for ext in get_runtime_setting("RMT_MEDIAEXT")
+        )
+        target_se = cls._single_episode_key(meta)
+        target_str = str(path)
+        matched: list[FileItem] = []
+        for media_file in media_files:
+            if media_file.type != "file" or not media_file.path or not media_file.extension:
+                continue
+            if media_file.path == target_str:
+                continue
+            # 当前只有视频文件需要保留最新版本，其余格式无需处理，以避免误删 (issue 5449)
+            if media_file.extension.lower() not in media_exts:
+                continue
+            if target_se is not None and cls._can_skip_version_candidate_for_se(
+                target_se,
+                cls._fast_path_stem(media_file.path),
+            ):
+                continue
+            media_path = Path(media_file.path)
+            if media_path == path:
+                continue
+            filemeta = MetaInfoPath(media_path)
+            # 相同 Part 且相同内容变体的文件才删除，避免误删多 Part (#5862) 与综艺衍生内容
+            if not cls._is_same_version_candidate(
+                meta,
+                filemeta,
+                source_variant=source_variant,
+            ):
+                continue
+            matched.append(media_file)
+        return matched
+
+    @classmethod
+    def __find_version_files(
+            cls,
+            storage_oper: StorageBase,
+            path: Path,
+            *,
+            source_variant: Optional[str] = None,
+    ) -> list[FileItem]:
+        """
+        稳定列出目标同目录、同季集、同内容变体且分片标识不冲突的其他视频版本。
+
+        仅当双方都有 Part 标识且不同或内容变体不同时排除；不会把新目标或非视频附件列入候选。
 
         :param storage_oper: 用于严格查询父目录和列举文件的适配器
         :param path: 应保留的新版本文件路径
+        :param source_variant: 源文件识别出的内容变体标识
         :return: 按路径和文件标识排序的候选列表
         """
         meta = MetaInfoPath(path)
@@ -3168,21 +3379,12 @@ class TransHandler:
         if not parent_item:
             return []
         media_files = storage_oper.list(parent_item) or []
-        result: list[FileItem] = []
-        for media_file in media_files:
-            if not media_file.path or not media_file.extension:
-                continue
-            media_path = Path(media_file.path)
-            if media_path == path or media_file.type != "file":
-                continue
-            if f".{media_file.extension.lower()}" not in get_runtime_setting('RMT_MEDIAEXT'):
-                continue
-            filemeta = MetaInfoPath(media_path)
-            if filemeta.season != meta.season or filemeta.episode != meta.episode:
-                continue
-            if meta.part and filemeta.part and filemeta.part != meta.part:
-                continue
-            result.append(media_file)
+        result = cls._iter_matching_version_files(
+            media_files,
+            path,
+            meta,
+            source_variant=source_variant,
+        )
         return sorted(result, key=lambda item: (item.path or "", item.fileid or ""))
 
     @classmethod
@@ -3193,6 +3395,7 @@ class TransHandler:
             storage_oper: StorageBase,
             target_storage: str,
             path: Path,
+            source_variant: Optional[str] = None,
     ) -> None:
         """
         先冻结旧版本候选清单，再逐个记录删除步骤。
@@ -3203,12 +3406,17 @@ class TransHandler:
         :param storage_oper: 负责候选发现、查询和删除的适配器
         :param target_storage: 媒体库所在的存储标识
         :param path: 已落地且应保留的新版本路径
+        :param source_variant: 源文件识别出的内容变体标识
         """
         def discover() -> TransferStepResult:
             """
             读取并冻结当前版本删除候选，读失败不产生副作用。
             """
-            candidates = cls.__find_version_files(storage_oper, path)
+            candidates = cls.__find_version_files(
+                storage_oper,
+                path,
+                source_variant=source_variant,
+            )
             return TransferStepResult(payload={
                 "items": [item.model_dump(mode="json") for item in candidates],
             })
@@ -3274,23 +3482,27 @@ class TransHandler:
                 observe=observe_candidate,
             )
 
-    @staticmethod
-    def __delete_version_files(storage_oper: StorageBase, path: Path) -> bool:
+    @classmethod
+    def __delete_version_files(
+            cls,
+            storage_oper: StorageBase,
+            path: Path,
+            *,
+            source_variant: Optional[str] = None,
+    ) -> bool:
         """
-        同步删除同目录中季集相同且分片标识不冲突的其他视频版本。
+        同步删除同目录中季集、内容变体相同且分片标识不冲突的其他视频版本。
 
         仅处理配置的视频扩展名；未检查逐个删除的返回值，True 不保证所有旧版本均已删除。
 
         :param storage_oper: 负责列举和删除的目标存储适配器
         :param path: 应保留的新版本文件路径，并非目录路径
+        :param source_variant: 源文件识别出的内容变体标识
         :return: 完成候选遍历时为 True；存储、父目录或目录内容不可用时为 False
         """
         if not storage_oper:
             return False
         meta = MetaInfoPath(path)
-        season = meta.season
-        episode = meta.episode
-        part = meta.part
         logger.warn(f"正在删除目标目录中其它版本的文件：{path.parent}")
         parent_item = storage_oper.get_item(path.parent)
         if not parent_item:
@@ -3300,23 +3512,12 @@ class TransHandler:
         if not media_files:
             logger.info(f"目录 {path.parent} 中没有文件")
             return False
-        for media_file in media_files:
-            if not media_file.path or not media_file.extension:
-                continue
-            media_path = Path(media_file.path)
-            if media_path == path:
-                continue
-            if media_file.type != "file":
-                continue
-            # 当前只有视频文件需要保留最新版本，其余格式无需处理，以避免误删 (issue 5449)
-            if f".{media_file.extension.lower()}" not in get_runtime_setting('RMT_MEDIAEXT'):
-                continue
-            filemeta = MetaInfoPath(media_path)
-            if filemeta.season != season or filemeta.episode != episode:
-                continue
-            # 相同 Part 的文件才删除，避免误删多 Part 文件 (issue #5862)
-            if part and filemeta.part and filemeta.part != part:
-                continue
+        for media_file in cls._iter_matching_version_files(
+            media_files,
+            path,
+            meta,
+            source_variant=source_variant,
+        ):
             logger.info(f"正在删除文件：{media_file.name}")
             storage_oper.delete(media_file)
         return True
