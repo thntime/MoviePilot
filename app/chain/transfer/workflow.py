@@ -729,10 +729,11 @@ class TransferWorkflowOwner(_TransferOwnerBase):
                     return False
                 if not self._is_allow_filesize(item, min_filesize):
                     return False
-            if any(marker in (item.path or "") for marker in ("/@Recycle/", "/#recycle/", "/.", "/@eaDir")):
+            item_path = item.path or ""
+            if any(marker in item_path for marker in ("/@Recycle/", "/#recycle/", "/.", "/@eaDir")):
                 # 只在这里登记路径，日志统一在候选为空时汇总一条，避免整目录刷屏。
                 if not is_bluray_dir and self._is_media_file(item, batch_mtype):
-                    hidden_skipped.append(item.path or item.name)
+                    hidden_skipped.append(item_path or item.name or "")
                 logger.debug(f"{item.path} 是回收站或隐藏的文件")
                 return False
             return not self._is_blocked_by_exclude_words(item.path, exclude_words)

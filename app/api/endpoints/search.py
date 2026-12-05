@@ -9,7 +9,6 @@ from typing import Any, AsyncGenerator, AsyncIterator, Coroutine, Iterator, List
 from uuid import uuid4
 
 from fastapi import Body, Depends, HTTPException, Request
-from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
 from app.adapters.web.security.access import verify_resource_token, verify_token
@@ -25,6 +24,7 @@ from app.chain.search.facade import SearchChain
 from app.domain.context import Context
 from app.domain.media import normalize_music_type
 from app.domain.netdisk import NetdiskError
+from app.runtime.execution import run_in_threadpool
 from app.runtime.localization import LocaleHelper
 from app.runtime.log import logger
 from app.schemas.context import Context as _SchemaContext

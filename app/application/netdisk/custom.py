@@ -52,9 +52,10 @@ def build_custom_context(url: str, password: Optional[str] = None) -> Context:
     files = _share_files(resolved.files)
     if not files:
         raise NetdiskError(NetdiskErrorCode.SHARE_INVALID, "分享里没有可下载的文件")
+    share_size = _share_size(resolved.detail.size, files)
     detail = {
         "alive": True,
-        "file_size": _share_size(resolved.detail.size, files),
+        "file_size": share_size,
         "stoken": resolved.detail.stoken,
         "_files": files,
         "truncated": bool(getattr(resolved, "truncated", False)),
@@ -65,7 +66,7 @@ def build_custom_context(url: str, password: Optional[str] = None) -> Context:
         description=None,
         enclosure=share_url,
         page_url=share_url,
-        size=float(detail["file_size"] or 0),
+        size=float(share_size or 0),
         download_type="netdisk",
         netdisk_platform=platform,
         share_password=share_password,

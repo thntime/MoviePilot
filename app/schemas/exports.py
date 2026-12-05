@@ -126,6 +126,8 @@ SCHEMA_EXPORTS = {
     'ContentType': ('app.schemas.message', 'ContentType'),
     'ContentVerifyActionRequest': ('app.schemas.history', 'ContentVerifyActionRequest'),
     'ContentVerifyActionResult': ('app.schemas.history', 'ContentVerifyActionResult'),
+    'ContentVerifyDeleteResult': ('app.schemas.history', 'ContentVerifyDeleteResult'),
+    'ContentVerifyDeleteStep': ('app.schemas.history', 'ContentVerifyDeleteStep'),
     'ContentVerifyItem': ('app.schemas.history', 'ContentVerifyItem'),
     'ContentVerifyPage': ('app.schemas.history', 'ContentVerifyPage'),
     'Context': ('app.schemas.workflow', 'Context'),

@@ -27,3 +27,17 @@
 
 ## 偏差记录
 - 白名单只列 netdisk 两个文件，但任务 2 必须改 app/chain/transfer/workflow.py 与 tests/chain/transfer/test_transfer_workflow_helpers.py。按任务 2 下手点执行，已在 BLOCKED.md 第 2 条记录。
+
+## 2026-12-06 全面体检任务 · 开工回执
+- 目标：修掉 5 条红与前端 3 条红，四仓 behind 归零，版本号四段不倒退，卫生清理，性能与功能检查，全量 CI 全绿后上线 v3.3.0.8+。
+- 任务 0 实测：五条红用例 5 failed / 1 passed（29 秒，与任务书一致）；behind=23、ahead=318；生产 v3.3.0.7。
+- 顺序：任务 1 修红 → 任务 2 版本号 → 任务 3 同步 → 任务 4 卫生 → 任务 5 性能与功能 → 任务 6 全量 → 任务 7 上线。
+- 最大风险：任务 3 合上游 23+14+3+1 个提交的冲突面；其次 CI 六分片每次约 3 分钟，重试轮次多。
+
+## 任务 1 修红（完成 00:58）
+- 五条红全绿：干净工作树复跑 6 passed（含 test_type_gate 两条）。
+- mypy：Success: no issues found in 1287 source files；pylint 改动三文件 10.00/10。
+- 依赖基线按新模块重生成：edge_count 11421 → 11433（+12 条全部来自新增 app/application/netdisk/custom.py 与搜索端点新导入），module_count 1283 → 1284；事务与配置债务基线未变。
+- 架构总览文档「内部导入边」同步为 11,433；CI 事件语义策略子集 174 passed。
+- 并行开发说明：本地工作区另有未提交的「内容审核删除」改动（app/api/endpoints/history.py 等 6 个文件），本次修复在独立 worktree 完成，未触碰。
+- 环境坑：本机沙箱禁用系统临时目录，Python 回退到 cwd，仓库根的 mp-test-config-*/pytest-of-* 由此产生；根因在环境，任务 4 只清理并补忽略规则，不改用例。

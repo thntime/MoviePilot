@@ -11,6 +11,13 @@
       "reason": "内容校验队列的存储层是同步 sqlite 仓储（ContentVerifyRepository），接口本身是 async，只能把同步读写挪到线程里，否则会阻塞事件循环。存储层改异步是独立一件事，未在本轮范围内。"
     },
     {
+      "key": "app/api/endpoints/search.py:app.runtime.execution.run_in_threadpool",
+      "owners": {
+        "create_custom_resource": 1
+      },
+      "reason": "添加自定义资源要先递归拿完整分享文件树，网盘客户端是同步实现，接口本身是 async；按宿主线程池边界契约走 app.runtime.execution.run_in_threadpool，不直连框架 helper。"
+    },
+    {
       "key": "app/api/endpoints/site.py:asyncio.to_thread",
       "owners": {
         "site_icon": 1
