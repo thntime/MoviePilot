@@ -141,6 +141,30 @@ class ContentVerifyOper(DbOper):
 
         return self._execute_sync_write(stage)
 
+    def delete(self, record_id: str) -> bool:
+        """
+        删除一条记录。
+
+        :param record_id: 记录主键
+        :return: 真的删掉了一条返回 True
+        """
+
+        def stage(session: Session) -> bool:
+            """
+            在当前会话删除记录。
+
+            :param session: 调用方会话
+            :return: 是否删到了记录
+            """
+            record = session.get(ContentVerify, _as_int(record_id))
+            if record is None:
+                return False
+            session.delete(record)
+            session.flush()
+            return True
+
+        return self._execute_sync_write(stage)
+
 
 def _as_int(value: Any) -> int:
     """

@@ -75,6 +75,15 @@ class MemoryContentVerifyRepository:
         record.decision = decision
         return record
 
+    def delete(self, record_id: str) -> bool:
+        """
+        物理删除一条记录。
+
+        :param record_id: 记录标识
+        :return: 删除成功返回 True
+        """
+        return self._rows.pop(str(record_id), None) is not None
+
 
 def _record(src: str, decision: str = content_verify.DECISION_REJECT, **kwargs: Any) -> Any:
     """
@@ -235,35 +244,10 @@ def test_accept_missing_record_returns_404(store: MemoryContentVerifyRepository)
     assert error.value.status_code == 404
 
 
-def test_delete_rejects_path_outside_download_dirs(
+def test_delete_record_only_keeps_download_file(
     store: MemoryContentVerifyRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """路径不在下载目录内时拒绝删除。"""
-    download_dir = tmp_path / "downloads"
-    download_dir.mkdir()
-    outside = tmp_path / "library" / "a.mkv"
-    outside.parent.mkdir()
-    outside.write_text("x", encoding="utf-8")
-    saved = store.save(_record(str(outside)))
-    monkeypatch.setattr(
-        "app.application.directory.DirectoryHelper.get_download_dirs",
-        lambda self: [SimpleNamespace(download_path=str(download_dir))],
-    )
-
-    with pytest.raises(HTTPException) as error:
-        asyncio.run(
-            history_api.content_verify_delete(ContentVerifyActionRequest(id=saved.id), _=None)
-        )
-
-    assert error.value.status_code == 400
-    assert outside.exists()
-    assert store.get(saved.id).decision == content_verify.DECISION_REJECT
-
-
-def test_delete_removes_file_and_marks_deleted(
-    store: MemoryContentVerifyRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """下载目录内的文件删除成功，并把记录标记为已删除。"""
+    """只删记录：文件留在下载目录，记录行从列表消失。"""
     download_dir = tmp_path / "downloads"
     target = download_dir / "a.mkv"
     download_dir.mkdir()
@@ -275,24 +259,122 @@ def test_delete_removes_file_and_marks_deleted(
     )
 
     payload = asyncio.run(
-        history_api.content_verify_delete(ContentVerifyActionRequest(id=saved.id), _=None)
+        history_api.content_verify_delete(
+            ContentVerifyActionRequest(id=saved.id), deletesrc=False, _=None
+        )
     )
 
     assert payload["success"] is True
+    assert payload["data"]["record"] == "deleted"
+    assert payload["data"]["source"]["status"] == "not_requested"
+    assert target.exists()
+    assert store.get(saved.id) is None
+
+
+def test_delete_rejects_path_outside_download_dirs(
+    store: MemoryContentVerifyRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """路径不在下载目录内时拒绝删文件，记录保留。"""
+    download_dir = tmp_path / "downloads"
+    download_dir.mkdir()
+    outside = tmp_path / "library" / "a.mkv"
+    outside.parent.mkdir()
+    outside.write_text("x", encoding="utf-8")
+    saved = store.save(_record(str(outside)))
+    monkeypatch.setattr(
+        "app.application.directory.DirectoryHelper.get_download_dirs",
+        lambda self: [SimpleNamespace(download_path=str(download_dir))],
+    )
+
+    payload = asyncio.run(
+        history_api.content_verify_delete(
+            ContentVerifyActionRequest(id=saved.id), deletesrc=True, _=None
+        )
+    )
+
+    assert payload["success"] is False
+    assert payload["data"]["record"] == "retained"
+    assert payload["data"]["source"]["status"] == "failed"
+    assert "下载目录" in payload["data"]["source"]["message"]
+    assert outside.exists()
+    assert store.get(saved.id) is not None
+
+
+def test_delete_removes_file_and_record(
+    store: MemoryContentVerifyRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """下载目录内的文件删除成功，记录行同时消失。"""
+    download_dir = tmp_path / "downloads"
+    target = download_dir / "a.mkv"
+    download_dir.mkdir()
+    target.write_text("x", encoding="utf-8")
+    saved = store.save(_record(str(target)))
+    monkeypatch.setattr(
+        "app.application.directory.DirectoryHelper.get_download_dirs",
+        lambda self: [SimpleNamespace(download_path=str(download_dir))],
+    )
+
+    payload = asyncio.run(
+        history_api.content_verify_delete(
+            ContentVerifyActionRequest(id=saved.id), deletesrc=True, _=None
+        )
+    )
+
+    assert payload["success"] is True
+    assert payload["data"]["record"] == "deleted"
+    assert payload["data"]["source"]["status"] == "deleted"
     assert not target.exists()
-    assert store.get(saved.id).decision == content_verify.DECISION_DELETED
-    assert store.list(content_verify.DECISION_REJECT) == []
+    assert store.get(saved.id) is None
+
+
+def test_delete_keeps_record_when_file_already_missing(
+    store: MemoryContentVerifyRepository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """文件早就不在了：按已缺失处理，记录照样清掉。"""
+    download_dir = tmp_path / "downloads"
+    download_dir.mkdir()
+    saved = store.save(_record(str(download_dir / "gone.mkv")))
+    monkeypatch.setattr(
+        "app.application.directory.DirectoryHelper.get_download_dirs",
+        lambda self: [SimpleNamespace(download_path=str(download_dir))],
+    )
+
+    payload = asyncio.run(
+        history_api.content_verify_delete(
+            ContentVerifyActionRequest(id=saved.id), deletesrc=True, _=None
+        )
+    )
+
+    assert payload["success"] is True
+    assert payload["data"]["source"]["status"] == "already_missing"
+    assert store.get(saved.id) is None
 
 
 def test_delete_rejects_remote_storage(
     store: MemoryContentVerifyRepository, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """远程存储记录不允许本地删除。"""
+    """远程存储记录不允许本地删除，记录保留。"""
     saved = store.save(_record("/remote/a.mkv", storage="cloud"))
 
+    payload = asyncio.run(
+        history_api.content_verify_delete(
+            ContentVerifyActionRequest(id=saved.id), deletesrc=True, _=None
+        )
+    )
+
+    assert payload["success"] is False
+    assert payload["data"]["record"] == "retained"
+    assert payload["data"]["source"]["status"] == "failed"
+    assert store.get(saved.id) is not None
+
+
+def test_delete_missing_record_returns_404(store: MemoryContentVerifyRepository) -> None:
+    """记录不存在时返回 404。"""
     with pytest.raises(HTTPException) as error:
         asyncio.run(
-            history_api.content_verify_delete(ContentVerifyActionRequest(id=saved.id), _=None)
+            history_api.content_verify_delete(
+                ContentVerifyActionRequest(id="nope"), deletesrc=False, _=None
+            )
         )
 
-    assert error.value.status_code == 400
+    assert error.value.status_code == 404

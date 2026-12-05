@@ -67,6 +67,7 @@ from app.schemas.common import ProgressKeyData as _SchemaProgressKeyData
 from app.schemas.history import BatchTransferHistoryRedoRequest as _SchemaBatchTransferHistoryRedoRequest
 from app.schemas.history import ContentVerifyActionRequest as _SchemaContentVerifyActionRequest
 from app.schemas.history import ContentVerifyActionResult as _SchemaContentVerifyActionResult
+from app.schemas.history import ContentVerifyDeleteResult as _SchemaContentVerifyDeleteResult
 from app.schemas.history import ContentVerifyPage as _SchemaContentVerifyPage
 from app.schemas.history import DownloadHistory as _SchemaDownloadHistory
 from app.schemas.history import TransferHistory as _SchemaTransferHistory
@@ -788,6 +789,30 @@ def _remove_local_path(target: Path) -> bool:
     return False
 
 
+def _delete_content_verify_source(record: Any) -> Any:
+    """
+    删除内容校验记录指向的下载副本。
+
+    只处理本地存储且落在下载目录内的路径；文件本来就不在时按已缺失放行，
+    让调用方可以继续清记录，而路径越界一律拒绝。
+
+    :param record: 内容校验记录
+    :return: 下载副本处理结果
+    """
+    from app.schemas.history import ContentVerifyDeleteStep
+
+    if (record.storage or "local") != "local":
+        return ContentVerifyDeleteStep(status="failed", message="只支持删除本地文件")
+    target = Path(record.src)
+    if not _path_within_download_dirs(target):
+        return ContentVerifyDeleteStep(status="failed", message="路径不在下载目录内，已拒绝删除")
+    if not target.exists():
+        return ContentVerifyDeleteStep(status="already_missing", message="文件已不存在")
+    if not _remove_local_path(target):
+        return ContentVerifyDeleteStep(status="failed", message="文件删除失败")
+    return ContentVerifyDeleteStep(status="deleted", message="已删除本地文件")
+
+
 @router.get(
     "/verify",
     summary="查询内容校验记录",
@@ -898,34 +923,51 @@ async def content_verify_accept(
 
 @router.post(
     "/verify/delete",
-    summary="删除一条内容校验记录的本地文件",
-    response_model=_SchemaContentVerifyActionResult,
+    summary="删除一条内容校验记录",
+    response_model=_SchemaResponse[_SchemaContentVerifyDeleteResult],
 )
 async def content_verify_delete(
     payload: _SchemaContentVerifyActionRequest,
+    deletesrc: Optional[bool] = False,
     _: _SchemaTokenPayload = Depends(verify_token),
 ) -> Any:
     """
-    删除本地下载副本，并把记录标记为已删除。
+    删除一条内容校验记录，可选是否连下载副本一起删。
 
-    只允许删除落在已配置下载目录内的本地路径，越界一律拒绝。
+    记录行一律从列表移除；只有显式要求删源文件、且源文件是下载目录内的本地路径时才动文件，
+    删文件失败则保留记录，让人能看到原因并重试。
 
     :param payload: 处理请求
-    :return: 处理结果
+    :param deletesrc: 是否同时删除下载目录里的本地副本
+    :return: 分项处理结果
     """
-    from app.application.netdisk.content_verify import DECISION_DELETED, get_content_verify_store
+    from app.application.netdisk.content_verify import get_content_verify_store
+    from app.schemas.history import ContentVerifyDeleteStep
 
     store = get_content_verify_store()
     record = await asyncio.to_thread(store.get, payload.id)
     if record is None:
         raise HTTPException(status_code=404, detail="记录不存在")
-    if (record.storage or "local") != "local":
-        raise HTTPException(status_code=400, detail="只支持删除本地文件")
-    target = Path(record.src)
-    if not _path_within_download_dirs(target):
-        raise HTTPException(status_code=400, detail="路径不在下载目录内，已拒绝删除")
-    removed = await asyncio.to_thread(_remove_local_path, target)
-    if not removed:
-        raise HTTPException(status_code=400, detail="文件不存在或删除失败")
-    await asyncio.to_thread(store.update_decision, record.id, DECISION_DELETED)
-    return {"success": True, "message": "已删除本地文件"}
+
+    source = ContentVerifyDeleteStep(status="not_requested")
+    if deletesrc:
+        source = await asyncio.to_thread(_delete_content_verify_source, record)
+        if source.status == "failed":
+            return {
+                "success": False,
+                "message": source.message,
+                "data": {
+                    "record": "retained",
+                    "source": source.model_dump(),
+                    "message": source.message,
+                },
+            }
+
+    if not await asyncio.to_thread(store.delete, record.id):
+        raise HTTPException(status_code=404, detail="记录不存在")
+    message = "已删除记录和下载文件" if deletesrc else "已删除记录"
+    return {
+        "success": True,
+        "message": message,
+        "data": {"record": "deleted", "source": source.model_dump(), "message": message},
+    }

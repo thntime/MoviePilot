@@ -459,6 +459,15 @@ class ContentVerifyRepository(Protocol):
         """
         ...
 
+    def delete(self, record_id: str) -> bool:
+        """
+        物理删除一条记录。
+
+        :param record_id: 记录标识
+        :return: 删除成功返回 True
+        """
+        ...
+
 
 _repository: Optional[ContentVerifyRepository] = None
 

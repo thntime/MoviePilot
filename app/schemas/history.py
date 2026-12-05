@@ -375,3 +375,33 @@ class ContentVerifyActionResult(BaseModel):
 
     success: bool = Field(description="是否处理成功")
     message: str = Field(default="", description="处理说明")
+
+
+class ContentVerifyDeleteStep(BaseModel):
+    """
+    内容校验记录删除时下载副本的处理结果。
+
+    :param status: 处理状态
+    :param message: 仅失败时给出可读原因
+    """
+
+    status: Literal["not_requested", "deleted", "already_missing", "failed"] = Field(
+        description="not_requested 未请求；deleted 已删除；already_missing 原文件已不存在；failed 删除或校验失败",
+    )
+    message: str = Field(default="", description="仅用于无法继续处理时给出可读原因，正常状态为空")
+
+
+class ContentVerifyDeleteResult(BaseModel):
+    """
+    内容校验记录删除的分项结果。
+
+    :param record: 记录行处理结果
+    :param source: 下载副本处理结果
+    :param message: 面向请求方的概要消息
+    """
+
+    record: Literal["deleted", "retained", "not_found"] = Field(
+        description="记录行步骤：deleted 已删除、retained 保留待重试、not_found 不存在",
+    )
+    source: ContentVerifyDeleteStep = Field(description="下载副本步骤")
+    message: str = Field(default="", description="面向请求方的概要消息；详细状态由分项字段表达")

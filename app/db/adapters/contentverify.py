@@ -106,3 +106,12 @@ class SqlAlchemyContentVerifyRepository:
         """
         row = self._write(lambda oper: oper.update_decision(record_id, decision))
         return record_from_dict(row) if row else None
+
+    def delete(self, record_id: str) -> bool:
+        """
+        物理删除一条记录。
+
+        :param record_id: 记录标识
+        :return: 删除成功返回 True
+        """
+        return self._write(lambda oper: oper.delete(record_id))
