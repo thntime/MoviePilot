@@ -2,9 +2,10 @@
 """
 按上游发布版本递增本地小版本号。
 
-规则：上游前三段与当前不同时取上游前三段并从小版本 0 开始；前三段相同且当前没有小版本
-时写 0；前三段相同且已有小版本时小版本加一。APP_VERSION 与 FRONTEND_VERSION 始终写同一
-个值，保证后端镜像与前端发布使用同一版本。
+规则：取上游前三段与本地前三段中较大的一段作为基准段；基准段高于本地当前段时小版本从 0
+开始，与本地当前段相同时小版本加一（本地没有小版本时写 0）。基准段永远不会低于本地当前
+段，因此合上游把 version.py 换成上游版本后再次发布也不会让版本号倒退。APP_VERSION 与
+FRONTEND_VERSION 始终写同一个值，保证后端镜像与前端发布使用同一版本。
 """
 
 import argparse
@@ -43,18 +44,20 @@ def next_version(current: str, upstream: str) -> str:
     """
     按上游发布版本计算下一个本地发布版本。
 
+    基准段取上游与本地前三段的较大者：上游更高时采用上游段并从小版本 0 开始，否则沿用
+    本地段并把小版本加一。基准段不会低于本地当前段，避免合上游后版本号倒退。
+
     :param current: 当前 version.py 声明的版本
     :param upstream: 上游最新发布版本
     :return: 三段加小版本的新版本号，不含 v 前缀
     """
     current_major, current_minor, current_patch, current_sub = parse_version(current)
     upstream_major, upstream_minor, upstream_patch, _ = parse_version(upstream)
-    upstream_base = (upstream_major, upstream_minor, upstream_patch)
-    if upstream_base != (current_major, current_minor, current_patch):
-        return f"{upstream_major}.{upstream_minor}.{upstream_patch}.0"
-    if current_sub is None:
-        return f"{upstream_major}.{upstream_minor}.{upstream_patch}.0"
-    return f"{upstream_major}.{upstream_minor}.{upstream_patch}.{current_sub + 1}"
+    current_base = (current_major, current_minor, current_patch)
+    base = max(current_base, (upstream_major, upstream_minor, upstream_patch))
+    if base > current_base or current_sub is None:
+        return f"{base[0]}.{base[1]}.{base[2]}.0"
+    return f"{base[0]}.{base[1]}.{base[2]}.{current_sub + 1}"
 
 
 def read_current_version(path: Path) -> str:

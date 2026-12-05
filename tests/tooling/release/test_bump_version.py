@@ -16,11 +16,16 @@ from scripts import bump_version
         ("3.2.17", "3.2.17", "3.2.17.0"),
         ("3.2.17.0", "3.2.17", "3.2.17.1"),
         ("3.2.17.3", "3.2.18", "3.2.18.0"),
+        # 合上游把 version.py 换成上游三段后再次发布，版本号不能倒退。
+        ("3.3.0.7", "3.3.0", "3.3.0.8"),
+        ("3.3.0.7", "3.3.0.0", "3.3.0.8"),
+        ("3.3.0.7", "3.2.17", "3.3.0.8"),
+        ("3.3.0.7", "3.4.0", "3.4.0.0"),
     ],
 )
 def test_next_version_follows_upstream_rules(current: str, upstream: str, expected: str) -> None:
     """
-    上游前三段变化时归零，相同时从 0 开始或递增小版本。
+    上游更高时采用上游前三段并归零，否则沿用较大段递增小版本，永不倒退。
     """
     assert bump_version.next_version(current, upstream) == expected
 
