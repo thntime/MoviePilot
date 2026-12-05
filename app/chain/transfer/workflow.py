@@ -257,6 +257,26 @@ def _storage_posix_path(path: Optional[str]) -> PurePosixPath:
     return PurePosixPath("/" + str(path or "").replace("\\", "/").lstrip("/"))
 
 
+def _item_path_text(item: FileItem) -> str:
+    """
+    取文件项的路径文本，缺失时退回空串。
+
+    :param item: 待取路径的文件项
+    :return: 路径文本；文件项没有路径时为空串
+    """
+    return item.path or ""
+
+
+def _hidden_or_recycled_path(item: FileItem) -> bool:
+    """
+    判断文件是否落在回收站或隐藏目录。
+
+    :param item: 待判定的文件项
+    :return: 命中回收站或隐藏规则时为 True
+    """
+    path = _item_path_text(item)
+    return any(marker in path for marker in ("/@Recycle/", "/#recycle/", "/.", "/@eaDir"))
+
 def _incomplete_matcher(
         incomplete_files: Optional[list[str]], root: FileItem,
 ) -> Optional[Callable[[Optional[str]], bool]]:
@@ -652,6 +672,22 @@ class TransferWorkflowOwner(_TransferOwnerBase):
             return None
         return f"内容校验不通过：{result.reason}"
 
+    def _record_hidden_skipped(
+        self, hidden_skipped: List[str], item: FileItem,
+        batch_mtype: Optional[MediaType], is_bluray_dir: bool,
+    ) -> None:
+        """
+        把被隐藏规则过滤的媒体文件登记进候选为空时的原因清单。
+
+        :param hidden_skipped: 被隐藏或回收站规则过滤掉的媒体文件路径
+        :param item: 被过滤的文件项
+        :param batch_mtype: 批次媒体类型
+        :param is_bluray_dir: 是否处于蓝光原盘目录
+        :return: 无返回值
+        """
+        if not is_bluray_dir and self._is_media_file(item, batch_mtype):
+            hidden_skipped.append(_item_path_text(item))
+
     def _collect_transfer_candidates(
         self,
         fileitem: FileItem,
@@ -729,11 +765,9 @@ class TransferWorkflowOwner(_TransferOwnerBase):
                     return False
                 if not self._is_allow_filesize(item, min_filesize):
                     return False
-            item_path = item.path or ""
-            if any(marker in item_path for marker in ("/@Recycle/", "/#recycle/", "/.", "/@eaDir")):
+            if _hidden_or_recycled_path(item):
                 # 只在这里登记路径，日志统一在候选为空时汇总一条，避免整目录刷屏。
-                if not is_bluray_dir and self._is_media_file(item, batch_mtype):
-                    hidden_skipped.append(item_path or item.name or "")
+                self._record_hidden_skipped(hidden_skipped, item, batch_mtype, is_bluray_dir)
                 logger.debug(f"{item.path} 是回收站或隐藏的文件")
                 return False
             return not self._is_blocked_by_exclude_words(item.path, exclude_words)

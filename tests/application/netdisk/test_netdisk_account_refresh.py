@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 
-from app.application.netdisk import registry
+from app.application.netdisk import registry, selection
 from app.application.netdisk.accounts import NetdiskAccountService, reset_refresh_throttle
 from app.application.netdisk.contract import NetdiskAccountRecord, NetdiskAccountView
 from app.domain.netdisk import AccountProbe, NetdiskPlatform
@@ -17,11 +17,13 @@ from app.scheduler.chain import SchedulerChain
 @pytest.fixture(autouse=True)
 def _reset_throttle():
     """
-    每个用例清空进程级续期节流，避免账号主键复用造成跨用例影响。
+    每个用例清空进程级续期节流与账号冷却，避免账号主键复用造成跨用例影响。
     """
     reset_refresh_throttle()
+    selection.clear_selection_state()
     yield
     reset_refresh_throttle()
+    selection.clear_selection_state()
 
 
 class _FakeStore:

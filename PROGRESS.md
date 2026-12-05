@@ -41,3 +41,10 @@
 - 架构总览文档「内部导入边」同步为 11,433；CI 事件语义策略子集 174 passed。
 - 并行开发说明：本地工作区另有未提交的「内容审核删除」改动（app/api/endpoints/history.py 等 6 个文件），本次修复在独立 worktree 完成，未触碰。
 - 环境坑：本机沙箱禁用系统临时目录，Python 回退到 cwd，仓库根的 mp-test-config-*/pytest-of-* 由此产生；根因在环境，任务 4 只清理并补忽略规则，不改用例。
+
+## 任务 1 收尾（01:30）
+- 棘轮门禁补齐：complexity 由 16→17（既有增长，非本次引入）经抽方法回到 16；concurrency 新事实登记进 concurrency-policy.json 而非改基线。
+- 账号刷新用例在 CI 分片里受进程级冷却状态污染（本地单跑不复现）：夹具补 selection.clear_selection_state()，并用「冷却→报错 / 清理→通过」两次直调留红绿证据。
+- 新功能提交 e9ac5a811 漏刷 app/schemas/exports.py 与三条删除文案翻译，一并补齐。
+- 本机限制：Windows 无 os.pwrite，tests/modules/netdisk/test_netdisk_engine.py 本地必红（CI Linux 正常）；worktree 目录名带点号会被隐藏文件规则误判，已改名。
+- 更正：父仓 sync-forks 的 exit 1 在开 issue 之后，告警链路本身没坏，不需要改。
