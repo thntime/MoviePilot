@@ -48,3 +48,9 @@
 - 新功能提交 e9ac5a811 漏刷 app/schemas/exports.py 与三条删除文案翻译，一并补齐。
 - 本机限制：Windows 无 os.pwrite，tests/modules/netdisk/test_netdisk_engine.py 本地必红（CI Linux 正常）；worktree 目录名带点号会被隐藏文件规则误判，已改名。
 - 更正：父仓 sync-forks 的 exit 1 在开 issue 之后，告警链路本身没坏，不需要改。
+
+## 任务 2 版本号治本（01:40）
+- bump_version.py 新增 --floor：基准段取上游/本地/已发布 tag 三者的较大者，合上游把 version.py 换成三段版本后从 tag 取回小版本历史。
+- docker-hub.yml 用同段最大 tag 作 floor，实测：current 3.3.0 + upstream 3.3.0 + floor 3.3.0.11 -> 3.3.0.12（不倒退）。
+- 用例 13 passed；pylint 10.00/10。
+- 启动性能基线只同步模块数（lifecycle 630->647、factory 644->661、main 646->663，全部来自新增 custom 模块链）；本机 Windows 冷导入约 4.9 秒超 3 秒预算，CI Linux 采样约 1.2 秒，预算不动。

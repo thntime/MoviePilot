@@ -43,7 +43,14 @@ jobs:
           git fetch --no-tags --depth=1 https://github.com/jxxghp/MoviePilot.git v3
           upstream_version=$(git show FETCH_HEAD:version.py | sed -nE "s/^APP_VERSION[[:space:]]*=[[:space:]]*'v?([^']+)'/\1/p")
           test -n "${upstream_version}"
-          version=$(python3 scripts/bump_version.py --upstream "${upstream_version}")
+          # 合上游会把 version.py 换成上游三段版本，小版本历史改从已发布 tag 取回，保证不倒退。
+          upstream_base=$(printf '%s' "${upstream_version}" | cut -d. -f1-3)
+          floor=$(git tag -l "v${upstream_base}.*" --sort=-v:refname | head -n 1 | sed -E "s/^v//")
+          if [ -n "${floor}" ]; then
+            version=$(python3 scripts/bump_version.py --upstream "${upstream_version}" --floor "${floor}")
+          else
+            version=$(python3 scripts/bump_version.py --upstream "${upstream_version}")
+          fi
           echo "app_version=${version}" >> "$GITHUB_OUTPUT"
           echo "上游 ${upstream_version}，本地版本号更新为 ${version}"
 

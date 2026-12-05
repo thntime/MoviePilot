@@ -11,6 +11,7 @@ FRONTEND_VERSION 始终写同一个值，保证后端镜像与前端发布使用
 import argparse
 import re
 from pathlib import Path
+from typing import Optional
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 VERSION_FILE = PROJECT_ROOT / "version.py"
@@ -40,24 +41,36 @@ def parse_version(text: str) -> tuple[int, int, int, int | None]:
     )
 
 
-def next_version(current: str, upstream: str) -> str:
+def next_version(current: str, upstream: str, floor: Optional[str] = None) -> str:
     """
     按上游发布版本计算下一个本地发布版本。
 
-    基准段取上游与本地前三段的较大者：上游更高时采用上游段并从小版本 0 开始，否则沿用
-    本地段并把小版本加一。基准段不会低于本地当前段，避免合上游后版本号倒退。
+    基准段取上游、本地与下限三者中较大的前三段：基准段高于本地当前段时从小版本 0 开始，
+    否则沿用本地段并把小版本加一（下限用于合上游把 version.py 换成三段版本后取回已发布
+    的小版本历史）。基准段不会低于本地当前段，避免版本号倒退。
 
     :param current: 当前 version.py 声明的版本
     :param upstream: 上游最新发布版本
+    :param floor: 已发布版本下限，通常取同段最大 tag；可为空
     :return: 三段加小版本的新版本号，不含 v 前缀
     """
     current_major, current_minor, current_patch, current_sub = parse_version(current)
     upstream_major, upstream_minor, upstream_patch, _ = parse_version(upstream)
     current_base = (current_major, current_minor, current_patch)
-    base = max(current_base, (upstream_major, upstream_minor, upstream_patch))
-    if base > current_base or current_sub is None:
+    floor_parts = parse_version(floor) if floor else None
+    candidates = [current_base, (upstream_major, upstream_minor, upstream_patch)]
+    if floor_parts:
+        candidates.append(floor_parts[:3])
+    base = max(candidates)
+    if base > current_base:
         return f"{base[0]}.{base[1]}.{base[2]}.0"
-    return f"{base[0]}.{base[1]}.{base[2]}.{current_sub + 1}"
+    known_subs = [current_sub]
+    if floor_parts and floor_parts[:3] == base:
+        known_subs.append(floor_parts[3])
+    known_subs = [sub for sub in known_subs if sub is not None]
+    if not known_subs:
+        return f"{base[0]}.{base[1]}.{base[2]}.0"
+    return f"{base[0]}.{base[1]}.{base[2]}.{max(known_subs) + 1}"
 
 
 def read_current_version(path: Path) -> str:
@@ -100,13 +113,14 @@ def main() -> int:
     """
     parser = argparse.ArgumentParser(description="按上游发布版本递增本地小版本号")
     parser.add_argument("--upstream", required=True, help="上游最新发布版本，例如 3.2.17")
+    parser.add_argument("--floor", default=None, help="已发布版本下限，通常取同段最大 tag")
     parser.add_argument("--version-file", default=str(VERSION_FILE), help="version.py 路径")
     parser.add_argument("--dry-run", action="store_true", help="只打印新版本，不写文件")
     args = parser.parse_args()
 
     path = Path(args.version_file)
     current = read_current_version(path)
-    version = next_version(current, args.upstream)
+    version = next_version(current, args.upstream, args.floor)
     if not args.dry_run:
         write_version(path, version)
     print(version)

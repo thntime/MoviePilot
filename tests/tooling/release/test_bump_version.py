@@ -30,6 +30,26 @@ def test_next_version_follows_upstream_rules(current: str, upstream: str, expect
     assert bump_version.next_version(current, upstream) == expected
 
 
+@pytest.mark.parametrize(
+    ("current", "upstream", "floor", "expected"),
+    [
+        # 合上游把 version.py 换成上游三段后，从已发布 tag 取回小版本历史继续递增。
+        ("3.3.0", "3.3.0", "3.3.0.11", "3.3.0.12"),
+        ("3.3.0", "3.3.0", "3.3.0.3", "3.3.0.4"),
+        # 上游段更高时仍归零，不受旧段下限影响。
+        ("3.3.0", "3.4.0", "3.3.0.11", "3.4.0.0"),
+        ("3.3.0.7", "3.4.0", "3.3.0.11", "3.4.0.0"),
+    ],
+)
+def test_next_version_respects_published_floor(
+    current: str, upstream: str, floor: str, expected: str,
+) -> None:
+    """
+    已发布 tag 作为下限参与计算，合上游后版本号不会低于历史发布。
+    """
+    assert bump_version.next_version(current, upstream, floor) == expected
+
+
 def test_write_version_keeps_both_fields_in_sync(tmp_path: Path) -> None:
     """
     写回时 APP_VERSION 与 FRONTEND_VERSION 使用同一版本，其余内容不变。
