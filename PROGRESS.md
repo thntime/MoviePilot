@@ -71,3 +71,4 @@
 - docker compose pull + up -d 完成，容器 healthy，APP/FRONTEND 均为 v3.3.0.13。
 - 验收：http://thntime.fun:3200 200（17ms）、127.0.0.1:3200 200、日志 500 行 0 traceback、CPU 2.95%、内存 476MiB、镜像 1.02GB。
 - 生产 compose 备份已从根目录收进 backups/（根目录 0 个，backups 31 个）。
+- 前端产物体积：v3.3.1.3 的 dist.zip 40.1MB，构建耗时 172 秒（CI）。
