@@ -54,3 +54,9 @@
 - docker-hub.yml 用同段最大 tag 作 floor，实测：current 3.3.0 + upstream 3.3.0 + floor 3.3.0.11 -> 3.3.0.12（不倒退）。
 - 用例 13 passed；pylint 10.00/10。
 - 启动性能基线只同步模块数（lifecycle 630->647、factory 644->661、main 646->663，全部来自新增 custom 模块链）；本机 Windows 冷导入约 4.9 秒超 3 秒预算，CI Linux 采样约 1.2 秒，预算不动。
+
+## 任务 3 上游同步归零（01:52）
+- 四仓 behind 全部归零：后端 23、App 14、前端 3、插件 1；前端同步加了 package.json 冲突自动取上游（依赖清单跟上游，版本号由发版工作流补回），插件与前端手动 dispatch 成功。
+- App 仓库 Actions 被 GitHub 停用（API 显示 enabled=true 但 dispatch 仍 422，gh workflow enable 无效），改为本地合并上游 14 个提交后推送；冲突只在 android/gradle.properties 版本行，保留四段 2.1.0.1，合并后 behind=0。
+- 合并后补齐生成物：schema 导出清单、依赖基线（边数 11433→11449）、事件契约基线、架构总览文档、启动性能模块数（647/661/663→650/664/666）。
+- 文件位置清理：删除 4 个被误提交的 subscription-governance-*/*.db，忽略规则从 .git/info/exclude 挪进 .gitignore。

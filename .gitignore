@@ -54,3 +54,8 @@ frontend-dist/*
 /.comet/*
 !/.comet/config.yaml
 # <<< Comet managed project state <<<
+
+# 测试临时目录：沙箱禁用系统临时目录时 pytest 会回退到仓库根，这些目录一律不入库。
+pytest-of-*/
+mp-test-config-*/
+subscription-governance-*/
