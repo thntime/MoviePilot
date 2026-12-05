@@ -180,23 +180,35 @@ def _empty_candidates_result(
     preview: bool,
     has_episode_format_template: bool,
     matched_episode_format_template: bool,
+    hidden_skipped: Optional[List[str]] = None,
 ) -> tuple[bool, str | dict[str, Any]]:
     """
     候选为空时的返回结果。
 
     存在自定义集数模板但没命中时按「跳过」结算，其余情况报没有可整理的文件。
+    目录里确实有媒体文件、只是被隐藏或回收站规则过滤掉时，把数量和首个路径写进
+    日志与返回消息：这类任务会每轮重试一次却永远不整理，只留一条「没有找到」的
+    告警无法定位原因。
 
     :param fileitem: 本次整理的源文件项
     :param submission: 提交上下文
     :param preview: 是否预览
     :param has_episode_format_template: 是否存在自定义集数模板
     :param matched_episode_format_template: 是否命中自定义集数模板
+    :param hidden_skipped: 被隐藏或回收站规则过滤掉的媒体文件路径
     :return: 调用方直接返回的结果
     """
     if has_episode_format_template and not matched_episode_format_template:
         logger.info(f"{fileitem.path} 未匹配到集数定位模板，跳过整理")
         submission.record(fileitem, "skipped", "未匹配到集数定位模板，跳过整理")
         return cast(tuple[bool, str | dict[str, Any]], submission.result(True, [], preview=preview, preview_items=[]))
+    if hidden_skipped:
+        detail = (
+            f"，其中 {len(hidden_skipped)} 个媒体文件因隐藏或回收站规则被跳过"
+            f"（如 {hidden_skipped[0]}）"
+        )
+        logger.warning(f"{fileitem.path} 没有找到可整理的媒体文件{detail}")
+        return False, f"{fileitem.name} 没有找到可整理的媒体文件{detail}"
     logger.warn(f"{fileitem.path} 没有找到可整理的媒体文件")
     return False, f"{fileitem.name} 没有找到可整理的媒体文件"
 
@@ -650,16 +662,18 @@ class TransferWorkflowOwner(_TransferOwnerBase):
         continue_callback: Optional[Callable[[], bool]],
         selected_fileitems: Optional[list[FileItem]] = None,
         incomplete_files: Optional[list[str]] = None,
-    ) -> Tuple[List[Tuple[FileItem, bool]], bool]:
+    ) -> Tuple[List[Tuple[FileItem, bool]], bool, List[str]]:
         """
         收集并过滤本次整理的候选文件。
 
         候选遍历只负责发现文件，业务过滤集中在此阶段；返回模板命中状态供公开整理流程
-        保持“未命中自定义集数模板时跳过”的旧行为。
+        保持“未命中自定义集数模板时跳过”的旧行为，并带回被隐藏或回收站规则过滤掉的
+        媒体文件，供候选为空时说明原因。
 
         :param incomplete_files: 下载器报告尚未下载完成的文件（只选中部分文件的下载器任务），相对 ``fileitem``（任务
             内容路径），一律跳过，包含这类文件的蓝光原盘目录整盘跳过：取消选择前下了一部分、或与选中文件共用分块被写入
             部分数据的文件留在任务目录里，不能当成正常文件整理
+        :return: 候选文件项、是否命中自定义集数模板、被隐藏或回收站规则过滤掉的媒体文件路径
         """
         format_handler = (
             FormatParser(
@@ -674,6 +688,7 @@ class TransferWorkflowOwner(_TransferOwnerBase):
         has_template = bool(epformat and epformat.format)
         exclude_words = get_configured_system_config().get(SystemConfigKey.TransferExcludeWords)
         matched_template = False
+        hidden_skipped: List[str] = []
 
         def keep_candidate(item: FileItem, _is_bluray_dir: bool) -> bool:
             """
@@ -715,6 +730,9 @@ class TransferWorkflowOwner(_TransferOwnerBase):
                 if not self._is_allow_filesize(item, min_filesize):
                     return False
             if any(marker in (item.path or "") for marker in ("/@Recycle/", "/#recycle/", "/.", "/@eaDir")):
+                # 只在这里登记路径，日志统一在候选为空时汇总一条，避免整目录刷屏。
+                if not is_bluray_dir and self._is_media_file(item, batch_mtype):
+                    hidden_skipped.append(item.path or item.name)
                 logger.debug(f"{item.path} 是回收站或隐藏的文件")
                 return False
             return not self._is_blocked_by_exclude_words(item.path, exclude_words)
@@ -731,7 +749,7 @@ class TransferWorkflowOwner(_TransferOwnerBase):
         candidates = _drop_reported_incomplete(candidates, incomplete_files, fileitem)
         return [
             (item, is_bluray_dir) for item, is_bluray_dir in candidates if is_allowed(item, is_bluray_dir)
-        ], matched_template
+        ], matched_template, hidden_skipped
 
     def do_transfer(
         self,
@@ -951,7 +969,7 @@ class TransferWorkflowOwner(_TransferOwnerBase):
         )
 
         try:
-            file_items, matched_episode_format_template = self._collect_transfer_candidates(
+            file_items, matched_episode_format_template, hidden_skipped = self._collect_transfer_candidates(
                 fileitem=fileitem,
                 batch_mtype=batch_mtype,
                 min_filesize=min_filesize or 0,
@@ -972,6 +990,7 @@ class TransferWorkflowOwner(_TransferOwnerBase):
                 preview=bool(preview),
                 has_episode_format_template=has_episode_format_template,
                 matched_episode_format_template=matched_episode_format_template,
+                hidden_skipped=hidden_skipped,
             )
 
         file_items = self._filter_manual_transfer_history(

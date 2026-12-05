@@ -422,12 +422,20 @@ def _safe_filename(name: str) -> str:
     """
     去掉远端文件名里的目录成分，阻止路径穿越。
 
+    以点开头的文件名在 Linux 上是隐藏文件，整理链路会把整条路径按回收站或隐藏
+    路径过滤（如 ``/media/downloads/.../.2024.2160p.mkv``），任务永远停在已下载
+    但不整理、不审核。这里去掉前导点并补一个下划线，保留原名的可读部分。
+
     :param name: 分享内的文件名
     :return: 仅含 basename 的安全文件名；非法时返回空串
     """
     cleaned = str(name or "").replace("\\", "/").split("/")[-1].strip()
     if cleaned in {"", ".", ".."}:
         return ""
+    if cleaned.startswith("."):
+        # 全是点的名字（如 "..."）去掉前导点后为空，按非法文件名处理。
+        trimmed = cleaned.lstrip(".")
+        return f"_{trimmed}" if trimmed else ""
     return cleaned
 
 

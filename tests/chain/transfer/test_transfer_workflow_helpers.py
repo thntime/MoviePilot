@@ -6,7 +6,7 @@
 """
 
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from app.chain.transfer.workflow import (
     TransferWorkflowOwner,
@@ -104,3 +104,90 @@ def test_verify_downloaded_content_releases_on_exception(monkeypatch) -> None:
     )
 
     assert result is None
+
+def test_empty_candidates_reports_hidden_skipped(monkeypatch) -> None:
+    """
+    目录里只有隐藏文件时，空候选要说明原因与文件路径，不能只说「没有找到」。
+    """
+    from app.chain.transfer.workflow import _empty_candidates_result
+
+    messages: list[str] = []
+    monkeypatch.setattr(
+        "app.chain.transfer.workflow.logger.warning",
+        lambda message: messages.append(message),
+    )
+
+    ok, message = _empty_candidates_result(
+        fileitem=_fileitem("466beaf239ce"),
+        submission=Mock(),
+        preview=False,
+        has_episode_format_template=False,
+        matched_episode_format_template=False,
+        hidden_skipped=["/downloads/466beaf239ce/.2024.2160p.mkv"],
+    )
+
+    assert ok is False
+    assert "隐藏" in message
+    assert ".2024.2160p.mkv" in message
+    assert any(".2024.2160p.mkv" in item for item in messages)
+
+
+def test_empty_candidates_without_hidden_keeps_plain_message() -> None:
+    """
+    目录里确实没有媒体文件时，消息保持原样，不能凭空提到隐藏文件。
+    """
+    from app.chain.transfer.workflow import _empty_candidates_result
+
+    ok, message = _empty_candidates_result(
+        fileitem=_fileitem("466beaf239ce"),
+        submission=Mock(),
+        preview=False,
+        has_episode_format_template=False,
+        matched_episode_format_template=False,
+    )
+
+    assert ok is False
+    assert "隐藏" not in message
+
+def test_collect_transfer_candidates_reports_hidden_media(monkeypatch) -> None:
+    """
+    目录里只有隐藏媒体文件时，候选为空但要把路径带出来，供上层说明原因。
+    """
+    owner = object.__new__(TransferWorkflowOwner)
+    monkeypatch.setattr(owner, "_is_subtitle_file", lambda item: False, raising=False)
+    monkeypatch.setattr(owner, "_is_audio_file", lambda item: False, raising=False)
+    monkeypatch.setattr(owner, "_is_media_cover_file", lambda item: False, raising=False)
+    monkeypatch.setattr(owner, "_is_music_cover_file", lambda item: False, raising=False)
+    monkeypatch.setattr(
+        owner, "_is_media_file",
+        lambda item, mtype=None: str(item.path or "").endswith(".mkv"),
+        raising=False,
+    )
+    monkeypatch.setattr(owner, "_is_allow_filesize", lambda item, size: True, raising=False)
+    monkeypatch.setattr(
+        owner, "_is_blocked_by_exclude_words", lambda path, words: False, raising=False,
+    )
+
+    hidden = FileItem(
+        path="/downloads/x/.2024.2160p.mkv", storage="local", type="file", name=".2024.2160p.mkv",
+    )
+    normal = FileItem(path="/downloads/x/ok.mkv", storage="local", type="file", name="ok.mkv")
+    monkeypatch.setattr(
+        owner, "_TransferChain__get_trans_fileitems",
+        lambda fileitem, predicate=None: [(hidden, False), (normal, False)],
+        raising=False,
+    )
+
+    with patch("app.chain.transfer.workflow.get_configured_system_config") as config:
+        config.return_value.get.return_value = None
+        items, _matched, skipped = owner._collect_transfer_candidates(
+            fileitem=_fileitem("x"),
+            batch_mtype=None,
+            min_filesize=0,
+            epformat=None,
+            season=None,
+            continue_callback=None,
+        )
+
+    assert [item.path for item, _ in items] == ["/downloads/x/ok.mkv"]
+    assert skipped == ["/downloads/x/.2024.2160p.mkv"]

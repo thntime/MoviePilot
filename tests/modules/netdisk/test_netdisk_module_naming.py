@@ -31,6 +31,39 @@ def test_episode_name_keeps_existing_marker_and_ambiguous_name():
     assert NetdiskModule._episode_name("花絮.mp4") == "花絮.mp4"
 
 
+def test_safe_filename_strips_leading_dot():
+    """
+    以点开头的文件名在 Linux 上是隐藏文件，落盘前必须去掉前导点并补下划线前缀，
+    否则整理链路会按隐藏路径过滤掉整个任务。
+    """
+    from app.modules.netdisk import _safe_filename
+
+    assert _safe_filename(".2024.2160p.BluRay.REMUX.HEVC.DTS-HD.MA.5.1.mkv") == (
+        "_2024.2160p.BluRay.REMUX.HEVC.DTS-HD.MA.5.1.mkv"
+    )
+    assert _safe_filename("..hidden.mkv") == "_hidden.mkv"
+
+
+def test_safe_filename_keeps_normal_name():
+    """
+    普通文件名原样返回，前导点处理不能改动正常资源。
+    """
+    from app.modules.netdisk import _safe_filename
+
+    assert _safe_filename("阿诺拉.2024.2160p.mkv") == "阿诺拉.2024.2160p.mkv"
+    assert _safe_filename("a.mkv") == "a.mkv"
+
+
+def test_safe_filename_rejects_dot_only_name():
+    """
+    全是点的名字去掉前导点后为空，仍按非法文件名返回空串。
+    """
+    from app.modules.netdisk import _safe_filename
+
+    assert _safe_filename("..") == ""
+    assert _safe_filename("...") == ""
+
+
 def test_filter_episodes_keeps_only_target_names():
     """
     有精确命中时只保留目标集数文件，无法解析集数的文件不再兜底。
