@@ -12,3 +12,9 @@
 `app/chain/transfer/workflow.py`；测试按项目测试目录规范放在 `tests/chain/transfer/test_transfer_workflow_helpers.py`。
 实际改动文件因此是 4 个（2 个源码 + 2 个测试），不是白名单里的 2 个。若要求严格只动白名单两文件，
 任务 2 无法实现，需要领导改范围。
+
+## 2026-12-06 全面体检任务遗留
+1. MoviePilot-App 的 Actions 被 GitHub 停用：actions/permissions 显示 enabled=true，但 workflow dispatch 仍返回 422，gh workflow enable 无效；本轮改为本地合并上游后推送，behind 已归零。恢复定时同步需要在网页点「I understand my workflows, go ahead and re-enable them」。
+2. 三个 Rust 基准脚本因模块迁移失效（benchmark_indexer_rust.py 引用已不存在的 app.application.site.sites；benchmark_rss_rust.py 引用 app.application.rss.RequestUtils；benchmark_metainfo_rust.py 的 Rust/Python 输出不等价），本轮未修。
+3. 本机 Windows 环境限制：os.pwrite 缺失导致 tests/modules/netdisk/test_netdisk_engine.py 本地必红；冷导入约 4.9 秒超过 3000ms 预算（CI Linux 约 1.2 秒）；pylint 缓存目录不可写；临时目录回退到仓库根。
+4. 前端仓库本地工作区存在另一路并行开发的未提交改动（内容审核删除相关），本轮未提交。

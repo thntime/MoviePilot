@@ -60,3 +60,14 @@
 - App 仓库 Actions 被 GitHub 停用（API 显示 enabled=true 但 dispatch 仍 422，gh workflow enable 无效），改为本地合并上游 14 个提交后推送；冲突只在 android/gradle.properties 版本行，保留四段 2.1.0.1，合并后 behind=0。
 - 合并后补齐生成物：schema 导出清单、依赖基线（边数 11433→11449）、事件契约基线、架构总览文档、启动性能模块数（647/661/663→650/664/666）。
 - 文件位置清理：删除 4 个被误提交的 subscription-governance-*/*.db，忽略规则从 .git/info/exclude 挪进 .gitignore。
+
+## 任务 5 性能与功能检查（02:00）
+- 性能：启动性能门禁模块数按合并后实测同步（650/664/666），预算 3000ms 不动；filter 基准 rust 56.0ms/loop 对 python 444.6ms/loop，7.93 倍加速。
+- 基准脚本缺陷：benchmark_indexer_rust.py（app.application.site.sites 已迁走）、benchmark_rss_rust.py（app.application.rss 无 RequestUtils）、benchmark_metainfo_rust.py（Rust/Python 输出不等价）三个跑不起来，属既有脚本未跟上重构，记 BLOCKED。
+- 功能：生产容器内 9 个网盘平台枚举齐全；SearchChain/SubscribeChain/TransferChain 可导入；API 鉴权边界 /api/v1/netdisk/accounts 与 /platforms 返回 401、/api/v1/search/custom 返回 405（POST-only，说明路由存在）。
+
+## 任务 7 上线 v3.3.0.13（02:00）
+- 回滚点 /root/moviepilot-v3.rollback = sha256:26226cf6ec4f...（v3.3.0.11）；compose 备份 /data/movie-pilot/backups/docker-compose.yml.bak-20261206-015758。
+- docker compose pull + up -d 完成，容器 healthy，APP/FRONTEND 均为 v3.3.0.13。
+- 验收：http://thntime.fun:3200 200（17ms）、127.0.0.1:3200 200、日志 500 行 0 traceback、CPU 2.95%、内存 476MiB、镜像 1.02GB。
+- 生产 compose 备份已从根目录收进 backups/（根目录 0 个，backups 31 个）。
