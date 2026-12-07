@@ -69,6 +69,8 @@ _NON_FEATURE_PATTERN = re.compile(
 )
 # 综艺主片的期号标记：第12期 / 第3集 / 第5话。
 _PERIOD_MARK = re.compile(r"第\s*\d{1,4}\s*[期集话話]")
+# 纯日期命名（20240628）：综艺按播出日期命名时，日期是唯一的时间线索。
+_DATE_MARK = re.compile(r"(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])")
 # 标题里出现这些词说明资源形态不是影视正片，直接丢弃。
 _TITLE_AUDIO_BOOK_PATTERN = re.compile(
     r"有声小说|有声书|听书|广播剧|评书|相声|解说|朗读", re.IGNORECASE
@@ -522,6 +524,36 @@ def _drop_period_extras(features: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     ]
 
 
+def _dated_episodes(features: List[Dict[str, Any]]) -> Tuple[int, ...]:
+    """
+    按播出日期给纯日期命名的综艺分享编号。
+
+    生产案例：喜人奇妙夜第一季的文件名是「喜人奇妙夜20240628上/下.mp4」，既没有
+    「第N期」也没有集号，日期是唯一的时间线索。同一日期的上、下两半算同一期，
+    日期去重排序后按 1..N 编号，与媒体源的集号顺序一致。
+
+    :param features: 正片文件条目
+    :return: 按日期顺序编号的集号；不是纯日期命名时返回空元组
+    """
+    if len(features) < 3:
+        return ()
+    dates: List[str] = []
+    for entry in features:
+        name = _entry_name(entry)
+        if episode_numbers(name):
+            return ()
+        matched = _DATE_MARK.search(name)
+        if not matched:
+            return ()
+        dates.append(matched.group(0))
+    if len({date[:4] for date in dates}) != 1:
+        return ()
+    ordered = sorted(set(dates))
+    if len(ordered) < 3:
+        return ()
+    return tuple(range(1, len(ordered) + 1))
+
+
 def episode_form(torrent: TorrentInfo, groups: FileGroups) -> Optional[EpisodeForm]:
     """
     判定候选属于哪种集数形态，并给出季号与集号。
@@ -550,6 +582,9 @@ def episode_form(torrent: TorrentInfo, groups: FileGroups) -> Optional[EpisodeFo
         if _coverage_ratio(features, numbers, str(torrent.title or "")) >= _EPISODE_COVERAGE_THRESHOLD:
             union = sorted({number for item in numbers for number in item})
             return EpisodeForm("series", season, tuple(union), "file", seasons)
+        dated = _dated_episodes(features)
+        if dated:
+            return EpisodeForm("series", season, dated, "date", seasons)
         if _looks_like_collection(features):
             return EpisodeForm("collection", season, (), "file", seasons)
         return None

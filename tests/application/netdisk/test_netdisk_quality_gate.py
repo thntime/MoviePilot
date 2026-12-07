@@ -449,3 +449,37 @@ def test_variety_share_with_companion_episodes_passes_quality_gate() -> None:
 
     assert torrent.episode_kind == "series"
     assert torrent.episodes
+
+
+# 纯日期命名的综艺分享：文件名是「片名 + 播出日期 + 上/下」，没有期号也没有集号。
+_VARIETY_DATE_NAMES = (
+    "喜人奇妙夜20240628", "喜人奇妙夜20240705", "喜人奇妙夜20240712",
+    "喜人奇妙夜20240719", "喜人奇妙夜20240726", "喜人奇妙夜20240802",
+    "喜人奇妙夜20240809", "喜人奇妙夜20240816", "喜人奇妙夜20240823",
+    "喜人奇妙夜20240830", "喜人奇妙夜20240906",
+)
+
+
+def test_variety_share_named_by_air_date_passes_quality_gate() -> None:
+    """
+    纯日期命名的综艺分享按日期顺序编号，不再因「集数不清晰」被整条丢弃。
+
+    生产实测：喜人奇妙夜第一季 22 个视频（11 期 × 上/下），文件名是
+    「喜人奇妙夜20240628上.mp4」，修复前被判「正片 22 个，可解析 0 个」丢弃。
+    """
+    entries: List[Dict[str, Any]] = []
+    for name in _VARIETY_DATE_NAMES:
+        entries.append(_entry(f"{name}上.mp4", size_mb=3200, duration=5400))
+        entries.append(_entry(f"{name}下.mp4", size_mb=1600, duration=3000))
+    entries += [
+        _entry("喜人奇妙夜 电影海报.png", size_mb=1, duration=0),
+        _entry("必看2000T免费资源大合集.png", size_mb=1, duration=0),
+        _entry("日入500+自动软件网盘玩法(1).docx", size_mb=1, duration=0),
+    ]
+
+    assert len(entries) == 25
+    assert _passed("2024 喜人奇妙夜(Amazing Night)", entries, MediaType.TV) is True
+    torrent = _run("2024 喜人奇妙夜(Amazing Night)", entries, MediaType.TV)
+
+    assert torrent.episode_kind == "series"
+    assert torrent.episodes == list(range(1, 12))
