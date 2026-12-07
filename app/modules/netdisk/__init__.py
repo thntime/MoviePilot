@@ -545,13 +545,69 @@ def _sample_task_speed(state: Dict[str, Any], done: float, now: float) -> Option
     """
     elapsed = now - float(state["at"])
     if elapsed >= 1.0:
-        instant = max(done - float(state["done"]), 0.0) / elapsed
+        # 续传/重启后 done 里含磁盘上已有的字节，首帧只记基线，避免报出天文数字。
+        instant = min(max(done - float(state["done"]), 0.0) / elapsed, 1024 * 1024 * 1024)
+        state["at"], state["done"] = now, done
+        if not state.get("sampled"):
+            state["sampled"] = True
+            return None
         previous = float(state["speed"])
         speed = instant if previous <= 0 else previous * 0.7 + instant * 0.3
         state["speed"] = speed
-        state["at"], state["done"] = now, done
         return speed
     return float(state["speed"]) or None
+
+
+_TIME_OF_DAY_PATTERN = re.compile(r"^(\d{1,2}):(\d{2})$")
+
+
+def _parse_clock(value: Any) -> Optional[int]:
+    """
+    把 "HH:MM" 解析为当天分钟数。
+
+    :param value: 时间文本
+    :return: 当天分钟数；格式非法返回空
+    """
+    match = _TIME_OF_DAY_PATTERN.match(_as_text(value))
+    if not match:
+        return None
+    hour, minute = int(match.group(1)), int(match.group(2))
+    if hour > 23 or minute > 59:
+        return None
+    return hour * 60 + minute
+
+
+def _schedule_limit_bytes(schedule: Any, now: Optional[datetime] = None) -> Optional[int]:
+    """
+    按时段表解析当前生效的限速。
+
+    时段项形如 ``{"start": "22:00", "end": "02:00", "limit": 5}``，``limit`` 单位为
+    MB/s；``start`` 晚于 ``end`` 视为跨零点。不在任何时段内时返回空，由调用方
+    回落到常驻限速。
+
+    :param schedule: 时段列表
+    :param now: 参考时间，默认取本机当前时间
+    :return: 命中时段的限速字节/秒；未命中返回空
+    """
+    if not isinstance(schedule, (list, tuple)):
+        return None
+    current = now or datetime.now()
+    minutes = current.hour * 60 + current.minute
+    for entry in schedule:
+        if not isinstance(entry, Mapping):
+            continue
+        start = _parse_clock(entry.get("start"))
+        end = _parse_clock(entry.get("end"))
+        try:
+            limit = float(entry.get("limit") or 0)
+        except (TypeError, ValueError):
+            continue
+        if start is None or end is None or limit <= 0:
+            continue
+        hit = start <= minutes < end if start <= end else (minutes >= start or minutes < end)
+        if hit:
+            return int(limit * 1024 * 1024)
+    return None
 
 
 class _FileProgressWriter:
@@ -663,11 +719,15 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
         """
         config = self._select_config(None)
         raw = getattr(config, "config", {}) or {}
-        if isinstance(raw, dict) and "rate_limit" in raw:
-            try:
-                return max(0, int(raw.get("rate_limit") or 0)) * 1024
-            except (TypeError, ValueError):
-                return 0
+        if isinstance(raw, dict):
+            scheduled = _schedule_limit_bytes(raw.get("speed_schedule"))
+            if scheduled is not None:
+                return scheduled
+            if "rate_limit" in raw:
+                try:
+                    return max(0, int(raw.get("rate_limit") or 0)) * 1024
+                except (TypeError, ValueError):
+                    return 0
         return max(0, int(NetdiskResolveService().tuning.rate_limit or 0))
 
     def _reconcile_store_state(self) -> None:

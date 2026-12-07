@@ -5,13 +5,20 @@
 import os
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
 import pytest
 
 from app.domain.netdisk import DirectLink
-from app.modules.netdisk import _FileProgressWriter, engine, store
+from app.modules.netdisk import (
+    _FileProgressWriter,
+    _sample_task_speed,
+    _schedule_limit_bytes,
+    engine,
+    store,
+)
 
 LIMIT = 1024 * 1024
 RATE_TOLERANCE = 1.1
@@ -305,6 +312,51 @@ def test_rate_limit_follows_config_provider(
     elapsed = time.monotonic() - started
 
     assert len(payload) / elapsed <= RATE_TOLERANCE * LIMIT
+
+
+def test_schedule_limit_hits_inside_window_and_skips_outside() -> None:
+    """
+    时段表命中时用时段限速，未命中时返回空，由调用方回落到常驻限速。
+    """
+    schedule = [{"start": "22:00", "end": "02:00", "limit": 5}]
+
+    assert _schedule_limit_bytes(schedule, datetime(2026, 12, 7, 23, 30)) == 5 * 1024 * 1024
+    # 跨零点：00:30 仍算命中
+    assert _schedule_limit_bytes(schedule, datetime(2026, 12, 8, 0, 30)) == 5 * 1024 * 1024
+    assert _schedule_limit_bytes(schedule, datetime(2026, 12, 7, 12, 0)) is None
+    # 边界：结束时刻已不在时段内
+    assert _schedule_limit_bytes(schedule, datetime(2026, 12, 8, 2, 0)) is None
+
+
+def test_schedule_limit_ignores_bad_entries() -> None:
+    """
+    时间格式或限速值非法的条目直接跳过，不影响其他时段。
+    """
+    schedule = [
+        {"start": "bad", "end": "02:00", "limit": 5},
+        {"start": "20:00", "end": "23:00", "limit": 0},
+        {"start": "20:00", "end": "23:00", "limit": 3},
+    ]
+
+    assert _schedule_limit_bytes(schedule, datetime(2026, 12, 7, 21, 0)) == 3 * 1024 * 1024
+
+
+def test_progress_speed_skips_first_baseline_sample() -> None:
+    """
+    首帧只记基线：续传时累计字节里含磁盘已有数据，直接算会报出天文数字。
+    """
+    state: Dict[str, Any] = {
+        "at": time.monotonic() - 2.0,
+        "done": 0.0,
+        "speed": 0.0,
+    }
+
+    assert _sample_task_speed(state, 1024 * 1024 * 1024, time.monotonic()) is None
+    # 第二帧按增量给出正常速度
+    later = time.monotonic() + 1.0
+    speed = _sample_task_speed(state, 1024 * 1024 * 1024 + 12 * 1024 * 1024, later)
+    assert speed is not None
+    assert 10.8 * 1024 * 1024 <= speed <= 13.2 * 1024 * 1024
 
 
 def test_progress_writer_reports_speed_on_every_write(
