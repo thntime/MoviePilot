@@ -34,6 +34,7 @@ from app.application.netdisk.audit import (
 from app.application.netdisk.contract import NetdiskAccountDetail, NetdiskAccountView
 from app.application.netdisk.login import NetdiskLoginService
 from app.application.netdisk.resolve import NetdiskResolveService
+from app.application.netdisk.settings import enabled_platforms
 from app.application.netdisk.share_blacklist import get_share_blacklist
 from app.chain.media import MediaChain
 from app.domain.aired import aired_seasons
@@ -159,9 +160,15 @@ async def list_platforms(
 ) -> _SchemaResponse[NetdiskData]:
     """
     返回已注册平台及其登录能力，供前端渲染表单。
+
+    只返回系统设置里启用的平台：被禁用的平台不再出现在新建入口，
+    但已有账号与历史任务不受影响。
     """
+    enabled = enabled_platforms()
     platforms = []
     for platform in registry.registered_platforms():
+        if platform not in enabled:
+            continue
         adapter = registry.get_adapter(platform)
         platforms.append(
             NetdiskPlatformInfo(

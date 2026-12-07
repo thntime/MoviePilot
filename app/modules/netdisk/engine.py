@@ -1,4 +1,4 @@
-"""
+﻿"""
 并发 Range 分片下载引擎。
 
 单条 HTTP 连接会被网盘 CDN 限速，引擎把同一文件切成多段、用多条连接各取一段，
@@ -321,32 +321,87 @@ class _Chunk:
 
 class _RateLimiter:
     """
-    全局限速令牌桶，作用于单个任务的所有连接。
+    进程级共享令牌桶：整个下载器的所有任务、所有连接合计受同一个上限约束。
+
+    历史实现由每个 ``ChunkedDownloader`` 自建一个桶，等于「每文件限速」，
+    多文件并发时会成倍放大（3 文件各限 1MB/s 实测合计 3MB/s）；改成进程内
+    单例后，任意任务与文件组合都受同一上限约束。
     """
 
-    def __init__(self, limit_bytes: int) -> None:
+    _shared: Optional["_RateLimiter"] = None
+    _shared_lock = threading.Lock()
+
+    def __init__(self) -> None:
         """
-        保存限速值。
+        初始化空桶，限速值由使用方通过 ``set_limit`` 写入。
+        """
+        self._lock = threading.Lock()
+        self._bytes_per_second = 0
+        self._started = time.monotonic()
+        self._sent = 0
+
+    @classmethod
+    def shared(cls) -> "_RateLimiter":
+        """
+        返回进程内共享桶。
+
+        :return: 共享令牌桶
+        """
+        if cls._shared is None:
+            with cls._shared_lock:
+                if cls._shared is None:
+                    cls._shared = cls()
+        return cls._shared
+
+    @classmethod
+    def reset_shared(cls) -> None:
+        """
+        丢弃共享桶，供测试隔离使用；生产路径不调用。
+        """
+        with cls._shared_lock:
+            cls._shared = None
+
+    @property
+    def bytes_per_second(self) -> int:
+        """
+        当前生效的限速值，单位字节每秒；0 表示不限速。
+        """
+        return self._bytes_per_second
+
+    def set_limit(self, limit_bytes: int) -> None:
+        """
+        更新限速值；变化时清零累计量，避免换档后按旧账拖慢。
+
+        同一配置下的并发任务会写入相同值，此时不做任何重置。
 
         :param limit_bytes: 限速字节每秒，0 表示不限速
         """
-        self.bytes_per_second = max(int(limit_bytes or 0), 0)
-        self._lock = threading.Lock()
-        self._started = time.monotonic()
-        self._sent = 0
+        value = max(int(limit_bytes or 0), 0)
+        with self._lock:
+            if value == self._bytes_per_second:
+                return
+            self._bytes_per_second = value
+            self._started = time.monotonic()
+            self._sent = 0
 
     def consume(self, size: int) -> None:
         """
         按累计字节数与限速计算需要等待的时间。
+
+        :param size: 本次写入的字节数
         """
-        if not self.bytes_per_second:
+        if not self._bytes_per_second:
             return
         with self._lock:
+            now = time.monotonic()
             self._sent += size
-            expected = self._sent / self.bytes_per_second
-            actual = time.monotonic() - self._started
-        if expected > actual:
-            time.sleep(min(expected - actual, 1.0))
+            wait = self._sent / self._bytes_per_second - (now - self._started)
+            if wait <= 0:
+                # 空闲后重新锚定，避免长时间空转攒出一次性突发额度。
+                self._sent = 0
+                self._started = now
+        if wait > 0:
+            time.sleep(min(wait, 1.0))
 
 
 def _is_too_many_files(error: BaseException) -> bool:
@@ -460,7 +515,9 @@ class ChunkedDownloader:
         self.plan_path = target.with_suffix(target.suffix + ".plan.json")
         # 完成标记：预分配会让中断文件也等于目标大小，只有标记能证明真正下完。
         self.done_path = target.with_name(target.name + ".done")
-        self.limiter = _RateLimiter(rate_limit_bytes)
+        # 限速桶是进程级共享的：同一配置下的所有任务与文件合计受同一个上限约束。
+        self.limiter = _RateLimiter.shared()
+        self.limiter.set_limit(rate_limit_bytes)
         self._lock = threading.Lock()
         self._refresh_lock = threading.Lock()
         self._refreshed_at = 0.0
@@ -1485,6 +1542,7 @@ class HlsDownloader:
 
     def __init__(self, target: Path, links: Sequence[DirectLink],
                  retries: int = 3, buffer_size: int = READ_BUFFER,
+                 rate_limit_bytes: int = 0,
                  on_progress: Optional[Callable[[float], None]] = None,
                  stop_event: Optional[threading.Event] = None) -> None:
         """
@@ -1494,6 +1552,7 @@ class HlsDownloader:
         :param links: 直链源集合
         :param retries: 单个分片的重试次数
         :param buffer_size: 网络读缓冲大小
+        :param rate_limit_bytes: 全局限速字节每秒，与分片下载共用同一个桶
         :param on_progress: 进度回调，参数为完成百分比
         :param stop_event: 外部停止信号
         """
@@ -1501,6 +1560,8 @@ class HlsDownloader:
         self.links: Tuple[DirectLink, ...] = tuple(links)
         self.retries = max(int(retries), 1)
         self.buffer_size = max(int(buffer_size), 1024)
+        self.limiter = _RateLimiter.shared()
+        self.limiter.set_limit(rate_limit_bytes)
         self.on_progress = on_progress
         self.stop_event = stop_event or threading.Event()
         self.plan_path = target.with_suffix(target.suffix + ".hls.json")
@@ -1642,7 +1703,10 @@ class HlsDownloader:
                 raise LinkExpired(f"HLS 直链返回 HTTP {status}")
             if status != 200:
                 raise DownloadError(f"HLS 请求失败：HTTP {status}")
-            return b"".join(response.iter_content(chunk_size=self.buffer_size))
+            data = b"".join(response.iter_content(chunk_size=self.buffer_size))
+        # HLS 与分片下载共用同一个限速桶，否则单流平台会绕过全局限速。
+        self.limiter.consume(len(data))
+        return data
 
     def _check_stop(self) -> None:
         """

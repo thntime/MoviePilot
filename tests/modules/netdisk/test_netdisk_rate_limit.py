@@ -1,0 +1,345 @@
+"""
+验证全局限速由整个下载器共享，且速度上报不会长期停在旧值。
+"""
+
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional
+
+import pytest
+
+from app.domain.netdisk import DirectLink
+from app.modules.netdisk import _FileProgressWriter
+from app.modules.netdisk import engine
+from app.modules.netdisk import store
+
+LIMIT = 1024 * 1024
+RATE_TOLERANCE = 1.1
+
+
+class _FakeHttp:
+    """
+    按地址返回内容：分片请求按 Range 截取并回 206，播放列表与 HLS 分片回 200。
+    """
+
+    def __init__(self, payload: bytes, playlist: str = "") -> None:
+        """
+        保存分片内容与播放列表文本。
+
+        :param payload: 分片请求与 HLS 分片返回的字节
+        :param playlist: m3u8 文本，地址以 .m3u8 结尾时返回
+        """
+        self.payload = payload
+        self.playlist = playlist
+        self.calls: List[str] = []
+
+    def _reply(self, data: bytes, status: int, content_range: str):
+        """
+        构造最小上下文管理器，包住一个按块返回的响应。
+
+        :param data: 响应体
+        :param status: HTTP 状态码
+        :param content_range: Content-Range 头，空表示不带
+        :return: 上下文管理器
+        """
+
+        class _Response:
+            """最小流式响应替身。"""
+
+            status_code = status
+            headers = {
+                "Content-Type": "video/mp4",
+                **({"Content-Range": content_range} if content_range else {}),
+            }
+
+            def iter_content(self_inner, chunk_size: int = 65536) -> Iterator[bytes]:
+                """按块产出响应体。"""
+                for start in range(0, len(data), chunk_size):
+                    yield data[start:start + chunk_size]
+
+            def close(self_inner) -> None:
+                """关闭时不做额外处理。"""
+                return
+
+        class _Ctx:
+            """最小上下文管理器。"""
+
+            def __enter__(self_inner):
+                """返回响应对象。"""
+                return _Response()
+
+            def __exit__(self_inner, *args):
+                """退出时不做额外处理。"""
+                return False
+
+        return _Ctx()
+
+    def get_stream(self, url: str, headers: Optional[Dict[str, str]] = None, **_: Any):
+        """
+        按地址与 Range 头返回对应响应。
+
+        :param url: 请求地址
+        :param headers: 请求头
+        :return: 上下文管理器
+        """
+        headers = dict(headers or {})
+        self.calls.append(url)
+        if url.endswith(".m3u8"):
+            return self._reply(self.playlist.encode("utf-8"), 200, "")
+        range_header = str(headers.get("Range") or "")
+        if not range_header:
+            return self._reply(self.payload, 200, "")
+        start_text, _, end_text = range_header.replace("bytes=", "").partition("-")
+        start = int(start_text)
+        end = int(end_text) if end_text else len(self.payload) - 1
+        return self._reply(
+            self.payload[start:end + 1], 206, f"bytes {start}-{end}/{len(self.payload)}"
+        )
+
+
+def _links(url: str = "https://cdn.example.com/video.mp4") -> List[DirectLink]:
+    """
+    构造单一直链。
+
+    :param url: 直链地址
+    :return: 直链列表
+    """
+    return [DirectLink(url=url, headers={"Cookie": "c=1"})]
+
+
+@pytest.fixture(autouse=True)
+def windows_io(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    Windows 缺少 os.pwrite/os.pread 且 os.open 默认文本模式，用例内补垫片。
+
+    Linux CI 上三个符号都存在，本夹具直接返回。
+    """
+    if hasattr(os, "pwrite") and hasattr(os, "pread"):
+        return
+    lock = threading.Lock()
+
+    def _pwrite(fd: int, data: bytes, offset: int) -> int:
+        """按偏移写文件。"""
+        with lock:
+            os.lseek(fd, offset, os.SEEK_SET)
+            return os.write(fd, data)
+
+    def _pread(fd: int, size: int, offset: int) -> bytes:
+        """按偏移读文件。"""
+        with lock:
+            os.lseek(fd, offset, os.SEEK_SET)
+            return os.read(fd, size)
+
+    binary = int(getattr(os, "O_BINARY", 0))
+    real_open = os.open
+
+    def _open(path, flags: int, *args, **kwargs):
+        """给 os.open 补上二进制标志，避免文本模式改写换行符。"""
+        return real_open(path, flags | binary, *args, **kwargs)
+
+    monkeypatch.setattr(os, "pwrite", _pwrite, raising=False)
+    monkeypatch.setattr(os, "pread", _pread, raising=False)
+    if binary:
+        monkeypatch.setattr(os, "open", _open)
+
+
+@pytest.fixture(autouse=True)
+def reset_limiter() -> Iterator[None]:
+    """
+    每个用例前后都丢弃共享限速桶，避免限速值在用例之间串味。
+    """
+    engine._RateLimiter.reset_shared()
+    yield
+    engine._RateLimiter.reset_shared()
+
+
+def _install_http(monkeypatch: pytest.MonkeyPatch, http: _FakeHttp) -> None:
+    """
+    用假网络适配器替换引擎内的 RequestUtils。
+
+    :param monkeypatch: pytest 补丁器
+    :param http: 假网络适配器
+    """
+    monkeypatch.setattr(engine, "RequestUtils", lambda **kwargs: http)
+
+
+def _provider(refresh: bool = False):
+    """
+    返回直链集合。
+
+    :param refresh: 是否需要刷新直链
+    :return: 直链列表
+    """
+    del refresh
+    return _links()
+
+
+def test_rate_limit_is_shared_by_all_concurrent_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    三个并发文件共用一个限速桶：合计吞吐不得超过设定值。
+
+    历史实现每文件一个桶，3 文件各限 1MB/s 实测能跑到 3MB/s。
+    """
+    payload = b"\x5a" * (6 * 1024 * 1024)
+    _install_http(monkeypatch, _FakeHttp(payload))
+    errors: List[BaseException] = []
+
+    def run(index: int) -> None:
+        """下载一个文件。"""
+        try:
+            engine.ChunkedDownloader(
+                tmp_path / f"part-{index}.bin",
+                len(payload),
+                _links(),
+                threads=4,
+                rate_limit_bytes=LIMIT,
+                preempt=False,
+            ).run(_provider)
+        except BaseException as err:  # noqa: BLE001 - 用例内收集全部失败
+            errors.append(err)
+
+    started = time.monotonic()
+    threads = [threading.Thread(target=run, args=(index,)) for index in range(3)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    elapsed = time.monotonic() - started
+
+    assert not errors
+    # 3 个 6MB 文件按 1MB/s 合计限速，理论最少 18 秒；每文件各建桶时只要 6 秒。
+    assert elapsed >= 16.2, f"限速未共享：总耗时仅 {elapsed:.1f}s"
+    assert 3 * len(payload) / elapsed <= RATE_TOLERANCE * LIMIT
+
+
+def test_rate_limit_caps_single_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    单文件下载同样受全局限速约束。
+    """
+    payload = b"\x5a" * (2 * 1024 * 1024)
+    _install_http(monkeypatch, _FakeHttp(payload))
+    started = time.monotonic()
+    engine.ChunkedDownloader(
+        tmp_path / "single.bin",
+        len(payload),
+        _links(),
+        threads=2,
+        rate_limit_bytes=LIMIT,
+        preempt=False,
+    ).run(_provider)
+    elapsed = time.monotonic() - started
+
+    assert len(payload) / elapsed <= RATE_TOLERANCE * LIMIT
+
+
+def test_zero_rate_limit_does_not_throttle(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    限速为 0 表示不限速，吞吐应远高于 1MB/s。
+    """
+    payload = b"\x5a" * (4 * 1024 * 1024)
+    _install_http(monkeypatch, _FakeHttp(payload))
+    started = time.monotonic()
+    engine.ChunkedDownloader(
+        tmp_path / "free.bin",
+        len(payload),
+        _links(),
+        threads=4,
+        rate_limit_bytes=0,
+        preempt=False,
+    ).run(_provider)
+    elapsed = max(time.monotonic() - started, 1e-6)
+
+    assert len(payload) / elapsed > 5 * 1024 * 1024
+
+
+def test_hls_download_obeys_rate_limit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    HLS 整段下载与分片下载共用限速桶，2MB 分片在 1MB/s 下不得提前跑完。
+    """
+    segment = b"\x5a" * (1024 * 1024)
+    playlist = "#EXTM3U\n#EXTINF:1,\nseg0.ts\n#EXTINF:1,\nseg1.ts\n"
+    http = _FakeHttp(segment, playlist)
+    _install_http(monkeypatch, http)
+    started = time.monotonic()
+    engine.HlsDownloader(
+        target=tmp_path / "hls.mp4",
+        links=_links("https://cdn.example.com/index.m3u8"),
+        rate_limit_bytes=LIMIT,
+    ).run(_provider)
+    elapsed = time.monotonic() - started
+
+    assert (tmp_path / "hls.mp4").stat().st_size == 2 * len(segment)
+    assert 2 * len(segment) / elapsed <= RATE_TOLERANCE * LIMIT
+
+
+def test_progress_writer_reports_speed_on_every_write(
+    monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """
+    进度写入必须带上最近一次算出的速度：除首次外不得再传空值。
+
+    历史实现只在「恰好跨过一秒」的回调里给速度，写库节流与采样节拍锁相后
+    后续写入全部为空，store 会一直保留早期采样，界面速度就此停住。
+    """
+    writes: List[Optional[float]] = []
+
+    def fake_update_progress(task_key: str, progress: float, state: Any = None,
+                             size: Any = None, dlspeed: Optional[float] = None) -> None:
+        """记录每次写库带上的速度。"""
+        del task_key, progress, state, size
+        writes.append(dlspeed)
+
+    monkeypatch.setattr(store, "update_progress", fake_update_progress)
+
+    files = 12
+    per_file_rate = 1024 * 1024
+    file_size = 100 * 1024 * 1024
+    total = files * file_size
+    state: Dict[str, Any] = {
+        "completed": 0.0,
+        "active": {},
+        "at": time.monotonic(),
+        "done": 0.0,
+        "speed": 0.0,
+        "write_at": 0.0,
+        "percent": -100.0,
+    }
+    writer = _FileProgressWriter("task", total, state, threading.Lock())
+    stop = threading.Event()
+
+    def feed(index: int) -> None:
+        """按固定速率推进单文件进度。"""
+        name = f"p{index}.mp4"
+        began = time.monotonic()
+        while not stop.is_set():
+            written = min((time.monotonic() - began) * per_file_rate, file_size)
+            writer(name, written / file_size * 100.0, file_size)
+            if written >= file_size:
+                return
+            time.sleep(0.01)
+
+    threads = [threading.Thread(target=feed, args=(index,)) for index in range(files)]
+    for thread in threads:
+        thread.start()
+    time.sleep(6.0)
+    stop.set()
+    for thread in threads:
+        thread.join()
+
+    first_speed = next((index for index, item in enumerate(writes) if item is not None), -1)
+    assert first_speed >= 0, writes
+    # 首次采样之前允许没有速度；一旦算出过，后续每次写入都必须带上它。
+    assert all(item is not None for item in writes[first_speed:]), writes
+    assert len(writes) - first_speed >= 3
+    assert writes[-1] is not None
+    assert 10.8 * 1024 * 1024 <= writes[-1] <= 13.2 * 1024 * 1024

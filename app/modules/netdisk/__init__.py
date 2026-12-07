@@ -1,4 +1,4 @@
-"""
+﻿"""
 通用网盘下载器模块。
 
 只处理 ``download_type == "netdisk"`` 的候选：按平台归一化分享链接，通过
@@ -529,6 +529,30 @@ def _build_runtimes(
     return runtimes
 
 
+def _sample_task_speed(state: Dict[str, Any], done: float, now: float) -> Optional[float]:
+    """
+    采样任务级下载速度：不足一秒时沿用上一次的平滑值。
+
+    速度采样必须和写库节流解耦：写库可能几秒才发生一次，若只在「恰好跨过
+    一秒」的那次回调里带速度，多数写入会传空值，store 会一直保留早期采样，
+    前端就永远停在那个数字上。
+
+    :param state: 任务级进度状态，需含 at／done／speed 三个键
+    :param done: 当前累计完成字节数
+    :param now: 当前单调时钟
+    :return: 平滑后的速度，单位字节每秒；尚无任何采样时为空
+    """
+    elapsed = now - float(state["at"])
+    if elapsed >= 1.0:
+        instant = max(done - float(state["done"]), 0.0) / elapsed
+        previous = float(state["speed"])
+        speed = instant if previous <= 0 else previous * 0.7 + instant * 0.3
+        state["speed"] = speed
+        state["at"], state["done"] = now, done
+        return speed
+    return float(state["speed"]) or None
+
+
 class _FileProgressWriter:
     """
     汇总并发文件的完成字节，按时间/百分比节流写入任务进度。
@@ -568,16 +592,9 @@ class _FileProgressWriter:
             )
             done = self.state["completed"] + sum(self.state["active"].values())
             now = time.monotonic()
-            speed: Optional[float] = None
-            elapsed = now - float(self.state["at"])
-            if elapsed >= 1.0:
-                instant = max(done - float(self.state["done"]), 0.0) / elapsed
-                # 分片并发会把字节成批送达，瞬时值会在 10MB/s 与几百 KB/s 间跳变；
-                # 用 EWMA 平滑展示速度，避免卡片像网络断开一样闪。
-                previous = float(self.state["speed"])
-                speed = instant if previous <= 0 else previous * 0.7 + instant * 0.3
-                self.state["speed"] = speed
-                self.state["at"], self.state["done"] = now, done
+            # 分片并发会把字节成批送达，瞬时值会在 10MB/s 与几百 KB/s 间跳变；
+            # 用平滑值展示速度，且每次写库都带上最近一次结果，避免长期停在旧值。
+            speed = _sample_task_speed(self.state, done, now)
             overall = (done / self.total_size * 100.0) if self.total_size > 0 else 0.0
             if (
                 now - float(self.state["write_at"]) < _PROGRESS_INTERVAL_SECONDS
@@ -1188,17 +1205,22 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
         total_size = sum(int(item.size or 0) for item in entries)
         progress_lock = threading.Lock()
         completed = 0.0
-        progress_state = {"percent": -100.0, "write_at": 0.0}
+        progress_state = {
+            "percent": -100.0,
+            "write_at": 0.0,
+            "at": time.monotonic(),
+            "done": 0.0,
+            "speed": 0.0,
+        }
 
         def on_progress(_name: str, percent: float, size: int) -> None:
-            """把单文件进度折算为任务总进度并节流写入。"""
-            overall = (
-                (completed + size * max(min(float(percent), 100.0), 0.0) / 100.0)
-                / total_size * 100.0
-                if total_size > 0 else 0.0
-            )
+            """把单文件进度折算为任务总进度，并节流写入进度与速度。"""
+            ratio = max(min(float(percent), 100.0), 0.0) / 100.0
+            done = completed + size * ratio
+            overall = (done / total_size * 100.0) if total_size > 0 else 0.0
             now = time.monotonic()
             with progress_lock:
+                speed = _sample_task_speed(progress_state, done, now)
                 if (
                     now - float(progress_state["write_at"]) < _PROGRESS_INTERVAL_SECONDS
                     and abs(overall - float(progress_state["percent"])) < _PROGRESS_DELTA_PERCENT
@@ -1206,7 +1228,7 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
                     return
                 progress_state["write_at"] = now
                 progress_state["percent"] = overall
-            store.update_progress(task_key, overall)
+            store.update_progress(task_key, overall, dlspeed=speed)
 
         try:
             self._ensure_local_space(task_dir, total_size)
@@ -1387,6 +1409,7 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
                     links=links,
                     retries=tuning.retries,
                     buffer_size=tuning.buffer_size,
+                    rate_limit_bytes=tuning.rate_limit,
                     on_progress=report,
                     stop_event=stop_event,
                 ).run(url_provider)
@@ -2472,6 +2495,7 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
                         links=links,
                         retries=tuning.retries,
                         buffer_size=tuning.buffer_size,
+                        rate_limit_bytes=tuning.rate_limit,
                         on_progress=on_progress,
                         stop_event=stop_event,
                     ).run(url_provider)
