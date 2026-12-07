@@ -93,6 +93,8 @@ def _patch_recognize(monkeypatch, result) -> Mock:
         return result
 
     monkeypatch.setattr(MediaChain, "recognize_media", _recognize)
+    # 识别入口已被替换，构造链时不必再初始化运行时上下文（CI 上会真实请求 TMDB 配置）。
+    monkeypatch.setattr(MediaChain, "__init__", lambda self, *args, **kwargs: None)
     return calls
 
 
