@@ -59,10 +59,16 @@ _MEDIA_COVERAGE_THRESHOLD = 0.8
 # 正片（或音频）占媒体总大小的下限，用来区分影视与有声书/音乐分享。
 _TYPE_RATIO_THRESHOLD = 0.8
 # 正片文件名里出现这些词说明不是正片，不能计入正片集合。
+# 后半段是综艺衍生内容：纯享、陪看、特辑这类不是主片，算进正片会拉低集号覆盖率，
+# 让按「第N期上/下」命名的整条综艺分享被当成集数不清晰丢掉。
 _NON_FEATURE_PATTERN = re.compile(
-    r"花絮|预告|特典|番外|OST|主题曲|片头|片尾|sample|trailer|广告|公众号|更多资源|最新地址",
+    r"花絮|预告|特典|番外|OST|主题曲|片头|片尾|sample|trailer|广告|公众号|更多资源|最新地址"
+    r"|纯享|陪看|专门陪你看|超前聚会|特辑|夜聊|惩罚室|先导|团建|未播|加更|彩蛋|展演|课间"
+    r"|聚会|密谋|抢先看|回顾|TOP5|毕业派对|游戏时间|特别企划",
     re.IGNORECASE,
 )
+# 综艺主片的期号标记：第12期 / 第3集 / 第5话。
+_PERIOD_MARK = re.compile(r"第\s*\d{1,4}\s*[期集话話]")
 # 标题里出现这些词说明资源形态不是影视正片，直接丢弃。
 _TITLE_AUDIO_BOOK_PATTERN = re.compile(
     r"有声小说|有声书|听书|广播剧|评书|相声|解说|朗读", re.IGNORECASE
@@ -497,6 +503,25 @@ def _has_number_within(name: str, upper: int) -> bool:
     return False
 
 
+def _drop_period_extras(features: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    综艺分享里带期号的主片存在时，只有日期、解析不出集号的视频按衍生内容处理。
+
+    生产案例：喜人奇妙夜 84 个视频里 22 个「第N期上/下」主片，其余是纯享、陪看、
+    特辑与「20240916.毒蛇帮往事」这类衍生小剧场。衍生小剧场算进正片会把集号
+    覆盖率从 100% 拉到 78%，整条分享被当成集数不清晰丢掉。
+
+    :param features: 正片文件条目
+    :return: 去掉衍生小剧场后的正片条目
+    """
+    if not any(_PERIOD_MARK.search(_entry_name(entry)) for entry in features):
+        return features
+    return [
+        entry for entry in features
+        if _PERIOD_MARK.search(_entry_name(entry)) or episode_numbers(_entry_name(entry))
+    ]
+
+
 def episode_form(torrent: TorrentInfo, groups: FileGroups) -> Optional[EpisodeForm]:
     """
     判定候选属于哪种集数形态，并给出季号与集号。
@@ -508,7 +533,7 @@ def episode_form(torrent: TorrentInfo, groups: FileGroups) -> Optional[EpisodeFo
     :param groups: 文件分类结果
     :return: 集数形态；无法确定时返回 None
     """
-    features = list(groups.feature)
+    features = _drop_period_extras(list(groups.feature))
     if not features:
         return None
     seasons = _seasons_of_entries(features)

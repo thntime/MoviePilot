@@ -353,3 +353,99 @@ def test_files_helper_returns_entries() -> None:
     entries = [_entry("a.mkv")]
 
     assert _files(entries) is entries
+
+
+# 综艺衍生内容：同一分享里混着纯享、陪看、特辑这类非正片，不能算进集号覆盖率。
+_VARIETY_PERIOD_DERIVED = ("纯享版", "陪看", "喜人夜聊", "不好笑惩罚室", "超前聚会")
+_VARIETY_PLAIN_DERIVED = (
+    "纯享版", "团长抢人特辑", "先导1", "先导2", "团建特辑", "喜人未播花絮1",
+    "剧场高光特辑", "狼人杀特辑", "专门陪你看", "团长密谋合集", "惩罚室抢先看",
+    "TOP5作品纯享", "回顾特辑", "展演版", "喜人课间游戏时间", "喜人聚会", "加更版",
+)
+_VARIETY_DATED_ONLY = (
+    "毕业派对", "毒蛇帮往事", "古装传奇", "浪漫爱情", "青春校园", "职场主题", "知己友谊",
+)
+
+
+def _variety_entries(
+    periods: int,
+    period_derived: int,
+    plain_derived: int,
+    dated_only: int,
+) -> List[Dict[str, Any]]:
+    """
+    构造综艺分享文件树：主片按「第N期上/下」命名，其余混入衍生内容与纯日期文件。
+
+    命名形态照抄生产实测的两条「喜人奇妙夜」分享，不简化成「第1期.mp4」。
+
+    :param periods: 主片期数，每期上、下两个文件
+    :param period_derived: 带期号的衍生文件数
+    :param plain_derived: 不带期号但带衍生词的视频数
+    :param dated_only: 只有日期、既无期号也无衍生词的视频数
+    :return: 文件条目列表
+    """
+    entries: List[Dict[str, Any]] = []
+
+    def _date(index: int) -> str:
+        """
+        生成 8 位日期，形态与实测文件名一致。
+
+        :param index: 序号
+        :return: 形如 20240628 的日期文本
+        """
+        return f"2024{6 + index // 30:02d}{index % 30 + 1:02d}"
+
+    for period in range(1, periods + 1):
+        date = _date(period)
+        entries.append(_entry(f"{date}.第{period}期上.mp4", size_mb=2400, duration=5400))
+        entries.append(_entry(f"{date}.第{period}期下.mp4", size_mb=1400, duration=4200))
+    for index in range(period_derived):
+        date = _date(periods + index)
+        word = _VARIETY_PERIOD_DERIVED[index % len(_VARIETY_PERIOD_DERIVED)]
+        entries.append(_entry(f"{date}.第{index % periods + 1}期{word}.mp4", size_mb=900, duration=1800))
+    for index in range(plain_derived):
+        date = _date(periods + period_derived + index)
+        word = _VARIETY_PLAIN_DERIVED[index % len(_VARIETY_PLAIN_DERIVED)]
+        entries.append(_entry(f"{date}.{word}.mp4", size_mb=800, duration=1500))
+    for index in range(dated_only):
+        date = _date(periods + period_derived + plain_derived + index)
+        word = _VARIETY_DATED_ONLY[index % len(_VARIETY_DATED_ONLY)]
+        entries.append(_entry(f"{date}.{word}.mp4", size_mb=1200, duration=3000))
+    return entries
+
+
+def test_variety_share_with_derived_content_passes_quality_gate() -> None:
+    """
+    综艺分享混着纯享、陪看、特辑时，衍生内容不能拉低集号覆盖率把整条分享丢掉。
+
+    生产实测：84 个视频里 22 个「第N期上/下」主片、38 个带期号衍生、17 个无期号衍生、
+    7 个纯日期小剧场，修复前被当「集数不清晰」丢弃。
+    """
+    entries = _variety_entries(periods=11, period_derived=38, plain_derived=17, dated_only=7)
+
+    assert len(entries) == 84
+    kept = candidates._drop_period_extras(list(candidates.classify_files(entries).feature))
+    assert len(kept) == 22
+    assert _passed("【综艺】喜人奇妙夜2.全集", entries, MediaType.TV) is True
+    torrent = _run("【综艺】喜人奇妙夜2.全集", entries, MediaType.TV)
+
+    assert torrent.episode_kind == "series"
+    assert torrent.episodes
+
+
+def test_variety_share_with_companion_episodes_passes_quality_gate() -> None:
+    """
+    137 个视频的综艺分享同样要过：22 个主片、74 个带期号衍生、26 个无期号衍生、15 个陪看。
+
+    这条用「专门陪你看」这类不含期号的陪看文件，验证衍生词表覆盖到实测命名。
+    """
+    entries = _variety_entries(periods=11, period_derived=74, plain_derived=26, dated_only=15)
+
+    assert len(entries) == 137
+    kept = candidates._drop_period_extras(list(candidates.classify_files(entries).feature))
+    assert len(kept) == 22
+    assert _passed("【综艺】喜人奇妙夜2.全集", entries, MediaType.TV) is True
+    torrent = _run("【综艺】喜人奇妙夜2.全集", entries, MediaType.TV)
+
+    assert torrent.episode_kind == "series"
+    assert torrent.episodes
