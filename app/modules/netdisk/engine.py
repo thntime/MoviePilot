@@ -319,17 +319,34 @@ class _Chunk:
         return self.position > self.end
 
 
+# 全局限速的实时来源：装配后令牌桶按它刷新，配置改动无需重启任务即可生效。
+_RATE_LIMIT_PROVIDER: Optional[Callable[[], int]] = None
+
+
+def configure_rate_limit_provider(provider: Optional[Callable[[], int]]) -> None:
+    """
+    装配全局限速来源；未装配时沿用各下载器构造时传入的值。
+
+    :param provider: 返回当前生效限速（字节/秒）的回调；None 表示解除装配
+    """
+    global _RATE_LIMIT_PROVIDER
+    _RATE_LIMIT_PROVIDER = provider
+
+
 class _RateLimiter:
     """
     进程级共享令牌桶：整个下载器的所有任务、所有连接合计受同一个上限约束。
 
     历史实现由每个 ``ChunkedDownloader`` 自建一个桶，等于「每文件限速」，
     多文件并发时会成倍放大（3 文件各限 1MB/s 实测合计 3MB/s）；改成进程内
-    单例后，任意任务与文件组合都受同一上限约束。
+    单例后，任意任务与文件组合都受同一上限约束。装配了配置来源后，令牌桶每
+    两秒按当前配置刷新，改完限速不必等文件重开就生效。
     """
 
     _shared: Optional["_RateLimiter"] = None
     _shared_lock = threading.Lock()
+    # 配置刷新间隔：够快让改动几秒内生效，又不至于每个分片都读一次配置。
+    _REFRESH_SECONDS = 2.0
 
     def __init__(self) -> None:
         """
@@ -339,6 +356,7 @@ class _RateLimiter:
         self._bytes_per_second = 0
         self._started = time.monotonic()
         self._sent = 0
+        self._refreshed_at = 0.0
 
     @classmethod
     def shared(cls) -> "_RateLimiter":
@@ -390,6 +408,7 @@ class _RateLimiter:
 
         :param size: 本次写入的字节数
         """
+        self._refresh_limit()
         if not self._bytes_per_second:
             return
         with self._lock:
@@ -402,6 +421,25 @@ class _RateLimiter:
                 self._started = now
         if wait > 0:
             time.sleep(min(wait, 1.0))
+
+    def _refresh_limit(self) -> None:
+        """
+        按配置来源刷新限速值，最多每两秒一次。
+
+        限速改动要能影响正在跑的下载，否则用户改完配置还得等文件重开才生效。
+        """
+        provider = _RATE_LIMIT_PROVIDER
+        if provider is None:
+            return
+        now = time.monotonic()
+        if now - self._refreshed_at < self._REFRESH_SECONDS:
+            return
+        self._refreshed_at = now
+        try:
+            value = int(provider() or 0)
+        except Exception:  # noqa: BLE001 - 配置不可用时沿用当前值
+            return
+        self.set_limit(value)
 
 
 def _is_too_many_files(error: BaseException) -> bool:
@@ -515,9 +553,10 @@ class ChunkedDownloader:
         self.plan_path = target.with_suffix(target.suffix + ".plan.json")
         # 完成标记：预分配会让中断文件也等于目标大小，只有标记能证明真正下完。
         self.done_path = target.with_name(target.name + ".done")
-        # 限速桶是进程级共享的：同一配置下的所有任务与文件合计受同一个上限约束。
+        # 限速桶是进程级共享的：装配了配置来源时由它实时驱动，否则用本次构造值。
         self.limiter = _RateLimiter.shared()
-        self.limiter.set_limit(rate_limit_bytes)
+        if _RATE_LIMIT_PROVIDER is None:
+            self.limiter.set_limit(rate_limit_bytes)
         self._lock = threading.Lock()
         self._refresh_lock = threading.Lock()
         self._refreshed_at = 0.0
@@ -1561,7 +1600,8 @@ class HlsDownloader:
         self.retries = max(int(retries), 1)
         self.buffer_size = max(int(buffer_size), 1024)
         self.limiter = _RateLimiter.shared()
-        self.limiter.set_limit(rate_limit_bytes)
+        if _RATE_LIMIT_PROVIDER is None:
+            self.limiter.set_limit(rate_limit_bytes)
         self.on_progress = on_progress
         self.stop_event = stop_event or threading.Event()
         self.plan_path = target.with_suffix(target.suffix + ".hls.json")

@@ -53,6 +53,7 @@ from app.modules.netdisk.engine import (
     DownloadError,
     HlsDownloader,
     NotHls,
+    configure_rate_limit_provider,
 )
 from app.runtime.log import logger
 from app.schemas.dashboard import DownloaderInfo
@@ -648,7 +649,26 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
         按下载器配置创建本类型的实例，并校准重启后遗留的运行中状态。
         """
         super().init_service(service_name="netdisk")
+        # 限速由配置实时驱动：改完配置几秒内对正在跑的任务生效。
+        configure_rate_limit_provider(self._current_rate_limit_bytes)
         self._reconcile_store_state()
+
+    def _current_rate_limit_bytes(self) -> int:
+        """
+        读取当前生效的全局限速，单位字节/秒。
+
+        下载器实例配置优先（界面按 KB/s 存），没有实例覆盖时回落到系统设置。
+
+        :return: 限速字节/秒，0 表示不限速
+        """
+        config = self._select_config(None)
+        raw = getattr(config, "config", {}) or {}
+        if isinstance(raw, dict) and "rate_limit" in raw:
+            try:
+                return max(0, int(raw.get("rate_limit") or 0)) * 1024
+            except (TypeError, ValueError):
+                return 0
+        return max(0, int(NetdiskResolveService().tuning.rate_limit or 0))
 
     def _reconcile_store_state(self) -> None:
         """

@@ -11,9 +11,7 @@ from typing import Any, Dict, Iterator, List, Optional
 import pytest
 
 from app.domain.netdisk import DirectLink
-from app.modules.netdisk import _FileProgressWriter
-from app.modules.netdisk import engine
-from app.modules.netdisk import store
+from app.modules.netdisk import _FileProgressWriter, engine, store
 
 LIMIT = 1024 * 1024
 RATE_TOLERANCE = 1.1
@@ -148,10 +146,12 @@ def windows_io(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture(autouse=True)
 def reset_limiter() -> Iterator[None]:
     """
-    每个用例前后都丢弃共享限速桶，避免限速值在用例之间串味。
+    每个用例前后都丢弃共享限速桶与配置来源，避免限速值在用例之间串味。
     """
+    engine.configure_rate_limit_provider(None)
     engine._RateLimiter.reset_shared()
     yield
+    engine.configure_rate_limit_provider(None)
     engine._RateLimiter.reset_shared()
 
 
@@ -280,6 +280,31 @@ def test_hls_download_obeys_rate_limit(
 
     assert (tmp_path / "hls.mp4").stat().st_size == 2 * len(segment)
     assert 2 * len(segment) / elapsed <= RATE_TOLERANCE * LIMIT
+
+
+def test_rate_limit_follows_config_provider(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    装配配置来源后，构造时传 0 也要按当前配置限速：改配置无需重开文件。
+
+    历史实现只在构造下载器时写入限速值，正在跑的任务改配置后依旧全速。
+    """
+    payload = b"\x5a" * (2 * 1024 * 1024)
+    _install_http(monkeypatch, _FakeHttp(payload))
+    engine.configure_rate_limit_provider(lambda: LIMIT)
+    started = time.monotonic()
+    engine.ChunkedDownloader(
+        tmp_path / "provider.bin",
+        len(payload),
+        _links(),
+        threads=2,
+        rate_limit_bytes=0,
+        preempt=False,
+    ).run(_provider)
+    elapsed = time.monotonic() - started
+
+    assert len(payload) / elapsed <= RATE_TOLERANCE * LIMIT
 
 
 def test_progress_writer_reports_speed_on_every_write(
