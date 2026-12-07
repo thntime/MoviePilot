@@ -975,8 +975,8 @@
       "runtime_only": true
     }
   },
-  "edge_count": 11449,
-  "edge_sha256": "55fd3b771bc563d23611b5c8101ef78d50e372316cd11d3e4ef882e43409e8a3",
+  "edge_count": 11451,
+  "edge_sha256": "821a83b2f90632b3bef457b8723cbe166612c12166e85a37a6f5afdb6adc28c0",
   "edges": [
     "app -> app.foundation",
     "app -> app.foundation.environment",
@@ -3203,6 +3203,7 @@
     "app.api.endpoints.netdisk -> app.application.netdisk.registry",
     "app.api.endpoints.netdisk -> app.application.netdisk.resolve",
     "app.api.endpoints.netdisk -> app.application.netdisk.selection",
+    "app.api.endpoints.netdisk -> app.application.netdisk.settings",
     "app.api.endpoints.netdisk -> app.application.netdisk.share_blacklist",
     "app.api.endpoints.netdisk -> app.chain",
     "app.api.endpoints.netdisk -> app.chain.media",
@@ -6281,6 +6282,7 @@
     "app.chain.search.scan -> app.runtime",
     "app.chain.search.scan -> app.runtime.log",
     "app.chain.search.scan -> app.runtime.stop",
+    "app.chain.search.scan -> app.runtime.thread",
     "app.chain.search.scan -> app.schemas",
     "app.chain.search.scan -> app.schemas.types",
     "app.chain.search.site -> app.application",
