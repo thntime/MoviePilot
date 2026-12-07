@@ -32,13 +32,13 @@ def _patch_platform_config(monkeypatch: Any, value: Optional[Any]) -> None:
     )
 
 
-def test_missing_key_enables_all_platforms(monkeypatch: Any) -> None:
+def test_missing_key_enables_quark_only(monkeypatch: Any) -> None:
     """
-    配置键缺失时全部平台启用。
+    配置键缺失时默认仅启用夸克。
     """
     _patch_platform_config(monkeypatch, None)
 
-    assert netdisk_settings.enabled_platforms() == frozenset(NetdiskPlatform)
+    assert netdisk_settings.enabled_platforms() == frozenset({NetdiskPlatform.QUARK})
 
 
 def test_empty_list_disables_all_platforms(monkeypatch: Any) -> None:

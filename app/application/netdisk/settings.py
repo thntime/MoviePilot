@@ -65,13 +65,13 @@ def enabled_platforms() -> frozenset[NetdiskPlatform]:
     """
     读取当前启用的网盘平台集合。
 
-    配置键缺失时返回全部已支持平台；配置为空列表时返回空集合，表示全部禁用。
+    配置键缺失时默认仅启用夸克；配置为空列表时返回空集合，表示全部禁用。
 
     :return: 启用平台集合
     """
     raw = get_configured_system_config().get(SystemConfigKey.NetdiskEnabledPlatforms)
     if raw is None:
-        return frozenset(NetdiskPlatform)
+        return frozenset({NetdiskPlatform.QUARK})
     if isinstance(raw, str):
         items: list[Any] = [raw]
     elif isinstance(raw, (list, tuple, set, frozenset)):
