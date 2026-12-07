@@ -713,22 +713,43 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
         """
         读取当前生效的全局限速，单位字节/秒。
 
-        下载器实例配置优先（界面按 KB/s 存），没有实例覆盖时回落到系统设置。
+        优先级：命中时段表 > 下载器实例的常驻限速 > 系统设置。
 
         :return: 限速字节/秒，0 表示不限速
         """
-        config = self._select_config(None)
-        raw = getattr(config, "config", {}) or {}
-        if isinstance(raw, dict):
-            scheduled = _schedule_limit_bytes(raw.get("speed_schedule"))
-            if scheduled is not None:
-                return scheduled
-            if "rate_limit" in raw:
-                try:
-                    return max(0, int(raw.get("rate_limit") or 0)) * 1024
-                except (TypeError, ValueError):
-                    return 0
+        raw = self._downloader_config_snapshot()
+        scheduled = _schedule_limit_bytes(raw.get("speed_schedule"))
+        if scheduled is not None:
+            return scheduled
+        if "rate_limit" in raw:
+            try:
+                return max(0, int(raw.get("rate_limit") or 0)) * 1024
+            except (TypeError, ValueError):
+                return 0
         return max(0, int(NetdiskResolveService().tuning.rate_limit or 0))
+
+    @staticmethod
+    def _downloader_config_snapshot() -> Dict[str, Any]:
+        """
+        直接读系统设置里的网盘下载器配置。
+
+        模块实例的配置缓存可能尚未装配，这里以配置中心为准，保证限速来源稳定。
+
+        :return: 网盘下载器的 config 字典；缺失时为空
+        """
+        try:
+            from app.application.configuration import get_configured_system_config
+            from app.schemas.types import SystemConfigKey
+
+            items = get_configured_system_config().get(SystemConfigKey.Downloaders) or []
+        except Exception:  # noqa: BLE001 - 配置不可用时按不限速处理
+            return {}
+        for item in items:
+            if isinstance(item, Mapping) and item.get("type") == "netdisk":
+                config = item.get("config")
+                if isinstance(config, Mapping):
+                    return dict(config)
+        return {}
 
     def _reconcile_store_state(self) -> None:
         """

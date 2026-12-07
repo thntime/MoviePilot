@@ -437,8 +437,11 @@ class _RateLimiter:
         self._refreshed_at = now
         try:
             value = int(provider() or 0)
-        except Exception:  # noqa: BLE001 - 配置不可用时沿用当前值
+        except Exception as error:  # noqa: BLE001 - 配置不可用时沿用当前值
+            logger.warning(f"全局限速读取失败，沿用当前值：{type(error).__name__}")
             return
+        if value != self._bytes_per_second:
+            logger.info(f"全局限速调整为 {value / 1024 / 1024:.2f} MB/s（0 表示不限速）")
         self.set_limit(value)
 
 
