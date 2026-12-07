@@ -52,6 +52,20 @@ def _skip_ffprobe(monkeypatch: pytest.MonkeyPatch):
     yield
 
 
+def _enable_all_platforms(
+    monkeypatch: pytest.MonkeyPatch, module_path: str = "app.modules.netdisk",
+) -> None:
+    """
+    让平台启用集合包含全部平台，避免默认只启用夸克时非夸克用例被前置拦掉。
+
+    平台启用集合按名字导入，网盘模块与平台接口各自绑定一份，所以要按引用它的模块打补丁。
+
+    :param monkeypatch: pytest 补丁工具
+    :param module_path: 需要打补丁的模块路径
+    """
+    monkeypatch.setattr(f"{module_path}.enabled_platforms", lambda: frozenset(NetdiskPlatform))
+
+
 def test_share_code_parsing_across_platforms() -> None:
     """
     各平台分享链接都应解析出分享码，忽略锚点与查询参数。
@@ -1136,6 +1150,7 @@ def test_download_blocks_episode_request_when_whole_pack_active(
     config = SimpleNamespace(name="网盘", default=True, config={})
     monkeypatch.setattr(module, "get_configs", lambda: {"网盘": config})
     monkeypatch.setattr(NetdiskModule, "_run_task", lambda *args, **kwargs: None)
+    _enable_all_platforms(monkeypatch)
     store.upsert_task("whole", {
         "hash": "whole",
         "share_code": "abc",
@@ -1164,6 +1179,7 @@ def test_download_does_not_treat_other_season_targets_as_covered(
     config = SimpleNamespace(name="网盘", default=True, config={})
     monkeypatch.setattr(module, "get_configs", lambda: {"网盘": config})
     monkeypatch.setattr(NetdiskModule, "_run_task", lambda *args, **kwargs: None)
+    _enable_all_platforms(monkeypatch)
     store.upsert_task("season1", {
         "hash": "season1",
         "share_code": "abc",
@@ -1225,6 +1241,7 @@ def test_reconcile_store_resumes_downloading_and_keeps_paused(
     config = SimpleNamespace(name="网盘", default=True, config={})
     monkeypatch.setattr(module, "get_configs", lambda: {"网盘": config})
     monkeypatch.setattr(NetdiskModule, "_instance_tuning", lambda *args: NetdiskTuning())
+    _enable_all_platforms(monkeypatch)
     started: List[tuple] = []
     monkeypatch.setattr(module, "_run_task", lambda *args, **kwargs: started.append(args))
     store.upsert_task("run", {
@@ -1936,6 +1953,7 @@ def test_run_task_resume_reads_source_from_task_record(
 def test_platform_info_exposes_pan115_recycle_bin(monkeypatch: pytest.MonkeyPatch) -> None:
     """平台信息接口把 115 的回收站能力透传给前端。"""
     monkeypatch.setattr(registry, "_adapters", {NetdiskPlatform.PAN115: Pan115Adapter()})
+    _enable_all_platforms(monkeypatch, "app.api.endpoints.netdisk")
 
     payload = asyncio.run(netdisk_api.list_platforms(None))
 

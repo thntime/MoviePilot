@@ -333,11 +333,12 @@ def test_search_without_token_sends_no_authorization(server: FakeServer) -> None
     assert "Authorization" not in server.last_headers()
 
 
-def test_search_requests_merge_result(server: FakeServer) -> None:
+def test_search_requests_merge_result(server: FakeServer, monkeypatch: pytest.MonkeyPatch) -> None:
     """
-    搜索固定请求 merge 结果与全量来源。
+    搜索固定请求 merge 结果与全量来源；平台全启用时不需要带 cloud_types。
     """
     server.responses["/api/search"] = FakeResponse(_merge_payload({}))
+    _patch_enabled_platforms(monkeypatch, [platform.value for platform in NetdiskPlatform])
 
     PansouModule().search_netdisk_torrents(_ps_site(), "火影")
 
