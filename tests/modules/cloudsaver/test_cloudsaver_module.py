@@ -28,6 +28,18 @@ from app.modules.cloudsaver.cloudsaver import CloudSaverClient
 _C139_PLATFORM_ID = normalize_platform("c139").value
 
 
+def _enable_all_platforms(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    让平台启用集合包含全部平台，避免默认只启用夸克时非夸克用例被前置拦掉。
+
+    :param monkeypatch: pytest 补丁工具
+    """
+    monkeypatch.setattr(
+        "app.application.netdisk.settings.enabled_platforms",
+        lambda: frozenset(NetdiskPlatform),
+    )
+
+
 @pytest.fixture(autouse=True)
 def _clear_alive_cache(monkeypatch: pytest.MonkeyPatch):
     """
@@ -1372,6 +1384,7 @@ def test_netdisk_platform_is_canonical_and_not_duplicated_in_labels(monkeypatch:
     """
     接口返回的平台别名收敛为统一枚举值，标签里不再重复平台原文。
     """
+    _enable_all_platforms(monkeypatch)
     server = FakeCloudSaverServer()
     server.search_results = [(200, make_payload([
         {
@@ -1413,6 +1426,7 @@ def test_non_quark_share_size_falls_back_to_walked_files(monkeypatch: pytest.Mon
     """
     分享根目录是文件夹时，用递归文件大小求和补齐候选大小。
     """
+    _enable_all_platforms(monkeypatch)
     from app.domain.netdisk import ShareFile
 
     _install_fake_walk(monkeypatch, [
@@ -1442,6 +1456,7 @@ def test_139_share_is_inspected_without_quark_share_code(monkeypatch: pytest.Mon
     """
     139 分享链接没有夸克分享码，也要走统一取链检查而不是被跳过。
     """
+    _enable_all_platforms(monkeypatch)
     from app.domain.netdisk import ShareFile
 
     calls = _install_fake_walk(monkeypatch, [
@@ -1471,6 +1486,7 @@ def test_tianyi_share_keeps_its_own_platform(monkeypatch: pytest.MonkeyPatch) ->
     """
     天翼云盘（cloud.189.cn）与中国移动云盘（139）是不同平台，且已注册适配器可正常下载。
     """
+    _enable_all_platforms(monkeypatch)
     from app.domain.netdisk import ShareFile
     from app.modules.cloudsaver import _platform_supported
 
@@ -1501,6 +1517,7 @@ def test_tianyi_shares_with_different_codes_are_not_deduplicated(monkeypatch: py
     """
     天翼云盘分享码在查询串里，去重必须按完整链接，否则不同分享会被合并成一条。
     """
+    _enable_all_platforms(monkeypatch)
     from app.domain.netdisk import ShareFile
 
     _install_fake_walk(monkeypatch, [
@@ -1535,6 +1552,7 @@ def test_platform_inferred_from_url_is_canonical(monkeypatch: pytest.MonkeyPatch
     """
     接口未返回 cloudType 时，按链接域名推断的平台也要收敛为统一枚举值。
     """
+    _enable_all_platforms(monkeypatch)
     from app.domain.netdisk import ShareFile
 
     _install_fake_walk(monkeypatch, [
@@ -1560,6 +1578,7 @@ def test_non_quark_cached_detail_skips_repeated_walk(monkeypatch: pytest.MonkeyP
     """
     同一分享在缓存有效期内复用文件树，不重复遍历远端目录。
     """
+    _enable_all_platforms(monkeypatch)
     from app.domain.netdisk import ShareFile
 
     calls = _install_fake_walk(monkeypatch, [

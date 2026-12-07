@@ -11,6 +11,7 @@ from typing import List
 import pytest
 
 from app.application.netdisk.contract import NetdiskTuning
+from app.domain.netdisk import NetdiskPlatform
 from app.modules.netdisk import NetdiskModule, store
 
 
@@ -61,6 +62,8 @@ def _module(monkeypatch: pytest.MonkeyPatch, started: List[tuple]) -> NetdiskMod
     monkeypatch.setattr(module, "get_configs", lambda: {"网盘": config})
     monkeypatch.setattr(NetdiskModule, "_instance_tuning", lambda *args: NetdiskTuning())
     monkeypatch.setattr(module, "_run_task", lambda *args, **kwargs: started.append(args))
+    # 用例固定用 uc 平台，默认只启用夸克时会被前置拦成「平台已禁用」。
+    monkeypatch.setattr("app.modules.netdisk.enabled_platforms", lambda: frozenset(NetdiskPlatform))
     return module
 
 

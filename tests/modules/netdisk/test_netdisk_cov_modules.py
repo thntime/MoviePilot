@@ -854,6 +854,8 @@ def test_file_progress_writer_smooths_speed_and_throttles(monkeypatch: pytest.Mo
         "at": time.monotonic() - 2.0,
         "done": 0.0,
         "speed": 0.0,
+        # 续传首帧只记基线不报速度，这里模拟已有基线，直接验证平滑与节流。
+        "sampled": True,
         "write_at": 0.0,
         "percent": -100.0,
     }
