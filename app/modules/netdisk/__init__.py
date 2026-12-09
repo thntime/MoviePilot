@@ -281,7 +281,9 @@ def _limit_workers(requested: int, file_sizes: Sequence[int], free_bytes: int) -
     """
     按账号剩余空间限制并发文件数，避免多个转存同时超量。
 
-    峰值按最大单文件大小乘以 1.2 余量估算；无法判断容量时保持原并发。
+    按文件从大到小依次装入剩余空间，装满即止。滚动转存下网盘里同时只放
+    这几个文件，比「最大单文件 × 并发数」更贴近真实峰值，大文件任务不会
+    被一刀切降级。
 
     :param requested: 期望的并发文件数
     :param file_sizes: 待下载文件大小列表
@@ -291,12 +293,39 @@ def _limit_workers(requested: int, file_sizes: Sequence[int], free_bytes: int) -
     workers = max(int(requested), 1)
     if workers <= 1 or free_bytes <= 0:
         return workers
-    sizes = [int(size) for size in file_sizes if int(size or 0) > 0]
+    sizes = sorted(
+        (int(size) for size in file_sizes if int(size or 0) > 0), reverse=True,
+    )
     if not sizes:
         return workers
-    peak = max(sizes) * 1.2
-    fits = int(free_bytes // peak) if peak > 0 else workers
+    used = 0.0
+    fits = 0
+    for size in sizes[:workers]:
+        # 与取链侧的空间检查保持同一口径：每个文件预留 20% 余量。
+        cost = size * 1.2
+        if used + cost > free_bytes:
+            break
+        used += cost
+        fits += 1
     return max(1, min(workers, fits))
+
+
+def _peak_transfer_bytes(pending: Sequence[ShareFile], workers: int) -> int:
+    """
+    估算滚动转存的峰值占用：并发窗口内最大的几个文件之和。
+
+    转存是逐文件做的、下载完即清理，网盘里同时只放 ``workers`` 个文件；
+    按实际大小求和而不是拿最大单文件乘并发数，避免大文件任务被误判空间不足。
+
+    :param pending: 待下载文件
+    :param workers: 同时下载的文件数
+    :return: 峰值字节数；无法判断时返回 0
+    """
+    sizes = sorted(
+        (max(int(item.size or 0), 0) for item in pending), reverse=True,
+    )
+    window = max(int(workers or 1), 1)
+    return sum(sizes[:window])
 
 
 def _share_code(url: str) -> str:
@@ -1844,6 +1873,9 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
         account_map = self._assign_accounts(platform, pending)
         per_file_threads = max(1, int(task_tuning.threads))
         workers = _cap_platform_workers(platform, workers, per_file_threads)
+        # 滚动转存的实际峰值：网盘里同时只放最大的 workers 个文件。
+        # 取链服务每个任务一份实例，直接写预算，避免改动取链调用签名。
+        resolver.peak_bytes = _peak_transfer_bytes(pending, workers)
         runtimes = _build_runtimes(episode_runtimes, media_runtime, files)
         with ThreadPoolExecutor(
             max_workers=workers, thread_name_prefix=f"netdisk-file-{task_key}"
@@ -2528,7 +2560,7 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
         :param tuning: 下载器实例覆盖后的参数快照
         :param on_file_progress: 单文件进度回调 `(文件名, 百分比, 大小)`
         :param threads: 该文件的分片并发数；为空时使用实例配置
-        :param concurrency: 同时下载的文件数，用于计算转存峰值空间
+        :param concurrency: 同时下载的文件数，用于回退估算转存峰值空间
         :param account_id: 分配到的账号主键；为空时自动选号
         :param episode_runtimes: 文件名到期望时长的映射，单位为秒
         """

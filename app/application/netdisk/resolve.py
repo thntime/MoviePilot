@@ -87,6 +87,9 @@ class NetdiskResolveService:
         self._last_call: dict[NetdiskPlatform, float] = {}
         self._link_cache: dict[LinkCacheKey, DirectLink] = {}
         self._quota_cache: dict[int, tuple[float, int, int]] = {}
+        # 滚动转存的峰值预算由下载侧按实际待下载文件算出后写入，
+        # 每个任务一份服务实例，不需要额外加锁。
+        self.peak_bytes = 0
 
     @property
     def tuning(self) -> NetdiskTuning:
@@ -250,6 +253,7 @@ class NetdiskResolveService:
         share_token: str = "",
         concurrency: int = 1,
         exclude_directories: Optional[Callable[[], Collection[str]]] = None,
+        peak_bytes: int = 0,
     ) -> tuple[DirectLink, ...]:
         """
         获取一个文件的直链；多源模式下每个账号返回一条。
@@ -264,6 +268,7 @@ class NetdiskResolveService:
         :param share_token: 候选透传的分享令牌
         :param concurrency: 同时转存的文件数，用于计算峰值空间
         :param exclude_directories: 惰性返回正在被其他任务使用的临时目录标识
+        :param peak_bytes: 待转存文件集合的峰值字节数；大于 0 时优先使用
         :return: 直链元组
         """
         adapter, ref = self.parse(url, password, platform, share_token)
@@ -271,6 +276,8 @@ class NetdiskResolveService:
             adapter, account_id, multi_source,
             allow_guest=adapter.platform is NetdiskPlatform.QUARK,
         )
+        # 调用方显式传入优先；否则用下载侧预先算好的滚动峰值预算。
+        effective_peak = int(peak_bytes or 0) or int(getattr(self, "peak_bytes", 0) or 0)
         links: list[DirectLink] = []
         for account in accounts:
             links.append(
@@ -282,6 +289,7 @@ class NetdiskResolveService:
                     force_refresh=force_refresh,
                     concurrency=concurrency,
                     exclude_directories=exclude_directories,
+                    peak_bytes=effective_peak,
                 )
             )
         return tuple(links)
@@ -325,6 +333,7 @@ class NetdiskResolveService:
         force_refresh: bool,
         concurrency: int = 1,
         exclude_directories: Optional[Callable[[], Collection[str]]] = None,
+        peak_bytes: int = 0,
     ) -> DirectLink:
         """
         按策略为单个文件取链，并处理缓存、刷新与容量回退。
@@ -336,6 +345,7 @@ class NetdiskResolveService:
         :param force_refresh: 是否跳过缓存并刷新账号
         :param concurrency: 同时转存的文件数，用于计算峰值需求
         :param exclude_directories: 惰性返回正在被其他任务使用的临时目录标识，清理时跳过
+        :param peak_bytes: 待转存文件集合的峰值字节数；大于 0 时优先使用
         :return: 直链
         """
         cache_key = (
@@ -353,11 +363,12 @@ class NetdiskResolveService:
             current = self._refresh_account(current)
         allow_transfer = self._allow_transfer(adapter)
         transfer_first = bool(self.tuning.transfer_first) and allow_transfer
-        required = self._required_bytes(file, concurrency)
+        required = self._required_bytes(file, concurrency, peak_bytes)
         strategy = "direct"
         if transfer_first and current is not None:
             current, allow_transfer, strategy = self._select_transfer_target(
                 adapter, file, current, required, concurrency, exclude_directories,
+                peak_bytes=peak_bytes,
             )
         recovered = False
         for attempt in range(3):
@@ -401,14 +412,20 @@ class NetdiskResolveService:
         return link
 
     @staticmethod
-    def _required_bytes(file: ShareFile, concurrency: int) -> int:
+    def _required_bytes(file: ShareFile, concurrency: int, peak_bytes: int = 0) -> int:
         """
-        计算转存峰值需求：单文件大小 × 并发数，并预留 20% 余量。
+        计算转存峰值需求：待转存文件总字节，或单文件大小 × 并发数，并预留 20% 余量。
+
+        ``peak_bytes`` 是调用方按实际待下载文件算出的真实峰值，优先使用；
+        拿不到集合信息时回退到「单文件大小 × 并发数」的保守估算。
 
         :param file: 目标文件
         :param concurrency: 并发文件数
+        :param peak_bytes: 待转存文件集合的峰值字节数；大于 0 时优先使用
         :return: 需要的字节数
         """
+        if int(peak_bytes or 0) > 0:
+            return int(int(peak_bytes) * 1.2)
         size = int(file.size or 0)
         if size <= 0:
             return 0
@@ -422,6 +439,7 @@ class NetdiskResolveService:
         required: int,
         concurrency: int,
         exclude_directories: Optional[Callable[[], Collection[str]]] = None,
+        peak_bytes: int = 0,
     ) -> tuple[NetdiskAccountRecord, bool, str]:
         """
         转存优先时选出放得下的账号；都放不下时按回退链处理。
@@ -432,6 +450,7 @@ class NetdiskResolveService:
         :param required: 峰值需求字节数
         :param concurrency: 并发文件数
         :param exclude_directories: 惰性返回正在被其他任务使用的临时目录标识
+        :param peak_bytes: 待转存文件集合的峰值字节数，透传给空间检查
         :return: (账号, 是否允许转存, 策略标签)
         """
         tried: set[int] = set()
@@ -439,7 +458,10 @@ class NetdiskResolveService:
         purged = False
         while True:
             try:
-                self._ensure_space(adapter, file, current, concurrency=concurrency)
+                self._ensure_space(
+                    adapter, file, current,
+                    concurrency=concurrency, peak_bytes=peak_bytes,
+                )
                 return current, True, "transfer"
             except NetdiskError as error:
                 if error.code is not NetdiskErrorCode.SPACE_INSUFFICIENT:
@@ -600,17 +622,20 @@ class NetdiskResolveService:
         account: NetdiskAccountRecord,
         *,
         concurrency: int = 1,
+        peak_bytes: int = 0,
     ) -> None:
         """
         转存前检查账号剩余容量，避免把可预期的失败留到后台。
 
-        需求按「单文件大小 × 并发文件数」估算峰值，并预留 20% 余量。
+        需求按「待转存文件集合的峰值字节」估算；拿不到集合信息时回退到
+        「单文件大小 × 并发文件数」。两者都预留 20% 余量。
         容量不足只冷却当前账号，不牵连整个平台。
 
         :param adapter: 平台适配器
         :param file: 待转存文件
         :param account: 取链账号
-        :param concurrency: 同时转存的文件数，用于计算峰值需求
+        :param concurrency: 同时转存的文件数，用于回退估算
+        :param peak_bytes: 待转存文件集合的峰值字节数；大于 0 时优先使用
         :raises NetdiskError: 剩余容量不足时抛出 `SPACE_INSUFFICIENT`
         """
         if not adapter.drive_capabilities.quota:
@@ -619,7 +644,11 @@ class NetdiskResolveService:
         if total <= 0:
             return
         free = max(total - used, 0)
-        required = int(file.size or 0) * max(int(concurrency or 1), 1)
+        if int(peak_bytes or 0) > 0:
+            # 滚动转存下网盘里同时只放这几个文件，按真实峰值而不是最坏单文件估算。
+            required = int(peak_bytes)
+        else:
+            required = int(file.size or 0) * max(int(concurrency or 1), 1)
         if required <= 0:
             return
         # 预留 20% 余量，避免转存后账号写满影响后续文件。
