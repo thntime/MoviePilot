@@ -826,6 +826,12 @@ class ChunkedDownloader:
                     self._error = None
                     self._abort.clear()
                     self._fallback_single_stream(url_provider)
+                else:
+                    # 主池失败会中止当轮的弹性区下载，补齐后必须从断点续跑一次；
+                    # 否则尾部整段不会进入分片列表，校验环节也看不到缺口。
+                    covered = self._covered_end()
+                    if covered < self.total:
+                        self._run_elastic(url_provider, covered)
             if self._error is not None:
                 raise self._error
             self._finalize_download()
@@ -1035,6 +1041,11 @@ class ChunkedDownloader:
             thread.start()
         for thread in threads:
             thread.join()
+        # 分片再次失败会让所有 drain 线程提前退出，队列里剩下的一并丢弃；
+        # 补齐没做全必须显式判失败，否则会被当成已下载。
+        still = [chunk for chunk in missing if not chunk.done]
+        if still and self._error is None:
+            self._error = DownloadError(f"补齐缺失区间后仍有 {len(still)} 个分片未完成")
 
     def _record_error(self, error: Exception) -> None:
         """
@@ -1472,16 +1483,46 @@ class ChunkedDownloader:
                 except Exception:  # noqa: BLE001
                     pass
 
+    def _covered_end(self) -> int:
+        """
+        计算已登记分片从文件头起连续覆盖到的位置。
+
+        预分配会把文件长度撑到目标大小，长度不能证明内容完整；只有分片区间首尾
+        相接覆盖到文件末尾，才说明每个字节都有分片负责写入。
+
+        :return: 连续覆盖到的结束位置（不含），从 0 起算
+        """
+        covered = 0
+        for chunk in sorted(self._chunks, key=lambda item: item.start):
+            if chunk.start > covered:
+                break
+            covered = max(covered, chunk.end + 1)
+        return covered
+
     def _verify(self) -> None:
         """
-        校验最终文件：长度、分片摘要与写入完整性。
+        校验最终文件：长度、区间覆盖、分片摘要与写入完整性。
+
+        :raises DownloadError: 长度不符、区间未连续覆盖整个文件、分片未完成或摘要不一致
         """
         if os.path.getsize(self.target) != self.total:
             raise DownloadError("下载文件长度与预期不一致")
-        count = len(self._chunks) or 1
-        for index, chunk in enumerate(self._chunks):
+        covered = 0
+        ordered = sorted(self._chunks, key=lambda item: item.start)
+        for chunk in ordered:
+            if chunk.start != covered:
+                raise DownloadError(f"下载区间不连续，{covered} 起的字节没有分片负责")
+            if not chunk.done or not chunk.expected_digest:
+                # 预分配让文件长度始终等于目标大小，未写入的区域读出来是零字节；
+                # 不按分片状态判定的话，尾部空洞会被当成已下载而任务照常完成。
+                raise DownloadError(f"分片 {chunk.index} 未完成，拒绝标记下载完成")
+            covered = chunk.end + 1
+        if covered != self.total:
+            raise DownloadError(f"下载区间未覆盖完整文件，缺少 {self.total - covered} 字节")
+        count = len(ordered) or 1
+        for index, chunk in enumerate(ordered):
             actual = self._digest_range(chunk.start, chunk.end)
-            if chunk.expected_digest and actual != chunk.expected_digest:
+            if actual != chunk.expected_digest:
                 raise DownloadError(f"分片 {chunk.index} 校验失败")
             # 大文件校验可能持续数十秒，按分片回报进度，避免任务卡在 99% 无反馈。
             if self.on_progress and index % 32 == 0:

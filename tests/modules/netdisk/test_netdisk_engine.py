@@ -569,6 +569,58 @@ def test_verify_detects_corruption(tmp_path: Path) -> None:
         downloader._verify()  # pylint: disable=protected-access
 
 
+def test_verify_accepts_contiguous_full_coverage(tmp_path: Path) -> None:
+    """
+    分片区间连续覆盖整个文件且摘要一致时校验通过。
+    """
+    payload = b"a" * 100
+    target = tmp_path / "video.mp4"
+    target.write_bytes(payload)
+    downloader = engine.ChunkedDownloader(target, 100, _links("https://cdn/file"), threads=1)
+    first = engine._Chunk(0, 0, 49)  # pylint: disable=protected-access
+    first.position = 50
+    first.expected_digest = hashlib.sha256(payload[:50]).hexdigest()
+    second = engine._Chunk(1, 50, 99)  # pylint: disable=protected-access
+    second.position = 100
+    second.expected_digest = hashlib.sha256(payload[50:]).hexdigest()
+    downloader._chunks = [first, second]  # pylint: disable=protected-access
+
+    downloader._verify()  # pylint: disable=protected-access
+
+
+def test_verify_rejects_uncovered_tail(tmp_path: Path) -> None:
+    """
+    尾部没有分片负责时校验失败，即使文件已被预分配成完整长度。
+
+    这是尾段整段未下载的真实形态：长度对得上，内容全是零字节。
+    """
+    target = tmp_path / "video.mp4"
+    target.write_bytes(b"\x00" * 100)
+    downloader = engine.ChunkedDownloader(target, 100, _links("https://cdn/file"), threads=1)
+    chunk = engine._Chunk(0, 0, 69)  # pylint: disable=protected-access
+    chunk.position = 70
+    chunk.expected_digest = hashlib.sha256(b"\x00" * 70).hexdigest()
+    downloader._chunks = [chunk]  # pylint: disable=protected-access
+
+    with pytest.raises(engine.DownloadError, match="未覆盖完整文件"):
+        downloader._verify()  # pylint: disable=protected-access
+
+
+def test_verify_rejects_unfinished_chunk(tmp_path: Path) -> None:
+    """
+    分片未下载完时校验失败，不能靠预分配出来的文件长度蒙混过关。
+    """
+    target = tmp_path / "video.mp4"
+    target.write_bytes(b"\x00" * 100)
+    downloader = engine.ChunkedDownloader(target, 100, _links("https://cdn/file"), threads=1)
+    chunk = engine._Chunk(0, 0, 99)  # pylint: disable=protected-access
+    chunk.position = 40
+    downloader._chunks = [chunk]  # pylint: disable=protected-access
+
+    with pytest.raises(engine.DownloadError, match="未完成"):
+        downloader._verify()  # pylint: disable=protected-access
+
+
 def test_single_stream_short_read_resumes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """
     单流回退提前断开时应按已写字节续传，而不是从头重下或直接判失败。
