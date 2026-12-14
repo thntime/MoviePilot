@@ -216,6 +216,12 @@ and pass the flag only for an explicitly authorized repair.
 - Write boundary: Owned by channel authorization. Never forge grants, change scopes, or bypass current policy and revocation checks.
 - Columns: `id`, `member_id`, `member_version`, `policy_revision`, `scopes`
 
+### `contentverify`
+- Purpose: Holds download items stopped by the content-verification gate, including local evidence, frame captures, and the operator decision that releases or deletes them.
+- Useful queries: Reviewing pending rejects by platform or decision time, and tracing which source path produced a manual release.
+- Write boundary: Owned by the netdisk content-verification service; append records on rejection, and only update `decision`, `tier`, and `updated_at` when an operator resolves the item.
+- Columns: `id`, `src`, `storage`, `title`, `media_type`, `season`, `episodes`, `score`, `confidence`, `reason`, `hits`, `frames`, `file_count`, `total_size`, `median_duration`, `platform`, `share_code`, `download_hash`, `decision`, `tier`, `created_at`, `updated_at`
+
 ### `downloadfailure`
 - Purpose: Stores stable fingerprints, media/torrent context, errors, and retry scheduling for failed downloads.
 - Useful queries: Analyzing failure causes, retry counts, next retry time, and affected media or sites.
@@ -269,6 +275,12 @@ and pass the flag only for an explicitly authorized repair.
 - Useful queries: Checking whether a previously seen music artist name already resolves to one MusicBrainz identity.
 - Write boundary: Written by optional artist-name normalization during music transfer; preserve ambiguous names and never merge identities by alias text alone. A manual display_name override applies to one MusicBrainz artist.
 - Columns: `id`, `musicbrainz_artist_id`, `canonical_name`, `alias_name`, `alias_key`, `alias_locale`, `alias_type`, `alias_primary`, `display_name`
+
+### `netdiskaccount`
+- Purpose: Stores per-platform netdisk accounts with encrypted credentials, quota snapshots, primary-account markers, and probe timestamps.
+- Useful queries: Listing active accounts per platform, finding the platform primary account, and checking expiring or disabled credentials.
+- Write boundary: Owned by the netdisk account service; credentials are written as Fernet-encrypted JSON and the plaintext projection must never be persisted.
+- Columns: `id`, `platform`, `name`, `credential_enc`, `is_primary`, `nickname`, `quota_used`, `quota_total`, `status`, `expires_at`, `last_checked_at`, `created_at`, `updated_at`
 
 ### `outboxmessage`
 - Purpose: Stores externally visible side-effect intents committed atomically with business transactions.
