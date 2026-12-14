@@ -217,9 +217,9 @@ and pass the flag only for an explicitly authorized repair.
 - Columns: `id`, `member_id`, `member_version`, `policy_revision`, `scopes`
 
 ### `contentverify`
-- Purpose: Holds download items stopped by the content-verification gate, including local evidence, frame captures, and the operator decision that releases or deletes them.
-- Useful queries: Reviewing pending rejects by platform or decision time, and tracing which source path produced a manual release.
-- Write boundary: Owned by the netdisk content-verification service; append records on rejection, and only update `decision`, `tier`, and `updated_at` when an operator resolves the item.
+- Purpose: Stores content-verification records for netdisk downloads: verdict, tier, scores, evidence frames, and file references.
+- Useful queries: Reviewing pending audit items, tier counts, and verification evidence through the history verify API.
+- Write boundary: Written by the transfer content verification chain; delete rejected files only through the history verify delete endpoint.
 - Columns: `id`, `src`, `storage`, `title`, `media_type`, `season`, `episodes`, `score`, `confidence`, `reason`, `hits`, `frames`, `file_count`, `total_size`, `median_duration`, `platform`, `share_code`, `download_hash`, `decision`, `tier`, `created_at`, `updated_at`
 
 ### `downloadfailure`
@@ -277,9 +277,9 @@ and pass the flag only for an explicitly authorized repair.
 - Columns: `id`, `musicbrainz_artist_id`, `canonical_name`, `alias_name`, `alias_key`, `alias_locale`, `alias_type`, `alias_primary`, `display_name`
 
 ### `netdiskaccount`
-- Purpose: Stores per-platform netdisk accounts with encrypted credentials, quota snapshots, primary-account markers, and probe timestamps.
-- Useful queries: Listing active accounts per platform, finding the platform primary account, and checking expiring or disabled credentials.
-- Write boundary: Owned by the netdisk account service; credentials are written as Fernet-encrypted JSON and the plaintext projection must never be persisted.
+- Purpose: Stores encrypted cloud-drive credentials, primary-account markers, and sign-in status.
+- Useful queries: Checking account status and primary selection when a netdisk download reports an authentication failure.
+- Write boundary: Owned by the netdisk account service; credentials are encrypted and must never be read or written directly.
 - Columns: `id`, `platform`, `name`, `credential_enc`, `is_primary`, `nickname`, `quota_used`, `quota_total`, `status`, `expires_at`, `last_checked_at`, `created_at`, `updated_at`
 
 ### `outboxmessage`
@@ -328,7 +328,7 @@ and pass the flag only for an explicitly authorized repair.
 - Purpose: Stores private-tracker URLs, RSS, credentials, rate limits, proxy state, and downloader binding.
 - Useful queries: Inspecting enablement, domain, rate limits, or downloader binding with minimal credential exposure.
 - Write boundary: Contains cookies, API keys, and tokens; manage it through the site API.
-- Columns: `id`, `name`, `domain`, `url`, `pri`, `rss`, `cookie`, `ua`, `apikey`, `token`, `proxy`, `filter`, `render`, `public`, `note`, `limit_interval`, `limit_count`, `limit_seconds`, `timeout`, `is_active`, `lst_mod_date`, `downloader`
+- Columns: `id`, `name`, `domain`, `url`, `pri`, `rss`, `cookie`, `ua`, `apikey`, `token`, `proxy`, `filter`, `render`, `public`, `note`, `limit_interval`, `limit_count`, `limit_seconds`, `timeout`, `is_active`, `lst_mod_date`, `downloader`, `kind`, `auth_type`, `username`, `password`, `auth_refresh_interval`
 
 ### `siteicon`
 - Purpose: Caches site names, domains, icon URLs, and Base64 icon content.
@@ -352,7 +352,7 @@ and pass the flag only for an explicitly authorized repair.
 - Purpose: Stores active movie, TV, or music subscriptions, filters, progress, and download targets.
 - Useful queries: Inspecting state, missing episodes/tracks, quality rules, site scope, and match progress.
 - Write boundary: Create, update, search, or delete through the subscription API to preserve state-machine consistency.
-- Columns: `id`, `activity_key`, `identity_key`, `name`, `year`, `type`, `search_interval`, `keyword`, `media_source`, `media_id`, `music_type`, `total_tracks`, `downloaded_tracks`, `season`, `poster`, `backdrop`, `vote`, `description`, `filter`, `include`, `exclude`, `quality`, `resolution`, `effect`, `audio_quality`, `audio_format`, `min_bitrate`, `min_bit_depth`, `min_sample_rate`, `total_episode`, `start_episode`, `lack_episode`, `note`, `state`, `last_search`, `last_update`, `date`, `username`, `owner_identity`, `sites`, `downloader`, `best_version`, `best_version_full`, `current_priority`, `current_audio_format`, `current_bitrate`, `current_bit_depth`, `current_sample_rate`, `episode_priority`, `save_path`, `search_imdbid`, `manual_total_episode`, `custom_words`, `media_category_id`, `media_category`, `filter_groups`, `episode_group`
+- Columns: `id`, `activity_key`, `identity_key`, `name`, `year`, `type`, `search_interval`, `air_search_time`, `air_search_weekdays`, `air_search_interval_minutes`, `keyword`, `media_source`, `media_id`, `music_type`, `total_tracks`, `downloaded_tracks`, `season`, `poster`, `backdrop`, `vote`, `description`, `filter`, `include`, `exclude`, `quality`, `resolution`, `effect`, `audio_quality`, `audio_format`, `min_bitrate`, `min_bit_depth`, `min_sample_rate`, `total_episode`, `start_episode`, `lack_episode`, `note`, `state`, `last_search`, `last_update`, `date`, `username`, `owner_identity`, `sites`, `downloader`, `best_version`, `best_version_full`, `current_priority`, `current_audio_format`, `current_bitrate`, `current_bit_depth`, `current_sample_rate`, `episode_priority`, `save_path`, `search_imdbid`, `manual_total_episode`, `custom_words`, `media_category_id`, `media_category`, `filter_groups`, `episode_group`
 
 ### `subscribeactivity`
 - Purpose: Structured subscription business events and resumable search-round progress, recorded after the feature upgrade.
@@ -520,3 +520,4 @@ SELECT plugin_id, key FROM plugindata ORDER BY plugin_id, key LIMIT 100
 - Missing dependency: run inside the MoviePilot project environment so SQLAlchemy and database drivers are available.
 - Connection failure: verify MoviePilot config with `moviepilot doctor`.
 - Table not found: run `python scripts/mp-db.py tables`, then inspect the table with `schema`.
+
