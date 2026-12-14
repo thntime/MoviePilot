@@ -1182,7 +1182,7 @@ def test_merged_lineage_rejects_downgrade_before_version_or_data_change(tmp_path
             connection.exec_driver_sql("CREATE TABLE systemconfig (key TEXT PRIMARY KEY, value JSON)")
             connection.exec_driver_sql("INSERT INTO systemconfig VALUES ('NotificationTemplates', '{\"downloadAdded\":{\"title\":\"保留\"}}')")
             connection.exec_driver_sql("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL PRIMARY KEY)")
-            connection.exec_driver_sql("INSERT INTO alembic_version VALUES ('c7e0a3f5b912')")
+            connection.exec_driver_sql("INSERT INTO alembic_version VALUES ('e9a1b2c3d4f5')")
             connection.commit()
             before = state(connection)
 
