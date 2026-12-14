@@ -15,8 +15,8 @@ from app.application.subscription.contract import (
     SubscriptionSnapshot,
 )
 from app.application.subscription.lookup import SubscriptionIdentityLookup
-from app.domain.airwindow import AIR_SEARCH_RETRY_MINUTES
 from app.application.subscription.ownership import subscription_owner_revision
+from app.domain.airwindow import AIR_SEARCH_RETRY_MINUTES
 from app.domain.context import MediaInfo
 from app.domain.meta.metabase import MetaBase
 from app.schemas.common import JsonData
