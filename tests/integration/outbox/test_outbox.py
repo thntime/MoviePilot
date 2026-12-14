@@ -5,7 +5,8 @@ durable side-effect outbox 原子性、认领、重试与稳定重放测试。
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from threading import Barrier
-from unittest.mock import MagicMock
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
 from uuid import UUID
 
 import pytest
@@ -13,7 +14,9 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
 from app.application.maintenance import CleanupPolicy, DataCleanupService
+from app.application.messaging.delivery import NotificationParts
 from app.application.outbox import (
+    CHANNEL_AUTHORIZATION_RECEIPT_TOPIC,
     DOWNLOAD_MODULE_TOPIC,
     DOWNLOAD_NOTIFICATION_TOPIC,
     DOWNLOAD_SUBTITLE_TOPIC,
@@ -28,14 +31,22 @@ from app.application.subscription.contract import (
     SubscriptionPatch,
 )
 from app.application.subscription.write import CreateSubscriptionCommand
+from app.chain._messaging import NotificationMixin
 from app.db.adapters.outbox import (
+    SqlAlchemyAsyncOutboxDispatchStore,
     SqlAlchemyOutboxDispatchStore,
     SqlAlchemyOutboxStager,
 )
 from app.db.base import Base
 from app.db.maintenance import DatabaseCleanupRepository
 from app.db.models.outbox import OutboxMessage
-from app.schemas.types import MediaSource
+from app.db.session import async_session_scope
+from app.modules.wechat import WechatModule
+from app.modules.wechat.wechat import WeChat
+from app.schemas.message import Message
+from app.schemas.system import NotificationConf
+from app.schemas.types import MediaSource, NotificationChannel
+from app.startup.composition import outbox as outbox_runtime
 
 
 class _Staged:
@@ -46,6 +57,40 @@ class _Staged:
     subscribe_id = 42
     message = "ok"
     created = True
+
+
+@pytest.mark.parametrize("subscription", [False, True])
+def test_pre_marker_notification_snapshot_remains_frozen(monkeypatch, subscription: bool) -> None:
+    """
+    升级前缺少内容标记的持久快照恢复后，配置变化也不重新执行模板。
+    """
+    from app.application.messaging.message import MessageTemplateHelper
+    from app.schemas.types import ContentType
+
+    payload = Message(
+        ctype=ContentType.DownloadAdded, title="升级前标题", text="升级前正文", rich_message="升级前富文",
+    ).model_dump(mode="json")
+    payload.pop("content_generated")
+    claimed = ClaimedOutboxMessage(1, "frozen:v1", DOWNLOAD_NOTIFICATION_TOPIC, {"message": payload}, 1, 2)
+    template_read = Mock(side_effect=AssertionError("冻结快照不得读取更新后的配置"))
+    monkeypatch.setattr(MessageTemplateHelper, "_get_template", template_read)
+    delivered = []
+
+    def deliver(_claim, notification):
+        """
+        通过正式内容入口检查恢复消息并收集最终文本。
+        """
+        rendered = MessageTemplateHelper.render(notification, current_time="2026-12-07 00:00:00")
+        delivered.append(rendered)
+
+    monkeypatch.setattr(outbox_runtime, "_deliver_outbox_notification", deliver)
+    outbox_runtime._dispatch_notification(claimed, subscription=subscription)
+    assert len(delivered) == 1
+    assert delivered[0].content_generated is True
+    assert (delivered[0].title, delivered[0].text, delivered[0].rich_message) == (
+        "升级前标题", "升级前正文", "升级前富文",
+    )
+    template_read.assert_not_called()
 
 
 def test_subscription_and_outbox_intent_commit_together() -> None:
@@ -243,6 +288,186 @@ def test_sync_outbox_claim_is_exclusive_for_event_key() -> None:
     assert message.lease_until == lease_until.isoformat()
 
 
+@pytest.mark.asyncio
+async def test_async_outbox_does_not_claim_absent_event(db):
+    """
+    工作进程不能为尚未记录的通知分配可发送认领。
+    """
+    db.watermark(OutboxMessage)
+    store = SqlAlchemyAsyncOutboxDispatchStore(async_session_scope)
+    now = datetime(2026, 8, 24, tzinfo=timezone.utc)
+    assert await store.claim_by_event_key("notification:absent-fixture", now, now + timedelta(seconds=5)) is None
+
+
+
+
+def test_wechat_app_recovers_unsent_target_after_worker_interruption(tmp_path, monkeypatch) -> None:
+    """
+    首个连接发送时中断，恢复仍能发送其他原连接，且不加入新的连接。
+    """
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'notification-restart.db'}")
+    OutboxMessage.__table__.create(engine)
+    factory = sessionmaker(engine)
+    monkeypatch.setattr(outbox_runtime, "SessionFactory", factory)
+    now = datetime(2026, 8, 24, tzinfo=timezone.utc)
+    event_key = "notification:restart"
+    payload = Message(channel=NotificationChannel.Wechat, userid="alice|bob", text="测试").model_dump(mode="json")
+    with factory.begin() as session:
+        SqlAlchemyOutboxStager(session).stage(OutboxIntent(
+            event_key=event_key, topic=DOWNLOAD_NOTIFICATION_TOPIC, payload={"message": payload},
+        ), now)
+
+    config = NotificationConf(id="app", name="app", type="wechat", enabled=True, identity_namespace="app-identity")
+    other = config.model_copy(update={"id": "other", "name": "other", "identity_namespace": "other-tenant"})
+    configs = {config.name: config, other.name: other}
+    monkeypatch.setattr(outbox_runtime, "get_notification_configs", lambda: list(configs.values()))
+    module = WechatModule()
+    module._channel = NotificationChannel.Wechat
+    client = WeChat.__new__(WeChat)
+    client._appid = "fixture-app"
+    monkeypatch.setattr(module, "get_configs", lambda: configs)
+    monkeypatch.setattr(module, "get_config", configs.get)
+    monkeypatch.setattr(module, "get_instance", lambda _: client)
+    send = Mock(side_effect=[KeyboardInterrupt, ("confirmed", None), ("confirmed", None), ("confirmed", None)])
+    monkeypatch.setattr(client, "_send_tracked_part", send)
+
+    def deliver_step(step, **_kwargs):
+        """
+        以渠道模块替代扩展派发器，保留部分失败时的严格结算语义。
+        """
+        results = step.message.collect_delivery_results()
+        module.post_message(step.message)
+        assert {part.connection_id for part in results} <= {"app", "other"}
+        if any(item.status != "confirmed" for item in results):
+            raise RuntimeError("存在未确认分段")
+
+    def dispatch(message, **_kwargs):
+        """
+        使用正常严格通知的路由过程，在任何发送前收集全部宿主连接。
+        """
+        host = SimpleNamespace(
+            runtime_config=SimpleNamespace(superuser="admin"),
+            prepare_notification_parts=module.post_message,
+            _prepare_notification_steps=lambda _original, steps: steps,
+            _deliver_notification_step=deliver_step,
+        )
+        NotificationMixin._dispatch_notification_steps(host, message, strict_delivery=True, kwargs={})
+
+    monkeypatch.setattr(outbox_runtime, "CommandChain", lambda: Mock(post_message_strict=dispatch))
+    store = SqlAlchemyOutboxDispatchStore(factory)
+    first = store.claim_by_event_key(event_key, now, now + timedelta(seconds=1))
+    assert first is not None
+    with pytest.raises(KeyboardInterrupt):
+        outbox_runtime._dispatch_notification(first)
+    configs["new"] = config.model_copy(update={"id": "new", "name": "new", "identity_namespace": "second-tenant"})
+    later = now + timedelta(seconds=2)
+    second = store.claim_by_event_key(event_key, later, later + timedelta(seconds=10))
+    assert second is not None
+    with pytest.raises(RuntimeError, match="未确认分段"):
+        outbox_runtime._dispatch_notification(second)
+
+    assert [call.args[0]["touser"] for call in send.call_args_list] == ["alice", "bob", "alice", "bob"]
+    with factory() as session:
+        progress = session.scalars(select(OutboxMessage)).one().notification_progress
+        assert progress is not None
+        assert progress["_frozen_connections"] == [["app", "app-identity"], ["other", "other-tenant"]]
+        assert progress["_frozen_delivery_plan"] is True
+        assert {(part["connection_id"], part["target_id"]): part["status"]
+                for part in progress.values() if isinstance(part, dict)} == {
+            ("app", "alice"): "unknown", ("app", "bob"): "confirmed",
+            ("other", "alice"): "confirmed", ("other", "bob"): "confirmed",
+        }
+    engine.dispose()
+
+
+def test_outbox_cancels_superseded_approval_before_network_submit(tmp_path, monkeypatch) -> None:
+    """
+    已出队回执在分段提交前复核审批，处理期间撤销旧审批时结算旧意图。
+    """
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'authorization-race.db'}")
+    OutboxMessage.__table__.create(engine)
+    factory = sessionmaker(engine)
+    monkeypatch.setattr(outbox_runtime, "SessionFactory", factory)
+    now = datetime(2026, 8, 24, tzinfo=timezone.utc)
+    key = "receipt:fixture"
+    payload = {"member_id": "member", "version": 1.0, "connection_id": "app", "identity_namespace": "tenant"}
+    with factory.begin() as session:
+        SqlAlchemyOutboxStager(session).stage(OutboxIntent(
+            event_key=key, topic=CHANNEL_AUTHORIZATION_RECEIPT_TOPIC, payload=payload,
+        ), now)
+
+    conf = NotificationConf(id="app", name="app", type="wechat", enabled=True, identity_namespace="tenant")
+    member = SimpleNamespace(channel=NotificationChannel.Wechat.value, sender_id="alice", status="approved")
+    service = SimpleNamespace(receipt_target=Mock(side_effect=[(member, "app"), None]))
+    monkeypatch.setattr(outbox_runtime, "get_channel_authorization", lambda: service)
+    module = WechatModule()
+    module._channel = NotificationChannel.Wechat
+    client = WeChat.__new__(WeChat)
+    client._appid = "fixture-app"
+    submit = Mock(return_value=("confirmed", None))
+    monkeypatch.setattr(client, "_send_tracked_part", submit)
+    monkeypatch.setattr(module, "get_configs", lambda: {"app": conf})
+    monkeypatch.setattr(module, "get_config", lambda _: conf)
+    monkeypatch.setattr(module, "get_instance", lambda _: client)
+
+    def dispatch(message, **_kwargs):
+        """
+        经企业微信真实模块触发分段预留和回执复核。
+        """
+        module.post_message(message)
+
+    monkeypatch.setattr(outbox_runtime, "CommandChain", lambda: Mock(post_message_strict=dispatch))
+    store = SqlAlchemyOutboxDispatchStore(factory)
+    claimed = store.claim_by_event_key(key, now, now + timedelta(seconds=10))
+    assert claimed is not None
+    outbox_runtime._dispatch_authorization_receipt(claimed)
+    submit.assert_not_called()
+    assert service.receipt_target.call_count == 2
+    with factory() as session:
+        progress = session.scalars(select(OutboxMessage)).one().notification_progress or {}
+        assert all(part["code"] == "not_submitted" for part in progress.values() if isinstance(part, dict))
+    engine.dispose()
+
+
+def test_outbox_respects_platform_retry_after(tmp_path, monkeypatch) -> None:
+    """
+    推送服务明确限流后的等待时间到期前，同一意图不会再次进入发送。
+    """
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'webpush-retry.db'}")
+    OutboxMessage.__table__.create(engine)
+    factory = sessionmaker(engine)
+    monkeypatch.setattr(outbox_runtime, "SessionFactory", factory)
+    now = datetime(2026, 8, 24, tzinfo=timezone.utc)
+    key = "notification:rate-limit"
+    payload = Message(channel=NotificationChannel.WebPush, title="完成").model_dump(mode="json")
+    with factory.begin() as session:
+        SqlAlchemyOutboxStager(session).stage(OutboxIntent(
+            event_key=key, topic=DOWNLOAD_NOTIFICATION_TOPIC, payload={"message": payload},
+        ), now)
+    monkeypatch.setattr(outbox_runtime, "get_notification_configs", lambda: [])
+
+    def dispatch(_message, **_kwargs):
+        """
+        使用实际分段进度登记一次平台拒绝与等待指示。
+        """
+        parts = NotificationParts(NotificationChannel.WebPush, "web", "tenant")
+        parts.plan((("device", 0, "notification"),))
+        parts.send_result("device", 0, "notification", True, lambda: ("retryable_failure", "http_429", None, 17))
+        raise RuntimeError("限流")
+
+    monkeypatch.setattr(outbox_runtime, "CommandChain", lambda: Mock(post_message_strict=dispatch))
+    store = SqlAlchemyOutboxDispatchStore(factory)
+    dispatcher = OutboxDispatcher(store, {DOWNLOAD_NOTIFICATION_TOPIC: outbox_runtime._dispatch_notification},
+                                  clock=lambda: now)
+    assert dispatcher.dispatch_one() is True
+    assert store.claim_by_event_key(key, now + timedelta(seconds=16), now + timedelta(seconds=26)) is None
+    claim = store.claim_by_event_key(key, now + timedelta(seconds=17), now + timedelta(seconds=27))
+    assert claim is not None and claim.attempt == 2
+    engine.dispose()
+
+
+
+
 def test_concurrent_claim_allows_exactly_one_owner(tmp_path) -> None:
     """
     两个独立 dispatcher 并发竞争同一消息时只允许一个取得 lease。
@@ -421,7 +646,7 @@ def test_startup_handler_replays_strict_boundary_with_stable_key(
     engine = create_engine("sqlite+pysqlite:///:memory:")
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine)
-    if handler_kind == "event":
+    if handler_kind in {"event", "notification", "download_notification"}:
         from app.startup.composition import outbox as composition
 
         monkeypatch.setattr(composition, "SessionFactory", factory)
@@ -536,6 +761,156 @@ def test_strict_notification_preserves_legacy_provider_signature(monkeypatch) ->
     assert len(received) == 1
     assert received[0][0].source is None
     assert received[0][1] == "subscribe.complete:7:notification"
+
+
+def test_managed_notification_retries_host_without_repeating_legacy_handlers(tmp_path, monkeypatch) -> None:
+    """
+    旧插件和通知事件只走一次，宿主失败分段仍能从数据库认领并重试。
+    """
+    from app.command import CommandChain
+
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'legacy-notice.db'}")
+    try:
+        OutboxMessage.__table__.create(engine)
+        factory = sessionmaker(engine)
+        monkeypatch.setattr(outbox_runtime, "SessionFactory", factory)
+        now = datetime(2026, 8, 24, tzinfo=timezone.utc)
+        intent = OutboxIntent(
+            event_key="notifications:legacy-once", topic=DOWNLOAD_NOTIFICATION_TOPIC,
+            payload={"message": Message(title="完成", text="通知", save_history=False).model_dump(mode="json")},
+        )
+        with factory.begin() as session:
+            SqlAlchemyOutboxStager(session).stage(intent, now)
+
+        chain = CommandChain()
+        notices = Mock()
+        monkeypatch.setattr(chain.eventmanager, "send_event", notices)
+        monkeypatch.setattr(chain.user_repository, "get_notification_settings", lambda _username: {"telegram_userid": "42"})
+        config = NotificationConf(id="tg", name="tg", type="telegram", enabled=True, identity_namespace="tg")
+        monkeypatch.setattr(outbox_runtime, "get_notification_configs", lambda: [config])
+        monkeypatch.setattr(outbox_runtime, "CommandChain", lambda: chain)
+        parts = NotificationParts(NotificationChannel.Telegram, "tg", "tg")
+        target = "42"
+        monkeypatch.setattr(chain, "prepare_notification_parts", lambda _message: parts.plan(((target, 0, "正文"),)))
+        submit = Mock(side_effect=[("retryable_failure", "rate_limited"), ("confirmed", None)])
+
+        def host(message):
+            """
+            经过正常分段认领提交模拟平台请求，保留实际结果。
+            """
+            status, code = parts.send(target, 0, "正文", True, submit)
+            parts.record(message, target, 0, status, code)
+
+        prepare = Mock(return_value=True)
+        host_only = Mock(side_effect=host)
+        monkeypatch.setattr(chain, "prepare_notification_plugins", prepare)
+        monkeypatch.setattr(chain, "deliver_host_notification", host_only)
+        store = SqlAlchemyOutboxDispatchStore(factory)
+        first = store.claim_by_event_key(intent.event_key, now, now + timedelta(seconds=1))
+        assert first is not None
+        with pytest.raises(RuntimeError, match="未确认"):
+            outbox_runtime._dispatch_notification(first)
+        later = now + timedelta(seconds=2)
+        second = store.claim_by_event_key(intent.event_key, later, later + timedelta(seconds=10))
+        assert second is not None
+        outbox_runtime._dispatch_notification(second)
+        prepare.assert_called_once()
+        assert host_only.call_count == 2
+        notices.assert_called_once()
+        assert submit.call_count == 2
+        with factory() as session:
+            progress = session.scalars(select(OutboxMessage)).one().notification_progress
+            assert progress["_legacy_notice_claimed"] is True
+            assert [part["status"] for part in progress.values() if isinstance(part, dict)] == ["confirmed"]
+    finally:
+        engine.dispose()
+
+
+@pytest.mark.parametrize("plugin_mode", ["disabled", "noop", "image", "intercept"])
+@pytest.mark.parametrize("retry", [False, True])
+def test_notification_plugin_updates_content_before_plan_is_frozen(tmp_path, monkeypatch, plugin_mode, retry) -> None:
+    """
+    返回 None 的旧通知插件可以改写图片；持久计划和实际提交必须使用同一内容。
+    """
+    from app.command import CommandChain
+    from app.runtime.extensions.module.dispatcher import ModuleInvocationDispatcher
+
+    engine = create_engine(f"sqlite+pysqlite:///{tmp_path / 'plugin-notice.db'}")
+    try:
+        OutboxMessage.__table__.create(engine)
+        factory = sessionmaker(engine)
+        monkeypatch.setattr(outbox_runtime, "SessionFactory", factory)
+        now = datetime(2026, 8, 24, tzinfo=timezone.utc)
+        notification = Message(
+            channel=NotificationChannel.Wechat, userid="alice", title="下载完成", text="通知正文",
+            image="https://images.example.com/w500/poster.jpg", save_history=False,
+        )
+        with factory.begin() as session:
+            SqlAlchemyOutboxStager(session).stage(OutboxIntent(
+                event_key="notifications:plugin-image", topic=DOWNLOAD_NOTIFICATION_TOPIC,
+                payload={"message": notification.model_dump(mode="json")},
+            ), now)
+
+        config = NotificationConf(id="app", name="app", type="wechat", enabled=True, identity_namespace="app")
+        monkeypatch.setattr(outbox_runtime, "get_notification_configs", lambda: [config])
+        module = WechatModule()
+        module._channel = NotificationChannel.Wechat
+        client = WeChat.__new__(WeChat)
+        client._appid = "fixture-app"
+        monkeypatch.setattr(module, "get_configs", lambda: {config.name: config})
+        monkeypatch.setattr(module, "get_config", lambda _: config)
+        monkeypatch.setattr(module, "get_instance", lambda _: client)
+        submit = Mock(side_effect=[("retryable_failure", "rate_limited"), ("confirmed", None)] if retry else [("confirmed", None)])
+        monkeypatch.setattr(client, "_send_tracked_part", submit)
+
+        def post_message(message=None, **_kwargs):
+            """
+            模拟只改写通知图片并返回 None 的第三方插件。
+            """
+            if plugin_mode == "image":
+                message.image = message.image.replace("/w500/", "/w1280/")
+            return True if plugin_mode == "intercept" else None
+
+        plugin = Mock(side_effect=post_message)
+        plugins = {} if plugin_mode == "disabled" else {("NotifyImage", "通知高清图片"): {"post_message": plugin}}
+        chain = CommandChain()
+        monkeypatch.setattr(chain.eventmanager, "send_event", Mock())
+        dispatcher = ModuleInvocationDispatcher(
+            module_catalog=SimpleNamespace(get_running_modules=lambda _method: [module]),
+            plugin_catalog=SimpleNamespace(get_plugin_modules=lambda: plugins),
+            plugin_error_handler=Mock(), system_error_handler=Mock(), rate_limit_handler=Mock(),
+        )
+        monkeypatch.setattr(chain, "_module_dispatcher", dispatcher)
+        monkeypatch.setattr(outbox_runtime, "CommandChain", lambda: chain)
+        store = SqlAlchemyOutboxDispatchStore(factory)
+        worker = OutboxDispatcher(store, {DOWNLOAD_NOTIFICATION_TOPIC: outbox_runtime._dispatch_notification}, clock=lambda: now)
+
+        assert worker.dispatch_one()
+        if retry and plugin_mode != "intercept":
+            with factory() as session:
+                row = session.scalars(select(OutboxMessage)).one()
+                assert row.status == "pending" and "未确认" in row.last_error
+            now += timedelta(seconds=31)
+            assert worker.dispatch_one()
+        with factory() as session:
+            row = session.scalars(select(OutboxMessage)).one()
+            assert row.status == "completed", row.last_error
+            receipts = [item for item in row.notification_progress.values() if isinstance(item, dict)]
+            if plugin_mode == "intercept":
+                assert receipts == []
+            else:
+                assert len(receipts) == 1 and receipts[0]["status"] == "confirmed"
+        if plugin_mode == "intercept":
+            submit.assert_not_called()
+        else:
+            assert submit.call_count == (2 if retry else 1)
+            payloads = [call.args[0] for call in submit.call_args_list]
+            expected_size = "w1280" if plugin_mode == "image" else "w500"
+            assert all(f"/{expected_size}/" in payload["news"]["articles"][0]["picurl"] for payload in payloads)
+            assert payloads[0] == payloads[-1]
+        assert plugin.call_count == (0 if plugin_mode == "disabled" else 1)
+    finally:
+        engine.dispose()
 
 
 def test_strict_notification_retry_writes_history_once(monkeypatch) -> None:

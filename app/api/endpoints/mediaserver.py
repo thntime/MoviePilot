@@ -70,6 +70,7 @@ from app.chain.tmdb import TmdbChain
 from app.domain.context import MediaInfo
 from app.domain.context import MusicInfo as _DomainMusicInfo
 from app.domain.metainfo import MetaInfo
+from app.runtime.features import media_enabled, music_enabled
 from app.schemas.common import ServiceClientInfo as _SchemaServiceClientInfo
 from app.schemas.context import MediaInfo as _SchemaMediaInfo
 from app.schemas.file import FileItem as _SchemaFileItem
@@ -608,7 +609,7 @@ def search_library(
     allowed_types = {MediaType.MOVIE.value, MediaType.TV.value, MediaType.MUSIC.value}
     default_types = [MediaType.MOVIE.value, MediaType.TV.value, MediaType.MUSIC.value]
     selected_types = list(
-        dict.fromkeys(value for value in (type_filter or default_types) if value in allowed_types)
+        dict.fromkeys(value for value in (type_filter or default_types) if value in allowed_types and media_enabled(value))
     )
     if not selected_types:
         return _SchemaResponse(success=True, data=[])
@@ -917,6 +918,8 @@ def music_stream_info(
     :param userinfo: 已验证的访问令牌
     :return: 实际媒体服务器单曲的音频流和可选同名歌词清单
     """
+    if not music_enabled():
+        raise HTTPException(status_code=403, detail="音乐功能已关闭")
     server, item, path = _find_music_stream_item(music)
     itemid = str(item.item_id or item.id or "")
     detail: Optional[_SchemaMediaServerItemDetail] = None
@@ -1711,9 +1714,9 @@ def item_detail(
     userinfo: _SchemaTokenPayload = Depends(verify_token),
 ) -> _SchemaResponse[_SchemaMediaServerItemDetail]:
     """
-    返回电影、剧集、季、集或音乐条目的完整详情（含多版本与音轨字幕轨道）。
+    返回电影、剧集、季、集或音乐条目的完整详情（含多版本、分卷与音轨字幕轨道）。
 
-    :param itemid: 媒体服务器条目标识
+    :param itemid: 媒体服务器条目标识；Emby/Jellyfin 切换版本时可传该版本自身的条目标识以读取其分卷
     :param server: 可选媒体服务器配置名称；省略时依次查询已启用服务器
     :param userinfo: 已验证的访问令牌
     :return: 条目完整详情

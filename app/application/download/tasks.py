@@ -26,6 +26,10 @@ class DownloadTaskService:
         start_torrents: Callable[..., bool],
         stop_torrents: Callable[..., bool],
         remove_torrents: Callable[..., bool],
+        *,
+        get_owned_tasks: Callable[
+            [str, list[tuple[str, str]]], dict[tuple[str, str], DownloadHistorySnapshot | None]
+        ] | None = None,
     ) -> None:
         """
         注入下载器操作和历史读取端口。
@@ -35,10 +39,17 @@ class DownloadTaskService:
         self._start_torrents = start_torrents
         self._stop_torrents = stop_torrents
         self._remove_torrents = remove_torrents
+        self._get_owned_tasks = get_owned_tasks
 
-    def downloading(self, name: Optional[str] = None) -> List[DownloaderTorrent]:
+    def downloading(self, name: Optional[str] = None, *, owner_identity: str | None = None) -> List[DownloaderTorrent]:
         """
         查询下载中任务，并附加对应下载历史的媒体与用户信息。
+
+        指定 ``owner_identity`` 时只保留该账号实际提交的任务。
+
+        :param name: 指定下载器；为空时沿用下载器选择规则
+        :param owner_identity: 限制到已授权账号实际提交的任务，为空时返回全部任务
+        :return: 当前下载中任务及其历史归属信息
         """
         torrents = self._list_torrents(
             downloader=name,
@@ -46,6 +57,8 @@ class DownloadTaskService:
         )
         if not torrents:
             return []
+        if owner_identity is not None:
+            return self._owned_downloading(torrents, owner_identity)
         history_map = self._get_history_by_hashes([torrent.hash for torrent in torrents if torrent.hash])
         for torrent in torrents:
             if not torrent.hash:
@@ -53,21 +66,55 @@ class DownloadTaskService:
             history = history_map.get(torrent.hash)
             if not history:
                 continue
-            torrent.media = DownloadTaskMedia(
-                media_source=history.media_source,
-                media_id=history.media_id,
-                type=history.type,
-                title=history.title,
-                season=history.seasons,
-                episode=history.episodes,
-                image=history.poster,
-                poster=history.poster,
-                backdrop=history.image,
-            )
-            torrent.site_name = history.torrent_site
-            torrent.userid = history.userid
-            torrent.username = history.username
+            self._populate_history(torrent, history)
         return torrents
+
+    def _owned_downloading(
+        self, torrents: list[DownloaderTorrent], owner_identity: str,
+    ) -> list[DownloaderTorrent]:
+        """
+        按内部绑定表中的账号归属、下载器和任务 Hash 查询本人任务，不依赖任务标签。
+
+        返回独立副本，保留下载器返回的标签。
+
+        :param torrents: 下载器返回的当前任务列表
+        :param owner_identity: 本次请求的稳定账号身份
+        :return: 匹配到的任务副本，无匹配记录时返回空列表
+        """
+        lookup = self._get_owned_tasks
+        if not lookup or not owner_identity:
+            return []
+        tasks = sorted({(torrent.downloader, torrent.hash) for torrent in torrents if torrent.downloader and torrent.hash})
+        history_map = lookup(owner_identity, tasks)
+        owned = []
+        for torrent in torrents:
+            task = (torrent.downloader, torrent.hash) if torrent.downloader and torrent.hash else None
+            if task is not None and task in history_map:
+                snapshot = torrent.model_copy()
+                if history := history_map[task]:
+                    self._populate_history(snapshot, history)
+                owned.append(snapshot)
+        return owned
+
+    @staticmethod
+    def _populate_history(torrent: DownloaderTorrent, history: DownloadHistorySnapshot) -> None:
+        """
+        把已定位的下载历史展示信息填充到任务对象。
+        """
+        torrent.media = DownloadTaskMedia(
+            media_source=history.media_source,
+            media_id=history.media_id,
+            type=history.type,
+            title=history.title,
+            season=history.seasons,
+            episode=history.episodes,
+            image=history.poster,
+            poster=history.poster,
+            backdrop=history.image,
+        )
+        torrent.site_name = history.torrent_site
+        torrent.userid = history.userid
+        torrent.username = history.username
 
     def set_downloading(
         self,

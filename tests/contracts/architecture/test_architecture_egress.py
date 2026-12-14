@@ -129,8 +129,8 @@ FROZEN_EGRESS_FINGERPRINT_BY_EDGE = {
     ("app.cli", "urllib.request"): "71b3e5be2a7d85fdc7a207d15c0e690d7ab96b335b882a3eaec03a1cb4ec1d1b",
     ("app.doctor.checks", "socket.create_connection"): "dfb34d4710353029dcc06e0e0ce3b299bae1a7e71a5743de1d253ac26380f9b6",
     ("app.doctor.checks", "urllib.request"): "d8dd2279263ef58c3b4c59c70451533a4fc27d2ccd76960ca3aff29cd73f3354",
-    # 删除用户历史频道回落的get_channel/fetch_channel各一次；未新增网络能力或其它SDK调用。
-    ("app.modules.discord.discord", "discord"): "2761ef9a9e5a805bfb20ea832c5d34edea12db21ca3eb27c3db7ce512a5ee7f5",
+    # 仅通知模式通过同一 SDK 登录 REST，受管附件复用该 SDK 的文件对象。
+    ("app.modules.discord.discord", "discord"): "5088f05246c869de00b5b05d11b387bf08d528aca2a4b62c975000faff047bae",
     ("app.modules.emby.emby", "requests"): "6c4c17fe170226ea1272f5859bc119c2775442cabe8ce2a9edcabaf9c37bec31",
     ("app.adapters.network.feishu", "websocket"): "95aca65eed288e0c7654ab49aad6c535d9313d5e38c44b1cb1768dcdfc772453",
     # SMB 原有读写经同一 owner 的故障包装器调用；新增 delete_session 仅移除失效主机缓存。
@@ -138,7 +138,7 @@ FROZEN_EGRESS_FINGERPRINT_BY_EDGE = {
     # 删除两处进程全局 reset_connection_cache；关闭只收敛实例私有连接，没有新增 SDK 出口。
     ("app.modules.filemanager.storages.smb", "smbclient"): "f23c19df77c5107e5cff06837e7fb0f5995eb6d6f80ceb6fd37f64b18efbbf53",
     ("app.modules.filemanager.storages.smb", "smbprotocol"): "f1c9ba18714734a3287d273ecacc9777fdd1d8f5918e95b5003e3a84a518ed6f",
-    ("app.modules.filemanager.storages.u115", "oss2"): "f7b89c8ae6dad2603f0a9e0caaa159769aef5b3581d7e728f62445b979366eae",
+    ("app.modules.filemanager.storages.u115", "oss2"): "f70c70316df58bcd964e38eceea308a3274077f2de809f9b9ebf1e252bb11a73",
     ("app.modules.jellyfin.jellyfin", "requests"): "5c46d09ca9a4bcc0bae21ca5d554ef09baa3f901c562b27c5f5ee1439c7746b5",
     # 补充现有 SDK 返回类型导入；未增加客户端或请求路径。
     # 新增 LibrarySection 类型绑定以描述音乐查询；SDK 外连操作集合保持一致。
@@ -154,7 +154,8 @@ FROZEN_EGRESS_FINGERPRINT_BY_EDGE = {
     ("app.modules.rtorrent.rtorrent", "xmlrpc.client.ServerProxy"): "2ac64b5670c930bc28bb2135cc4b73891c1cae01a74a9586f74e302878c45c85",
     # Slack 客户端守卫和返回类型收紧后，扫描器保留了完整调用面；传输边界未增加。
     ("app.modules.slack.slack", "slack_bolt"): "d970999c7c77ca5e93ec8a2773fa0b3db10df63ecce780b5fd52ca038734666a",
-    ("app.modules.slack.slack", "slack_sdk"): "7559f31e4172ad3bbbaf161e1164ea48b997c56d05c77b49b82626298c39aa14",
+    # 受管发送使用无自动重试的 WebClient，直接检查 SDK 响应和异常。
+    ("app.modules.slack.slack", "slack_sdk"): "dcddba8ce09bfdae7f56f6e0b2de30d72478e606ee5d7c097ae1b3894042dc7c",
     # Session 类型使扫描器识别原有的两处 close；未新增发送或会话关闭路径。
     ("app.modules.themoviedb.tmdbv3api.tmdb", "requests"): "6c4ea48dd83616375a48785f9de9f477268f9236029e57b17ca1d2bde538fd4c",
     # 区分添加与重复响应时只新增 Torrent 值对象构造，仍复用原 SDK 传输与会话握手。

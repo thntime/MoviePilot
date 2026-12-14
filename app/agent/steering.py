@@ -28,6 +28,7 @@ class SteeringMessage:
     :param files: 本次补充的文件元数据，构造时复制调用方字典
     :param created_at: 消息创建时间的 UTC ISO 格式字符串
     :param original_message_id: 来源渠道消息标识，用于回复关联；没有关联时为 None
+    :param history_turn: 版本 2 历史轮次准入上下文，旧版请求为 None
     """
 
     message_id: str
@@ -38,6 +39,7 @@ class SteeringMessage:
     files: tuple[dict[str, Any], ...] = ()
     created_at: str = ""
     original_message_id: Optional[str] = None
+    history_turn: Optional[dict[str, Any]] = None
 
     @classmethod
     def create(
@@ -49,9 +51,21 @@ class SteeringMessage:
         images: Optional[list[str]] = None,
         files: Optional[list[dict[str, Any]]] = None,
         original_message_id: Optional[str] = None,
+        history_turn: Optional[dict[str, Any]] = None,
     ) -> "SteeringMessage":
         """
         生成宿主侧消息 ID，并复制输入附件以隔离调用方可变对象。
+
+        版本 2 上下文只携带稳定轮次身份和事件摘要，不共享调用方可变字典。
+
+        :param session_id: 规范 Agent 会话标识
+        :param user_id: 当前认证用户标识
+        :param text: 补充消息正文
+        :param images: 图片引用列表
+        :param files: 文件元数据列表
+        :param original_message_id: 来源消息标识；没有来源关联时为 None
+        :param history_turn: 版本 2 轮次上下文；旧版调用为 None
+        :return: 已复制附件并生成消息身份的不可变队列消息
         """
         return cls(
             message_id=uuid.uuid4().hex,
@@ -62,6 +76,7 @@ class SteeringMessage:
             files=tuple(dict(file) for file in (files or [])),
             created_at=datetime.now(timezone.utc).isoformat(),
             original_message_id=original_message_id,
+            history_turn=dict(history_turn) if history_turn is not None else None,
         )
 
 
@@ -82,6 +97,7 @@ class SteeringInbox:
         self._pending: Deque[SteeringMessage] = deque()
         self._lock = asyncio.Lock()
         self._running = False
+        self._draining = False
         self._closed = False
         self._status_callback: Optional[SteeringStatusCallback] = None
 
@@ -100,6 +116,7 @@ class SteeringInbox:
             if self._closed:
                 return
             self._running = True
+            self._draining = False
             self._status_callback = status_callback
 
     async def finish_run(self) -> tuple[SteeringMessage, ...]:
@@ -121,9 +138,18 @@ class SteeringInbox:
         images: Optional[list[str]] = None,
         files: Optional[list[dict[str, Any]]] = None,
         original_message_id: Optional[str] = None,
+        history_turn: Optional[dict[str, Any]] = None,
     ) -> Optional[SteeringMessage]:
         """
-        在运行窗口内排队消息；窗口结束的瞬间会原子地回退到普通轮次。
+        在运行窗口内排队消息；窗口结束时返回 None，由入口创建普通轮次。
+
+        :param user_id: 当前认证用户标识
+        :param text: 补充消息正文
+        :param images: 图片引用列表
+        :param files: 文件元数据列表
+        :param original_message_id: 来源消息标识；没有关联时为 None
+        :param history_turn: 版本 2 轮次上下文；旧版调用为 None
+        :return: 成功排队的消息；队列已关闭、用户不匹配、运行结束或已满时为 None
         """
         async with self._lock:
             if self._closed or not self._running or str(user_id) != self.user_id:
@@ -137,44 +163,72 @@ class SteeringInbox:
                 images=images,
                 files=files,
                 original_message_id=original_message_id,
+                history_turn=history_turn,
             )
             self._pending.append(message)
             return message
+
+    @staticmethod
+    def _notify_applied(
+        callback: Optional[SteeringStatusCallback],
+        messages: tuple[SteeringMessage, ...],
+    ) -> None:
+        """
+        逐条通知状态回调消息已应用；展示回调异常不得阻断真实模型执行。
+
+        :param callback: 运行窗口绑定的状态发布回调；为空时不发送通知
+        :param messages: 本次已从队列取出的补充消息元组
+        """
+        if callback is None:
+            return
+        for message in messages:
+            try:
+                callback(message, "applied")
+            except Exception:
+                # 状态展示失败不能阻断真实模型请求；消息已经进入图状态。
+                continue
 
     async def consume(self) -> tuple[SteeringMessage, ...]:
         """
         在下一次模型调用前一次性取出消息，并通知原 SSE 已应用。
         """
         async with self._lock:
-            if not self._pending:
+            if self._draining or not self._pending:
                 return ()
             messages = tuple(self._pending)
             self._pending.clear()
             callback = self._status_callback
-        if callback is not None:
-            for message in messages:
-                try:
-                    callback(message, "applied")
-                except Exception:
-                    # 状态展示失败不能阻断真实模型请求；消息已经进入图状态。
-                    continue
+        self._notify_applied(callback, messages)
         return messages
+
+    async def consume_one(self) -> Optional[SteeringMessage]:
+        """
+        按 FIFO 顺序取出单条待处理补充消息，并仅对该条触发已应用回调。
+
+        供单轮执行结束后的顺序收尾路径使用，确保前一条补充消息真正执行并完成
+        展示切分后，才会将后续排队消息标记为已应用。
+
+        :return: 队首补充消息；队列为空时返回 None
+        """
+        async with self._lock:
+            if not self._pending:
+                return None
+            # 补充轮次也会运行模型中间件。进入收尾后由会话逐条执行，避免再次批量注入。
+            self._draining = True
+            message = self._pending.popleft()
+            callback = self._status_callback
+        self._notify_applied(callback, (message,))
+        return message
 
     def consume_nowait(self) -> tuple[SteeringMessage, ...]:
         """
         为同步 Agent 调用提供无等待消费；并发持锁时安全地等待下一轮。
         """
-        if self._lock.locked() or not self._pending:
+        if self._draining or self._lock.locked() or not self._pending:
             return ()
         messages = tuple(self._pending)
         self._pending.clear()
-        callback = self._status_callback
-        if callback is not None:
-            for message in messages:
-                try:
-                    callback(message, "applied")
-                except Exception:
-                    continue
+        self._notify_applied(self._status_callback, messages)
         return messages
 
     @property

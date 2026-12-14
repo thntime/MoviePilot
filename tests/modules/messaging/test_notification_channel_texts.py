@@ -7,9 +7,12 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from app.adapters.external.telegram import telegram_notification_rich_payload
+from app.application.messaging.channel import platform_for_channel
 from app.modules.dingtalk import DingTalkModule
 from app.modules.discord import DiscordModule
 from app.modules.feishu.feishu import Feishu
+from app.modules.qqbot.api import QQRequestRejected
 from app.modules.qqbot.module import QQBotModule
 from app.modules.qqbot.qqbot import QQBot
 from app.modules.slack import SlackModule
@@ -18,9 +21,19 @@ from app.modules.synologychat import SynologyChatModule
 from app.modules.telegram.module import TelegramModule
 from app.modules.vocechat import VoceChatModule
 from app.modules.wechat import WechatModule
+from app.modules.wechat.wechat import WeChat
 from app.modules.wechat.wechatbot import WeChatBot
 from app.schemas.message import Message, NotificationBlock, NotificationContent
+from app.schemas.system import NotificationConf
 from app.schemas.types import NotificationChannel
+
+
+def _configuration(module):
+    """
+    使用真实模块声明的 provider，文本渲染回归仍通过同一连接/平台边界。
+    """
+    channel = module.get_subtype()
+    return SimpleNamespace(name="test", type=platform_for_channel(channel.value).provider, enabled=True)
 
 
 def _message() -> Message:
@@ -41,7 +54,7 @@ def test_module_passes_only_own_rich_text(module_class, channel, method):
     result = {"success": True, "message_id": 1} if channel == "Telegram" else (True, {"ts": "1"})
     client = SimpleNamespace(send_msg=Mock(return_value=result))
     message = _message()
-    with (patch.object(module, "get_configs", return_value={"test": SimpleNamespace(name="test")}),
+    with (patch.object(module, "get_configs", return_value={"test": _configuration(module)}),
           patch.object(module, "check_message", return_value=True),
           patch.object(module, "get_instance", return_value=client)):
         getattr(module, method)(message)
@@ -54,13 +67,39 @@ def test_module_passes_only_own_rich_text(module_class, channel, method):
     assert Message.model_validate_json(message.model_dump_json()).rich_content == message.rich_content
 
 
+@pytest.mark.parametrize("method", ["post_message", "send_direct_message"])
+def test_telegram_empty_rich_notification_reaches_client_with_plain_fallback(method):
+    """
+    已冻结的纯富文本编码为空时，正式发送与直接发送均向客户端传递可发送提示。
+    """
+    from app.schemas.types import ContentType
+
+    module = TelegramModule()
+    client = SimpleNamespace(send_msg=Mock(return_value={"success": True, "message_id": 1}))
+    message = Message(
+        channel=NotificationChannel.Telegram, ctype=ContentType.DownloadAdded, userid="target",
+        title="", text="", rich_message="[ref]: https://example.test", content_generated=True,
+    )
+    with (patch.object(module, "get_configs", return_value={"test": _configuration(module)}),
+          patch.object(module, "check_message", return_value=True),
+          patch.object(module, "get_instance", return_value=client)):
+        getattr(module, method)(message)
+    kwargs = client.send_msg.call_args.kwargs
+    assert kwargs["title"] == "downloadAdded 通知"
+    assert kwargs["text"] == "业务操作已完成"
+    assert kwargs["rich_message"] is None
+    assert kwargs["userid"] == "target"
+    assert message.title == "" and message.text == ""
+    assert message.rich_message == "[ref]: https://example.test"
+
+
 @pytest.mark.parametrize("module_class", [TelegramModule, SlackModule])
 def test_rich_text_does_not_bypass_notification_switch(module_class):
     """
     关闭渠道时，专用正文不能绕过 check_message 执行真实发送。
     """
     module = module_class()
-    with (patch.object(module, "get_configs", return_value={"test": SimpleNamespace(name="test")}),
+    with (patch.object(module, "get_configs", return_value={"test": _configuration(module)}),
           patch.object(module, "check_message", return_value=False),
           patch.object(module, "get_instance") as get_client):
         module.post_message(_message())
@@ -173,6 +212,33 @@ def test_feishu_long_report_sends_every_site_in_bounded_cards():
     assert "\n\n".join(bodies) == expected
 
 
+@pytest.mark.parametrize("with_rich_text", [False, True])
+def test_feishu_splits_oversized_paragraph_within_card_budget(with_rich_text):
+    """
+    单个中文段落也需要拆分，附件封面和链接不挤占分页预留。
+    """
+    import json
+
+    client = object.__new__(Feishu)
+    text = '中文正文"内容"' * 2300
+    message = _message()
+    message.text = text
+    message.link = "https://example.com/details"
+    message.rich_content = NotificationContent(blocks=[NotificationBlock(text=text)]) if with_rich_text else None
+    cards = client._build_notification_cards(message, "fixture-cover")
+
+    assert len(cards) > 1
+    body = []
+    for card in cards:
+        assert len(json.dumps(card, ensure_ascii=False).encode("utf-8")) <= client._NOTIFICATION_CARD_BYTES
+        assert card["body"]["elements"][0]["img_key"] == "fixture-cover"
+        body_text = card["body"]["elements"][2]["content"]
+        text_part, link = body_text.split("\n\n[查看详情]")
+        assert link == "(https://example.com/details)"
+        body.append(text_part)
+    assert "".join(body) == text
+
+
 def test_plain_message_default_is_unchanged():
     """
     无专用正文时，所有普通消费者仍获取原 text。
@@ -197,7 +263,7 @@ def test_additional_channels_select_body_and_keep_every_paragraph(module_class, 
     message.rich_content = NotificationContent(blocks=[NotificationBlock(title=f"站点{index}",
         text="签到成功" + "奖励" * 50) for index in range(80)]) if rich else None
     expected = message.channel_text(channel) if rich else message.text
-    with (patch.object(module, "get_configs", return_value={"test": SimpleNamespace(name="test", type="test", enabled=True)}),
+    with (patch.object(module, "get_configs", return_value={"test": _configuration(module)}),
           patch.object(module, "check_message", return_value=True),
           patch.object(module, "get_instance", return_value=client)):
         module.post_message(message)
@@ -216,7 +282,7 @@ def test_missing_notification_instance_does_not_send(module_class):
     """
     module = module_class()
     with (patch.object(module, "get_configs", return_value={
-        "test": SimpleNamespace(name="test", type="test", enabled=True)}),
+        "test": _configuration(module)}),
           patch.object(module, "check_message", return_value=True),
           patch.object(module, "get_instance", return_value=None)):
         assert module.post_message(_message()) is None
@@ -231,7 +297,7 @@ def test_discord_attachment_does_not_enter_rich_text_loop():
     message = _message()
     message.file_path = "/tmp/test-only-placeholder.txt"
     with (patch.object(module, "get_configs", return_value={
-        "test": SimpleNamespace(name="test", type="test", enabled=True)}),
+        "test": _configuration(module)}),
           patch.object(module, "check_message", return_value=True),
           patch.object(module, "get_instance", return_value=client)):
         module.post_message(message)
@@ -246,17 +312,18 @@ def test_wechat_bot_and_application_mode_remain_independent():
     module = WechatModule()
     bot = object.__new__(WeChatBot)
     bot.send_msg = Mock()
-    application = SimpleNamespace(send_msg=Mock())
+    application = object.__new__(WeChat)
+    application.send_tracked_message = Mock()
     message = _message()
     message.rich_content = NotificationContent(blocks=[NotificationBlock(title="富文本结果")])
     with (patch.object(module, "get_configs", return_value={
-        "bot": SimpleNamespace(name="bot", config={"WECHAT_MODE": "bot"}),
-        "app": SimpleNamespace(name="app", config={"WECHAT_MODE": "app"})}),
+        "bot": NotificationConf(id="bot", type="wechat", name="bot", config={"WECHAT_MODE": "bot"}),
+        "app": NotificationConf(id="app", type="wechat", name="app", config={"WECHAT_MODE": "app"})}),
           patch.object(module, "check_message", return_value=True),
           patch.object(module, "get_instance", side_effect=[bot, application])):
         module.post_message(message)
     assert bot.send_msg.call_args.kwargs["text"] == "**富文本结果**"
-    assert application.send_msg.call_args.kwargs["text"] == "原有完整正文"
+    assert application.send_tracked_message.call_args.kwargs["text"] == "原有完整正文"
     assert message.text == "原有完整正文"
 
 
@@ -274,7 +341,7 @@ def test_qq_keeps_rich_text_and_falls_back_original_once(markdown_available):
           patch("app.modules.qqbot.qqbot.get_access_token", return_value="token"),
           patch("app.modules.qqbot.qqbot.send_proactive_c2c_message") as send):
         if not markdown_available:
-            send.side_effect = [RuntimeError("11244 markdown 权限不足"), None]
+            send.side_effect = [QQRequestRejected(403, 11244, "markdown 权限不足"), None]
         assert client.send_msg("签到", text="原有全部站点正文", formatted_texts=parts)
     assert send.call_count == 2
     if markdown_available:
@@ -294,7 +361,7 @@ def test_qq_module_supplies_chunks_and_preserves_plain_fallback():
     client = SimpleNamespace(send_msg=Mock())
     message = _message()
     message.rich_content = NotificationContent(blocks=[NotificationBlock(title="站点结果")])
-    with (patch.object(module, "get_configs", return_value={"test": SimpleNamespace(name="test")}),
+    with (patch.object(module, "get_configs", return_value={"test": _configuration(module)}),
           patch.object(module, "check_message", return_value=True),
           patch.object(module, "get_instance", return_value=client)):
         module.post_message(message)
@@ -333,13 +400,13 @@ def test_telegram_channel_summary_includes_detail_link_without_changing_legacy_r
 
     message = _message()
     message.link = 'https://example.com/?a=1&b="value"'
-    rich = TelegramModule._notification_rich_message(message)
-    converted = "".join(chunk["html"] for chunk in Telegram._build_rich_message_chunks(rich))
+    rich, rich_message_format, _fallback = telegram_notification_rich_payload(message)
+    converted = "".join(chunk["html"] for chunk in Telegram._build_rich_message_chunks(rich, rich_message_format))
     assert '<a href="https://example.com/?a=1&amp;b=%22value%22">查看详情</a>' in converted
     assert "&lt;a href" not in converted
     message.rich_content = None
     message.rich_message = "原有完整 Rich Message"
-    assert TelegramModule._notification_rich_message(message) == message.rich_message
+    assert telegram_notification_rich_payload(message)[0] == message.rich_message
 
 
 def test_telegram_notification_sections_have_native_list_indentation():
@@ -356,8 +423,8 @@ def test_telegram_notification_sections_have_native_list_indentation():
         NotificationBlock(title="成功 · 28"),
         NotificationBlock(title="签到成功", text="站点四、站点五"),
     ]))
-    body = "".join(chunk["html"] for chunk in Telegram._build_rich_message_chunks(
-        TelegramModule._notification_rich_message(message)))
+    rich, rich_message_format, _fallback = telegram_notification_rich_payload(message)
+    body = "".join(chunk["html"] for chunk in Telegram._build_rich_message_chunks(rich, rich_message_format))
     assert "<h3>失败 · 9</h3>" in body
     assert "<h3>成功 · 28</h3>" in body
     assert body.count("<li>") == 3
@@ -375,7 +442,8 @@ def test_telegram_long_section_list_splits_without_losing_items():
     blocks.extend(NotificationBlock(title=f"失败原因{index}：" + "网络连接失败" * 20,
                                     text=f"完整站点{index:03d}") for index in range(150))
     message = Message(rich_content=NotificationContent(title="签到结果", blocks=blocks))
-    chunks = Telegram._build_rich_message_chunks(TelegramModule._notification_rich_message(message))
+    rich, rich_message_format, _fallback = telegram_notification_rich_payload(message)
+    chunks = Telegram._build_rich_message_chunks(rich, rich_message_format)
     assert len(chunks) > 1
     body = "".join(chunk["html"] for chunk in chunks)
     assert all(body.count(f"完整站点{index:03d}") == 1 for index in range(150))

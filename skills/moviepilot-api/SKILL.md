@@ -1,6 +1,6 @@
 ---
 name: moviepilot-api
-version: 82
+version: 87
 description: >-
   Use this skill for MoviePilot product operations such as media search, torrent
   search, downloads, subscriptions, library checks, sites, storage, workflows,
@@ -69,6 +69,27 @@ allowed-api-operations: >-
 
 # MoviePilot API
 
+`subscription.popular` and `subscription.shares` apply the instance's
+`TMDB_IMAGE_DOMAIN` to TMDB posters and backdrops while preserving image sizes
+and paths. Other providers keep their original URLs. Use the returned image URLs directly.
+
+When `config.system.update` changes `NotificationTemplates`, pass the `revision`
+returned by the read as `expected_revision`. The value remains one mapping of
+four scenes to objects allowing only string fields `title`, `text`, and
+`rich_message`. Custom rich text always uses restricted Telegram Rich HTML;
+inherited business Markdown retains its internal format. No format discriminator
+is accepted or returned in public template configuration, defaults, preview, or test.
+Other channels use ordinary text. HTML variables
+are autoescaped; `safe`, arbitrary attributes, and non-http(s) links are rejected.
+Omit a field to inherit its system default; an empty string
+explicitly clears it. Keep a nonempty title or plain-text source, which may be
+inherited from the default; rich text alone cannot replace both ordinary fields.
+Reject `null`, Python source, and unknown fields. Read the
+complete mapping and preserve other scenes; reread after a conflict instead of
+overwriting another administrator's changes. Preview and test are administrator
+browser REST routes without gateway operations; this skill does not authorize
+arbitrary HTTP calls to them.
+
 `torrent.cache.reidentify` releases that resource's automatic download-failure
 cooldown and invalid-link marker only after recognition and cache persistence
 succeed. It does not submit a download or bypass site limits or duplicate-task
@@ -117,6 +138,70 @@ applies authorization and confirmation policy, and returns the API response.
 Channel receipts use the host-verified sender; calls without a channel use the
 existing administrator notification route and may have no delivery target.
 
+The notification template editor's administrator REST endpoint
+`GET /system/notification/template/{template_type}/context` returns
+`source_label` for the scenario's fixed source and
+`default_record: {id, label, media_type?}` when a record is available, together with
+`configuration: {value, revision}` to initialize the full configuration and its
+revision in one request. An unconfigured `value` is `null`. Saving preserves the
+other scenarios and submits that revision; no separate settings query is needed.
+Record keys are strings. The backend selects the latest record by business time
+and then descending primary key. Completed subscriptions include movies, TV, and
+music. Transfer contexts include successful records only. Default selection returns
+the first record in this order. The options query filters by media type and literal
+keyword, groups by media identity, and paginates each group's latest record.
+Omitted media type includes all types. Keywords match titles and download torrent
+names; wildcards and file paths are not searched. Default records and options share
+`{id, label, media_type?}`. Options return `items`, `page`, `count`, and the matching group `total`.
+The scenario alone determines the source; options queries and responses do not include
+`source_id`, and preview/test `context` accepts only `record_id` and public `overrides`.
+When no record exists, the request succeeds without `default_record`; nonempty
+public `context.overrides` can still provide a standalone preview. Description
+and preview requests do not send notifications. Test sends require an explicit
+call to `/system/notification/template/test`.
+Rich HTML previews return `message.format: rich`, validated nonempty `html`,
+and readable `fallback_text`. Plain views use the title and text. Empty HTML markup falls back to the plain view.
+Use the actual source field without guessing content or executing protocol chunks.
+Diagnostics identify only `title`, `text`, or `rich_message`.
+HTML supports headings, code blocks, nested lists and read-only checkboxes, quotations,
+spoilers, HTTP(S) image blocks, and details/summary under the documented restricted
+attribute and structure matrix. Inline images remain ordered in `message.html`;
+no image is copied to `message.image`. Image-only plain fallback retains the URL.
+Anchor fallback includes its URL without duplicating URL labels. Tables with
+row-spanning cells stay in one chunk and are rejected if they cannot fit safely.
+Other tables split only between complete rows; oversized rows are rejected.
+Dynamic image URLs and list numbers are checked after rendering. Semantic containers
+that cannot be split safely return a `rich_message` diagnostic; ordered list chunks
+preserve numbering and each media node appears once. Preview `poster/backdrop`
+variables use recorded public image summaries without external metadata lookups.
+Recorded media source and ID remain available in the `__mediainfo__` snapshot.
+Save, preview and test share static validation of tags, attributes, and
+determinable structure, with at most 128 paths. Repeated conditions within the
+same variable scope keep consistent choices. Rendered macro and capture output
+is checked in its actual insertion context.
+Rich HTML previews omit the ordinary system image. A final `message.format: plain`
+returns the ordinary branch's `image` when available, including an empty rich
+source falling back to plain. Treat `encoded_chunks` as protocol diagnostics,
+never trusted DOM. HTML failures identify the `rich_message` field. A diagnostic
+can include a 1-based line and Unicode character column in the original template.
+Errors found only after rendering or transforming HTML identify the field alone.
+Unknown or partially delivered Telegram requests are not
+resent as plain text; confirmed format rejection permits one readable fallback.
+Immediate fallback sends the complete text in one `sendMessage` request without
+an ordinary image or splitting; text over the 4096-character limit still fails.
+Tracked/outbox fallback is available only for a single rich chunk whose plain
+text fits that limit.
+Preview responses include `variable_values`, a safe JSON snapshot after merging
+`context.overrides`, preserving Jinja root names, nested objects, arrays, and nulls.
+Missing keys indicate unavailable values. Template errors also include this
+snapshot when context construction succeeded, with `message: null`; unvalidated
+draft text is never returned as rendered content. Preview/test nullable response
+fields remain JSON null. The description endpoint omits the snapshot; hovering
+does not require a backend request.
+The `variables` catalog contains path strings without examples, descriptions, or
+type labels. Read current values from `variable_values`, displaying missing values
+as `null`, rather than maintaining a separate field description table.
+
 The gateway connects directly to the local backend listener using `HOST` and
 `PORT`, bypassing environment proxies. `APP_DOMAIN` is for public URLs such as
 Passkey origins and is not the gateway base URL. Keep it configured even when
@@ -161,6 +246,11 @@ Never provide a URL, method, authentication header, API key, or access token.
 Never fall back to a retired tool name or `moviepilot tool` MCP command. If an
 operation is not listed in this skill, do not simulate it through arbitrary HTTP;
 use a more specific skill or explain that the structured operation is unavailable.
+
+For `storage.list`, use `keyword` with a whole-name glob such as `*title*` or
+`S01E??.mkv`. Matching is case-insensitive within the current directory and
+precedes pagination. The file manager's `case_sensitive` option is unavailable
+on the Agent route.
 
 For SMB organization, keep the source `FileItem.storage` and share-relative
 `path` together. Downloader task paths mapped to SMB retain the `smb:` prefix;
@@ -226,6 +316,10 @@ are separate operation contracts, not interchangeable parameter templates.
 subscription executions use `limit`, not `page` or `count`. `site.rss` lists
 RSS-enabled sites; it does not accept a `site_id` filter.
 
+For TV series, `media.detail` returns IMDb episode IDs as `tt` strings and TMDB
+episode IDs as integers in `data.season_info[].episodes[].id`. A missing ID is
+`null`. Use `episode_number` for the episode's position within its season.
+
 `media.detail` and `transfer.file` accept `movie`, `tv`, or `music` in
 `type_name`; `subscription.add` accepts the same values in `type`. The
 corresponding Chinese labels remain supported.
@@ -265,6 +359,14 @@ operation is added or moved, update its category file, this index, the
 frontmatter allowlist, and the matching gateway contract together.
 
 ## API Surface Scope
+
+Browser device registration at `POST /api/v1/message/webpush/subscribe` and `/unsubscribe`
+is a web-login REST contract, not an additional operation in this skill. The server supplies
+immutable active-account ownership; browsers provide the endpoint and complete keys. An
+explicit logout cancels the local subscription and requests owner-scoped removal. Account
+switches create a new endpoint, and stale browser tabs must not reclaim another account's
+registration. Legacy ownerless records are excluded from personal and management delivery.
+See `docs/webpush.md`; this guidance does not authorize raw HTTP outside the structured gateway.
 
 System widget endpoints under `/api/v1/widget/*` are outside this skill and the Agent tool catalog.
 Context, registration, and owner revocation use the existing main login. Snapshot reads and self
@@ -369,6 +471,12 @@ Select the operation for the task first, then send only fields declared by that 
 | `download.tasks.active` | none | optional `page`, `count`, `name` |
 | `site.list` | none | optional `page`, `count`, `name`, `status=all\|active\|inactive` |
 
+For music searches, use `site.searchable` with `media_type=music` to find eligible sites.
+Use `config.system.*` with `MusicIndexerSites` for the default site ID list. An empty
+list selects all eligible sites. Nonempty search `sites` override the default for
+one request. Music subscriptions use `MusicRssSites` independently. Empty selects all eligible music
+sites. Individual subscriptions can narrow that set. Keep `IndexerSites` and `RssSites` independent.
+
 `site.category` returns category entries without search settings. Category `id`
 values may be integers or text; numeric strings retain the integer response.
 Join selected IDs with commas for `site.resource`'s `query.cat`, preserving text IDs.
@@ -422,11 +530,11 @@ token exchange downloads retain their existing credential rules.
 - For `agent_task` updates, `enabled=null` preserves the current enabled state. Renaming a paused task does not resume its schedule.
 - `agent_task` pins both the execution account and channel authorization at creation. Channel members need the schedule capability, not a web-login account. Background APIs, tools, and subagents recheck that same identity and live authority. Recreate unconfirmed legacy channel tasks in the original conversation; never substitute a same-name account or fall back to the superuser.
 - Traditional message sessions are scoped by channel, configured source, and user ID. A stop, clear, status query, or confirmation targets the current source's session.
-- Background WebAgent completion appends the current turn to display history. Frontend complete snapshots keep their existing replacement contract.
-- Complete snapshot replacement retains hidden choice receipts so delayed snapshots cannot restore a selected card to pending; ordinary messages retain replacement behavior.
-- WebAgent choice callbacks save the first selection before replying. `already_selected=true` means
-  execution was claimed; restore its feedback without sending another message. Unclaimed selections
-  can retry the same value. Idle waiting workers do not count toward `is_processing`.
+- Background WebAgent completion appends the current turn to display history. Unprotected v1 complete snapshots keep their existing replacement contract; protected histories reject a versionless replacement with HTTP 428, and ordinary write conflicts return 409.
+- V1 complete snapshot replacement retains hidden choice receipts so delayed snapshots cannot restore a selected card to pending; ordinary messages retain replacement behavior.
+- Query `GET /api/v1/message/agent/history-capabilities` first. When the response advertises `history_versions: [2]`, use `X-MoviePilot-Agent-History: 2` and check the response header. Prepare new sessions before sending. Read existing sessions by canonical ID. Bind each input to its own `client_turn_id` and the current `expected_display_epoch`. Keep pending input until the same epoch's snapshot contains its committed receipt at or beyond the commit revision. Never retry execution automatically or overwrite the display during recovery. These REST routes add no gateway operations. See [the history contract](../../docs/mcp-api.md#webagent-%E7%89%88%E6%9C%AC%E5%8E%86%E5%8F%B2).
+- Traditional WebAgent buttons only translate the callback into a follow-up message. The unversioned response includes `traditional=true` and `already_selected=false`. The v2 translation omits the claim flag and history receipt. Neither proves command execution.
+- WebAgent choice callbacks save the first selection before replying. Replaying the same v2 callback turn always returns `already_selected=true` for feedback only. When a user explicitly checks execution, submit the original option with a fresh callback turn. A claimed selection returns `true` and must not launch another message. An unclaimed selection can retry the original value. Idle waiting workers do not count toward `is_processing`.
 - WebAgent temporary attachments are scoped to their creating account. Download, voice transcription, and attachment events accept only references registered to the current account; cross-account access is treated as missing.
 - File creation with `overwrite=false` rejects a concurrent creator. Versioned edits reject a peer's intervening write; reread the file and use its current SHA before retrying.
 - Market skill installation preserves an explicitly selected GitHub branch. If that branch is unavailable, treat installation as failed instead of silently switching branches.
@@ -438,6 +546,7 @@ token exchange downloads retain their existing credential rules.
 - Changing the work, season, episode group, or music entity resets the previous target's download and upgrade progress. Missing episodes restart from the new total; clearing the episode group also changes the target.
 - Servarr duplicate series additions return the real existing subscription ID. If a cancelled search loses its executor, lease expiry settles the cancellation and permits a new search.
 - Workflow recovery retries failed nodes and nodes skipped because of failed dependencies while retaining successful node results. Editing a paused workflow keeps its timer disabled; Cron uses the host scheduler timezone.
+- Workflow updates require `expected_definition_revision` from the latest `workflow.get`. A stale version returns `409`; reread and reconcile the draft before retrying. Updates only replace submitted definition fields and preserve omitted definition and runtime state.
 
 ## Collection Counts And Pagination
 

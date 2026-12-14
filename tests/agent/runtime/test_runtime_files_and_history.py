@@ -522,7 +522,8 @@ async def test_message_ingress_separates_channels_and_sources(monkeypatch):
         runtime_config=SimpleNamespace(ai_agent_enable=True),
         _schedule_agent_session_clear=lambda *_args: None, _has_ai_prefix=lambda text: text.startswith("/ai"),
         _prepare_agent_files=lambda **_kwargs: [], post_message=lambda *_args, **_kwargs: None)
-    for name in ("_message_session_service", "_get_or_create_session_id", "_bind_session_id", "_handle_ai_message"):
+    for name in ("_message_session_service", "_get_or_create_session_id", "_bind_session_id",
+                 "_handle_ai_message", "_report_agent_submission_failure"):
         setattr(ingress, name, MethodType(getattr(MessageChain, name), ingress))
     if hasattr(MessageChain, "_session_user_key"):
         ingress._session_user_key = MessageChain._session_user_key
@@ -572,7 +573,8 @@ async def test_message_namespace_separates_real_agent_memory(monkeypatch):
         _schedule_agent_session_clear=lambda *_args: None, _has_ai_prefix=lambda text: text.startswith("/ai"),
         _prepare_agent_files=lambda **_kwargs: [], post_message=lambda *_args, **_kwargs: None,
         _session_user_key=MessageChain._session_user_key)
-    for name in ("_message_session_service", "_get_or_create_session_id", "_bind_session_id", "_handle_ai_message"):
+    for name in ("_message_session_service", "_get_or_create_session_id", "_bind_session_id",
+                 "_handle_ai_message", "_report_agent_submission_failure"):
         setattr(ingress, name, MethodType(getattr(MessageChain, name), ingress))
 
     async def graph(agent, streaming=False):
@@ -644,10 +646,12 @@ async def test_webagent_background_turns_preserve_display_history(tmp_path, monk
     from app.application.messaging.chat import AgentChatPersistenceService, AgentChatService
     from app.application.messaging.webagent.stream import WebAgentStreamDependencies, build_agent_web_agent_stream
     from app.db.models.agentchat import AgentChat
+    from app.db.models.agentinvocation import AgentInvocation
     from app.db.oper.agentchat import AgentChatOper
 
     engine = create_engine(f"sqlite:///{tmp_path / 'chat.db'}")
     AgentChat.__table__.create(engine)
+    AgentInvocation.__table__.create(engine)
     factory = sessionmaker(engine, expire_on_commit=False)
 
     async def get(session_id, user_id=None):

@@ -261,7 +261,7 @@ def test_refresh_include_music_fetches_music_entry():
     save_cache = Mock(side_effect=lambda data, filename, **_kwargs: saved.__setitem__(filename, copy.deepcopy(data)))
 
     with (
-        patch.object(chain, "load_cache", return_value=None),
+        patch.object(chain, "_load_snapshot", side_effect=lambda *_args: SimpleNamespace(cache={}, digest=None)),
         patch.object(chain, "browse", side_effect=_fake_browse),
         patch.object(chain, "save_cache", save_cache),
         patch("app.chain.torrents.SitesHelper", return_value=sites_helper),
@@ -339,7 +339,7 @@ def test_rss_refresh_include_music_fetches_dedicated_entry():
     saved = {}
 
     with (
-        patch.object(chain, "load_cache", return_value=None),
+        patch.object(chain, "_load_snapshot", side_effect=lambda *_args: SimpleNamespace(cache={}, digest=None)),
         patch.object(chain, "rss", return_value=[video_torrent]),
         patch.object(chain, "browse", side_effect=_fake_browse) as browse,
         patch.object(
@@ -428,7 +428,8 @@ def test_music_cache_not_evicted_by_video_torrents():
         no_cache_site_key=fake_settings.NO_CACHE_SITE_KEY,
     )
     with (
-        patch.object(chain, "load_cache", side_effect=_fake_load),
+        patch.object(chain, "_load_snapshot", side_effect=lambda filename, *_args: SimpleNamespace(
+            cache=_fake_load(filename) or {}, digest=None)),
         patch.object(chain, "browse", side_effect=_fake_browse),
         patch.object(chain, "save_cache", save_cache),
         patch("app.chain.torrents.SitesHelper", return_value=sites_helper),
@@ -447,3 +448,16 @@ def test_music_cache_not_evicted_by_video_torrents():
         if context.torrent_info.category == MediaType.MUSIC.value
     }
     assert music_titles == {"Album 0", "Album 1"}
+
+
+def test_refresh_limits_music_entry_to_music_subscriptions(monkeypatch):
+    """
+    混合手动刷新保留全部普通入口，仅给音乐订阅涉及的站点追加音乐入口。
+    """
+    chain = TorrentsChain()
+    sites = [{"id": 1}, {"id": 2}]
+    monkeypatch.setattr(chain, "refresh_indexers", lambda _sites: sites)
+    fetch = Mock(side_effect=lambda site, *_args: (str(site["id"]), [], {}))
+    monkeypatch.setattr(chain, "refresh_site", fetch)
+    chain.refresh(stype="rss", sites=[1, 2], include_music=True, music_sites={2})
+    assert {call.args[0]["id"]: call.args[2] for call in fetch.call_args_list} == {1: False, 2: True}

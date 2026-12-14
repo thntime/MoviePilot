@@ -2,6 +2,7 @@
 持久化整理任务、检查点与租约的数据访问入口，适配调用方会话及兼容事务执行器。
 """
 
+from collections.abc import Sequence
 from typing import Any, Optional
 
 from app.db.base import DbOper
@@ -110,6 +111,20 @@ class TransferPendingOper(DbOper):
                 session, storage=storage, src_path=src_path,
             )
         )
+
+    def has_torrent_tasks(self, *, download_hash: str, downloader: Optional[str]) -> bool:
+        """
+        使用调用方会话查询种子是否仍有持久任务，包含重试、人工复核及失败记录。
+
+        :param download_hash: 下载任务的 Hash
+        :param downloader: 下载器实例名称；None 表示不限实例
+        :return: 找到任何未成功注销的任务时为 True
+        """
+        return bool(self._execute_sync_query(
+            lambda session: TransferPending.has_torrent_tasks(
+                session, download_hash=download_hash, downloader=downloader,
+            )
+        ))
 
     def get_by_task_id(self, *, task_id: str) -> Optional[TransferPending]:
         """
@@ -306,6 +321,33 @@ class TransferPendingOper(DbOper):
                 session,
                 task_id=task_id,
                 lease_token=lease_token,
+                now_time=now_time,
+                lease_expires_at=lease_expires_at,
+            )
+        )
+
+    def stage_heartbeat_batch(
+            self,
+            *,
+            owner_id: str,
+            leases: Sequence[tuple[str, str]],
+            now_time: str,
+            lease_expires_at: str,
+    ) -> set[str]:
+        """
+        在调用方事务内按拥有者与令牌批量续期未过期整理任务租约。
+
+        :param owner_id: 当前整理进程标识
+        :param leases: 待续期的 ``(task_id, lease_token)`` 序列
+        :param now_time: 当前 UTC 时间
+        :param lease_expires_at: 新租约到期时间
+        :return: 本次成功续期的任务标识集合
+        """
+        return self._execute_sync_write(
+            lambda session: TransferPending.heartbeat_batch(
+                session,
+                owner_id=owner_id,
+                leases=leases,
                 now_time=now_time,
                 lease_expires_at=lease_expires_at,
             )
@@ -641,5 +683,67 @@ class TransferPendingOper(DbOper):
                 execution_fingerprint=execution_fingerprint,
                 expected_revision=expected_revision,
                 now_utc=now_utc,
+            )
+        )
+
+    def stage_cancel_unstarted_by_identity(
+            self,
+            *,
+            storage: str,
+            src_path: str,
+            owner_id: Optional[str],
+            now_time: str,
+    ) -> int:
+        """
+        暂存指定源文件的未开始持久整理任务删除。
+
+        :param storage: 源文件存储标识
+        :param src_path: 源文件规范路径
+        :param owner_id: 当前进程租约拥有者标识
+        :param now_time: 当前 UTC 时间
+        :return: 实际删除的记录数
+        """
+        return self._execute_sync_write(
+            lambda session: TransferPending.cancel_unstarted_by_identity(
+                session,
+                storage=storage,
+                src_path=src_path,
+                owner_id=owner_id,
+                now_time=now_time,
+            )
+        )
+
+    def stage_cancel_all_unstarted(
+            self,
+            *,
+            owner_id: Optional[str],
+            now_time: str,
+    ) -> int:
+        """
+        暂存批量删除所有未开始持久整理任务。
+
+        :param owner_id: 当前进程租约拥有者标识
+        :param now_time: 当前 UTC 时间
+        :return: 实际删除的记录数
+        """
+        return self._execute_sync_write(
+            lambda session: TransferPending.cancel_all_unstarted(
+                session,
+                owner_id=owner_id,
+                now_time=now_time,
+            )
+        )
+
+    def count_unclaimed_unstarted(self, *, now_time: str) -> int:
+        """
+        查询尚未认领的未开始持久整理任务数量。
+
+        :param now_time: 当前 UTC 时间
+        :return: 未认领且未开始的持久任务总数
+        """
+        return self._execute_sync_query(
+            lambda session: TransferPending.count_unclaimed_unstarted(
+                session,
+                now_time=now_time,
             )
         )

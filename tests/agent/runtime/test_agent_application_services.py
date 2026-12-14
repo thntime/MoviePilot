@@ -331,14 +331,14 @@ async def test_settings_service_conditionally_replaces_system_config_atomically(
 
     async def update_atomically(_key, mutation):
         """
-        在测试内同步执行条件 mutation 并发布最终值。
+        在测试内执行条件变更，并返回业务结果与实际保存值。
         """
         result, value = mutation(list(state["value"]))
         state["value"] = list(value or [])
-        return result
+        return result, list(state["value"])
 
     system.get.side_effect = get_value
-    system.async_update_atomically = AsyncMock(side_effect=update_atomically)
+    system.async_update_atomically_with_normalized_value = AsyncMock(side_effect=update_atomically)
     publish = AsyncMock()
     monkeypatch.setattr(settings_module, "plugin_system_config_mutation", lambda _key: nullcontext())
     service = settings_module.SystemSettingsService(runtime, system, publish)
@@ -669,7 +669,7 @@ def test_download_task_services_validate_and_delegate(monkeypatch):
     """
     下载任务服务应补齐历史媒体并严格校验高级修改。
     """
-    torrent = SimpleNamespace(hash="a" * 40, downloader="qb")
+    torrent = SimpleNamespace(hash="a" * 40, downloader="qb", tags=None)
     history = SimpleNamespace(
         media_source=MediaSource.TMDB,
         media_id="1",

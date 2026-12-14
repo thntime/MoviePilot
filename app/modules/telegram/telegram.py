@@ -4,14 +4,24 @@ Telegram 消息投递、富文本回退、更新转发及输入状态生命周�
 
 import asyncio
 import html as html_utils
+import json
 import re
 import threading
 import time
+import weakref
+from functools import partial
+from hashlib import file_digest, sha256
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Union, cast
+from typing import Any, Callable, ClassVar, Dict, List, Optional, Union, cast
+from urllib.parse import urljoin
 
-from telegramify_markdown import richify, split_rich, standardize, telegramify
+from telegramify_markdown import standardize, telegramify
+
+from app.adapters.external.telegram import (
+    telegram_rich_message_chunks,
+    telegram_rich_message_fallback_text,
+)
 
 try:
     from telegramify_markdown import entities_to_markdownv2
@@ -25,11 +35,12 @@ except ImportError:
 from app.adapters.network.http import RequestUtils
 from app.adapters.system.attachment import load_image
 from app.application.image import ImageHelper
-from app.application.messaging.ingress import forward_message_to_host
+from app.application.messaging.ingress import submit_bound_payload as _submit_bound_payload
 from app.domain.context import Context, MediaInfo
 from app.domain.metainfo import MetaInfo
 from app.foundation import size as size_tools
 from app.modules.telegram.botapi import (
+    DEFAULT_API_URL,
     FORWARDED_CONTENT_TYPES,
     JsonDict,
     TelegramApiError,
@@ -40,11 +51,20 @@ from app.runtime.execution import retry
 from app.runtime.log import logger
 from app.runtime.settings import get_runtime_setting
 from app.runtime.thread import ThreadHelper
+from app.schemas.delivery import (
+    DeliveryPartOutcome,
+    DeliveryPartPlanner,
+    DeliveryPartSender,
+    DeliveryReceipt,
+    DeliveryStatus,
+)
 from app.schemas.exception import ImmediateException
+from app.schemas.message import Message
 
 TELEGRAM_PARSE_MODE_MARKDOWN = "MarkdownV2"
 TELEGRAM_PARSE_MODE_HTML = "HTML"
 TELEGRAM_PARSE_MODE_PLAIN = ""
+_LOCAL_PHOTO_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
 # Telegram 对同一消息的编辑频率有独立限制；流式缓冲会在闸门后合并为最新内容。
 TELEGRAM_EDIT_MIN_INTERVAL_SECONDS = 2.0
 # 服务端未给出重试时间时使用的默认冷却秒数
@@ -54,11 +74,12 @@ TELEGRAM_RATE_LIMIT_DEFAULT_SECONDS = 60.0
 TELEGRAM_RATE_LIMIT_MAX_WAIT_SECONDS = 60.0
 # 单次最终发送或收尾编辑在等待预算内最多因 429 重试的次数
 TELEGRAM_RATE_LIMIT_MAX_RETRIES = 2
+# 持久通知只在「请求确定未提交」时按该间隔重试；已发出但未收到响应的请求不重放，
+# 避免同一条通知被重复推送给用户。
+TELEGRAM_NOT_SUBMITTED_RETRY_DELAYS: tuple[int, ...] = (3, 6)
 # 持续限流期间日志输出间隔，单位为秒
 TELEGRAM_RATE_LIMIT_LOG_INTERVAL_SECONDS = 60.0
 _TELEGRAM_RETRY_AFTER_PATTERN = re.compile(r"retry\s+after\s+(\d+)", re.IGNORECASE)
-# InputRichMessage 在 Bot API 中定义的字段，转换结果中的其他键不发送。
-_RICH_MESSAGE_FIELDS = ("html", "markdown", "is_rtl", "skip_entity_detection")
 TELEGRAM_PARSE_MODE_ALIASES = {
     "markdownv2": TELEGRAM_PARSE_MODE_MARKDOWN,
     "mdv2": TELEGRAM_PARSE_MODE_MARKDOWN,
@@ -192,10 +213,9 @@ def _is_non_retryable_api_error(err: Exception) -> bool:
     """
     判断 Bot API 错误是否为重试无意义的 4xx。
 
-    5xx 与网络异常仍按原逻辑重试；400 是确定性拒绝，429 需要由调用方建立冷却，
-    两者都不适合立即重复请求。
+    400 和 404 是确定性拒绝，429 需要由调用方建立冷却。
     """
-    return isinstance(err, TelegramApiError) and err.error_code in (400, 429)
+    return isinstance(err, TelegramApiError) and err.error_code in (400, 404, 429)
 
 
 class Telegram:
@@ -219,12 +239,19 @@ class Telegram:
     _shutdown_timeout_seconds = 10
     # getUpdates 长轮询等待秒数；停止时不等待进行中的请求，因此不受关闭预算约束。
     _long_polling_timeout_seconds = 30
+    # 进程内按 (API 基址, Bot 令牌) 维护唯一入站轮询实例，防止重复实例化触发持续 409 冲突。
+    _polling_registry_lock: ClassVar[threading.Lock] = threading.Lock()
+    _active_pollers: ClassVar[weakref.WeakValueDictionary[tuple[str, str], "Telegram"]] = (
+        weakref.WeakValueDictionary()
+    )
 
     def __init__(
             self,
             TELEGRAM_TOKEN: Optional[str] = None,
             TELEGRAM_CHAT_ID: Optional[str] = None,
             TELEGRAM_TOPIC_ID: Optional[str] = None,
+            *,
+            auto_start_polling: bool = True,
             **kwargs: Any,
     ) -> None:
         """
@@ -233,6 +260,7 @@ class Telegram:
         :param TELEGRAM_TOKEN: 机器人令牌；令牌或默认会话缺失时不创建 API 客户端
         :param TELEGRAM_CHAT_ID: 默认消息接收会话标识
         :param TELEGRAM_TOPIC_ID: 默认会话的话题标识，必须为正十进制整数；无效时忽略
+        :param auto_start_polling: 是否查询用户名并启动入站轮询，关闭时只建立发送会话
         :param kwargs: 可选 API_URL 自建服务地址和 name 实例名称，其他配置当前不使用
         """
         # 即使配置不完整也保留基础属性，便于测试和未启用实例安全调用发送方法。
@@ -245,7 +273,8 @@ class Telegram:
                 self._telegram_topic_id = int(topic_id)
             else:
                 logger.warning("Telegram话题ID无效，通知将发送到默认话题")
-        self._polling_thread = None
+        self._polling_thread: Optional[threading.Thread] = None
+        self._polling_slot_key: Optional[tuple[str, str]] = None
         # 一个 Telegram 配置对应一个 SDK client，运行状态不能被其他配置共享。
         self._user_chat_mapping: Dict[str, str] = {}
         # 出站编辑使用独立状态，避免高频流式回调把限流放大为重复请求。
@@ -259,7 +288,7 @@ class Telegram:
         self._typing_lock = threading.RLock()
         self._typing_lifecycle_lock = threading.RLock()
         self._typing_accepting = True
-        if not TELEGRAM_TOKEN or not TELEGRAM_CHAT_ID:
+        if not TELEGRAM_TOKEN:
             logger.error("Telegram配置不完整！")
             return
         # Bot API 服务基址；自建地址不使用全局代理。
@@ -270,6 +299,13 @@ class Telegram:
             parse_mode=TELEGRAM_PARSE_MODE_MARKDOWN,
         )
         self._config_name = kwargs.get("name")
+        self._message_ingress = (
+            kwargs.get("message_ingress") if kwargs.get("API_URL") in (
+                None, "", "https://api.telegram.org", "https://api.telegram.org/",
+            ) else None
+        )
+        if not auto_start_polling:
+            return
         # 获取并存储bot用户名用于@检测
         try:
             self._bot_username = self._api.get_me().get("username")
@@ -278,13 +314,72 @@ class Telegram:
             logger.error(f"获取bot信息失败: {e}")
             self._bot_username = None
 
-        self._polling_thread = threading.Thread(
-            target=self._run_polling,
-            name="MoviePilot-TelegramPolling",
-            daemon=True,
-        )
-        self._polling_thread.start()
+        polling_key = self._polling_key(kwargs.get("API_URL"), TELEGRAM_TOKEN)
+        self._claim_polling_slot(polling_key)
+        with self._polling_registry_lock:
+            if self._active_pollers.get(polling_key) is not self:
+                return
+            self._polling_thread = threading.Thread(
+                target=self._run_polling,
+                name="MoviePilot-TelegramPolling",
+                daemon=True,
+            )
+            self._polling_thread.start()
         logger.info("Telegram消息接收服务启动")
+
+    @staticmethod
+    def _polling_key(api_url: Optional[str], token: str) -> tuple[str, str]:
+        """
+        构造用于进程内去重的轮询槽位键，区分不同 Bot API 基址与机器人令牌。
+
+        :param api_url: 可选自建 Bot API 地址；为空时使用官方接口地址
+        :param token: 机器人令牌
+        :return: 归一化基址与令牌组成的二元组
+        """
+        base = urljoin(api_url or DEFAULT_API_URL, "/").rstrip("/")
+        return (base, token)
+
+    def _claim_polling_slot(self, polling_key: tuple[str, str]) -> None:
+        """
+        接管目标 Bot 令牌的唯一入站轮询槽位，并停止同令牌旧实例的轮询。
+
+        仅停止旧实例的 ``getUpdates`` 循环以消除 409 冲突，保留其出站发送会话，
+        兼容同令牌多话题配置。
+
+        :param polling_key: 归一化 Bot API 基址与令牌二元组
+        """
+        with self._polling_registry_lock:
+            previous = self._active_pollers.get(polling_key)
+            self._active_pollers[polling_key] = self
+            self._polling_slot_key = polling_key
+        if previous is not None and previous is not self:
+            logger.warning("检测到同一 Telegram Bot 令牌存在重复入站轮询，已停止旧实例轮询")
+            previous._stop_polling_only()
+
+    def _release_polling_slot(self) -> None:
+        """
+        仅当当前实例仍持有该令牌的活跃轮询槽位时释放登记。
+        """
+        polling_key = getattr(self, "_polling_slot_key", None)
+        if polling_key is None:
+            return
+        with self._polling_registry_lock:
+            if self._active_pollers.get(polling_key) is self:
+                self._active_pollers.pop(polling_key, None)
+        self._polling_slot_key = None
+
+    def _stop_polling_only(self) -> None:
+        """
+        仅终止当前实例的 getUpdates 轮询，保留出站发送会话。
+        """
+        self._release_polling_slot()
+        bot = self._bot
+        if bot is not None:
+            try:
+                bot.stop_polling(0)
+            except Exception as err:
+                logger.warning(f"停止旧 Telegram 实例轮询失败：{err}")
+        self._polling_thread = None
 
     @property
     def _api(self) -> TelegramBotApi:
@@ -594,6 +689,8 @@ class Telegram:
             )
         except Exception as err:
             logger.error(f"Telegram消息接收服务异常：{str(err)}")
+        finally:
+            self._release_polling_slot()
 
     def _handle_update(self, update: JsonDict) -> None:
         """
@@ -654,7 +751,9 @@ class Telegram:
                         "message_id": call["message"]["message_id"],
                         "chat": {
                             "id": chat_id,
+                            "type": call["message"]["chat"].get("type"),
                         },
+                        "message_thread_id": call["message"].get("message_thread_id"),
                     },
                     "data": callback_data,
                 }
@@ -672,9 +771,11 @@ class Telegram:
 
     def _forward_to_message_chain(self, payload: dict[str, Any]) -> bool:
         """
-        把 Telegram SDK 回调同步转交统一消息入口。
+        将已认证事件交给当前连接的绑定入口；提交失败在当前路径结束。
         """
-        return forward_message_to_host(payload, self._config_name)
+        return _submit_bound_payload(
+            payload, getattr(self, "_message_ingress", None), self._config_name, submit=ThreadHelper().submit,
+        )
 
     @property
     def bot(self) -> Optional[TelegramBotApi]:
@@ -1129,7 +1230,9 @@ class Telegram:
             stop_typing: bool = False,
             parse_mode: Optional[str] = None,
             rich_message: Optional[str] = None,
+            rich_message_format: str = "markdown",
             private_delivery: bool = False,
+            thread_id: Optional[str] = None,
             wait_for_rate_limit: bool = True,
     ) -> Optional[JsonDict]:
         """
@@ -1148,13 +1251,19 @@ class Telegram:
         :param stop_typing: 是否在操作收尾时请求停止输入状态，默认 False
         :param parse_mode: 消息格式，默认 MarkdownV2；支持 HTML 和 plain 纯文本
         :param rich_message: 完整富文本正文；非空时替代普通图文内容
+        :param rich_message_format: 富文本源文格式，支持 html；缺省沿用业务 Markdown
         :param private_delivery: 有用户标识时是否绕过最近会话映射直接投递私聊
+        :param thread_id: 仅随原会话使用的显式话题 ID
         :param wait_for_rate_limit: 命中 429 冷却时是否在上限内等待并补发未送达内容，默认 True
         :return: 含 success 和消息引用的结果；配置缺失返回 None，限流超上限、空内容或发送失败返回 success 为 False 的字典
         """
-        if not self._telegram_token or not self._telegram_chat_id:
+        if not self._telegram_token:
             return None
 
+        if private_delivery:
+            original_chat_id = None
+            original_message_id = None
+            force_reply = False
         parse_mode = self._normalize_parse_mode(parse_mode)
         # 兼容原会话回复、最近互动会话及显式私聊投递
         chat_id = self._determine_target_chat_id(
@@ -1162,6 +1271,7 @@ class Telegram:
             original_chat_id,
             private_delivery=private_delivery,
         )
+        topic = self._topic_kwargs(chat_id, original_chat_id, thread_id, private_delivery)
         wait_budget = TELEGRAM_RATE_LIMIT_MAX_WAIT_SECONDS if wait_for_rate_limit else 0.0
         allowed, wait_budget = self._wait_for_rate_limit(
             chat_id,
@@ -1206,7 +1316,9 @@ class Telegram:
                     original_chat_id=original_chat_id,
                     stop_typing=stop_typing,
                     rich_message=rich_message,
+                    rich_message_format=rich_message_format,
                     reply_markup=reply_markup,
+                    topic=topic,
                     wait_for_rate_limit=wait_for_rate_limit,
                     rate_limit_budget=wait_budget,
                 )
@@ -1221,6 +1333,7 @@ class Telegram:
                         disable_web_page_preview=disable_web_page_preview,
                         parse_mode=parse_mode,
                         reply_to_message_id=original_message_id,
+                        topic=topic,
                         wait_for_rate_limit=wait_for_rate_limit,
                         rate_limit_budget=wait_budget,
                     )
@@ -1252,6 +1365,7 @@ class Telegram:
                     reply_markup=reply_markup,
                     disable_web_page_preview=disable_web_page_preview,
                     parse_mode=parse_mode,
+                    topic=topic,
                     wait_for_rate_limit=wait_for_rate_limit,
                     rate_limit_budget=wait_budget,
                 )
@@ -1264,6 +1378,480 @@ class Telegram:
             self._stop_typing_if_needed(chat_id, stop_typing)
             return {"success": False}
 
+    def send_tracked_message(
+        self, message: Message, userid: str | None, *,
+        receipt: DeliveryReceipt, part_sender: DeliveryPartSender, plan: DeliveryPartPlanner,
+        rich_message: str | None = None,
+        rich_message_format: str = "markdown",
+    ) -> bool:
+        """
+        使用已明确的聊天和话题地址发送持久通知的文本、封面或富文本分段。
+
+        :param message: 需要发送的文本通知
+        :param userid: 已选定的个人目标，缺省时采用已配置的默认会话
+        :param receipt: 宿主记录平台结果的回调
+        :param part_sender: 发送前确认投递进度的回调
+        :param plan: 登记目标及待发送分段
+        :param rich_message: 经渠道配置选出的完整富文本正文
+        :param rich_message_format: 富文本源文格式，支持 html；缺省沿用业务 Markdown
+        :return: 每个分段都有平台确认时为 True
+        """
+        if not self._bot:
+            receipt(None, 0, "retryable_failure", "client_unavailable")
+            return False
+        chat_id, topic = self._tracked_address(message, userid)
+        if not chat_id:
+            receipt(None, 0, "skipped", "no_target")
+            return False
+        address = self._tracked_address_key(chat_id, topic)
+        try:
+            payloads = self._tracked_payloads(message, chat_id, topic, rich_message, rich_message_format)
+        except ValueError:
+            receipt(address, 0, "permanent_failure", "invalid_interaction_message")
+            return False
+        if not payloads:
+            receipt(address, 0, "skipped", "empty_content")
+            return False
+        return self._dispatch_tracked_payloads(address, payloads, receipt, part_sender, plan)
+
+    def _dispatch_tracked_payloads(
+        self, address: str, payloads: list[tuple[str, dict[str, Any]]],
+        receipt: DeliveryReceipt, part_sender: DeliveryPartSender, plan: DeliveryPartPlanner,
+    ) -> bool:
+        """
+        保存每个请求及内容摘要，按顺序提交未确认的分段。
+        """
+        contents = [self._tracked_payload_content(method, payload) for method, payload in payloads]
+        plan(tuple((address, part, content) for part, content in enumerate(contents)))
+        confirmed = True
+        for part, (content, (method, payload)) in enumerate(zip(contents, payloads)):
+            result, code = part_sender(
+                address, part, content, confirmed, partial(self._send_tracked_payload, method, payload),
+            )
+            receipt(address, part, result, code)
+            confirmed = confirmed and result == "confirmed"
+        return confirmed
+
+    def _tracked_payloads(
+        self, message: Message, chat_id: str, topic: dict[str, int], rich_message: str | None,
+        rich_message_format: str,
+    ) -> list[tuple[str, dict[str, Any]]]:
+        """
+        保留平台原生格式，并把封面与超长正文拆成可独立确认的请求。
+
+        :param message: 需要渲染的通知
+        :param chat_id: 投递会话
+        :param topic: 受支持的话题字段
+        :param rich_message: 已选定的富文本正文
+        :param rich_message_format: 源文格式；HTML 标识进入冻结摘要，但不发送给 Bot API
+        :return: 同一目标下按序发送的请求
+        """
+        base: dict[str, Any] = {"chat_id": chat_id, **topic}
+        force_reply = message.force_reply and not message.buttons and not message.private_delivery
+        markup = self._create_inline_keyboard(message.buttons) if message.buttons else None
+        if force_reply:
+            markup = self._create_force_reply_markup()
+        original_id = (
+            int(message.original_message_id)
+            if message.original_message_id and not message.private_delivery and message.original_chat_id == chat_id
+            else None
+        )
+        if original_id is not None and message.buttons:
+            edit_payload = self._tracked_edit_payload(message, chat_id, original_id, markup, rich_message, rich_message_format)
+            if rich_message_format == "html" and rich_message:
+                edit_payload[1]["_rich_message_format"] = "html"
+            return [edit_payload]
+        if rich_message:
+            payloads = self._tracked_rich_payloads(base, rich_message, rich_message_format)
+        else:
+            payloads = self._tracked_plain_payloads(message, base)
+        if payloads:
+            if rich_message_format == "html" and rich_message:
+                for _method, payload_dict in payloads:
+                    payload_dict["_rich_message_format"] = "html"
+            method, first = payloads[0]
+            if markup:
+                first["reply_markup"] = markup
+            if force_reply and original_id is not None:
+                if method == "send_rich_message":
+                    first["reply_parameters"] = {"message_id": original_id}
+                else:
+                    first["reply_to_message_id"] = original_id
+        return payloads
+
+    def _tracked_plain_payloads(self, message: Message, base: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+        """
+        生成持久通知的普通文本及封面分段。
+        """
+        chunks, mode = self._tracked_text_content(message)
+        payloads: list[tuple[str, dict[str, Any]]] = []
+        photo = self.__process_image(message.image)
+        if photo:
+            caption = chunks.pop(0) if chunks and len(chunks[0]) < 1024 else None
+            payloads.append(("send_photo", {**base, "photo": photo, "caption": caption, "parse_mode": mode}))
+        payloads.extend(("send_message", {
+            **base, "text": chunk, "parse_mode": mode, "disable_web_page_preview": message.disable_web_page_preview,
+        }) for chunk in chunks)
+        return payloads
+
+    def _tracked_edit_payload(
+        self, message: Message, chat_id: str, message_id: int, markup: JsonDict | None, rich_message: str | None,
+        rich_message_format: str,
+    ) -> tuple[str, dict[str, Any]]:
+        """
+        编辑目标冻结为原会话中的一条消息，保留同一消息的格式降级。
+        """
+        base = {"chat_id": chat_id, "message_id": message_id, "reply_markup": markup}
+        if rich_message:
+            rich = self._build_rich_message_chunks(rich_message, rich_message_format)
+            if len(rich) != 1:
+                raise ValueError("Telegram 富文本超出单条编辑限制")
+            fallback = telegram_rich_message_fallback_text(rich_message, rich_message_format)
+            return "edit_message_text", {
+                **base, "rich_message": rich[0],
+                "fallback_text": fallback if len(fallback) <= 4096 else None,
+            }
+        chunks, mode = self._tracked_text_content(message)
+        if len(chunks) > 1:
+            raise ValueError("Telegram 文本超出单条编辑限制")
+        text = chunks[0] if chunks else ""
+        if message.image:
+            return "edit_message_media", {
+                **base, "media": {"type": "photo", "media": message.image, "caption": text, "parse_mode": mode},
+                "fallback_text": text, "fallback_parse_mode": mode,
+            }
+        return "edit_message_text", {
+            **base, "text": text, "parse_mode": mode, "disable_web_page_preview": message.disable_web_page_preview,
+        }
+
+    def _tracked_rich_payloads(
+        self, base: dict[str, Any], rich_message: str, rich_message_format: str,
+    ) -> list[tuple[str, dict[str, Any]]]:
+        """
+        给可完整降级的富文本保留同一目标下的纯文本载荷。
+
+        :param base: 已固定的聊天和话题参数
+        :param rich_message: 待编码的 Markdown 或受限 HTML 正文
+        :param rich_message_format: 已选定的富文本源文格式
+        :return: 平台富文本分段和可选降级正文
+        """
+        chunks = self._build_rich_message_chunks(rich_message, rich_message_format)
+        payloads = [("send_rich_message", {**base, "rich_message": chunk}) for chunk in chunks]
+        if len(payloads) == 1:
+            fallback = telegram_rich_message_fallback_text(rich_message, rich_message_format)
+            if len(fallback) <= 4096:
+                payloads[0][1]["fallback_text"] = fallback
+        return payloads
+
+    @staticmethod
+    def _tracked_payload_content(method: str, payload: dict[str, Any]) -> str:
+        """
+        使用平台请求及图片内容摘要识别恢复时完全相同的分段。
+        """
+        stable_payload = {
+            key: sha256(value).hexdigest() if isinstance(value, bytes) else value
+            for key, value in payload.items()
+        }
+        return json.dumps((method, stable_payload), ensure_ascii=False, sort_keys=True)
+
+    def _tracked_address(self, message: Message, userid: str | None) -> tuple[str | None, dict[str, int]]:
+        """
+        持久通知使用已经明确的个人地址或会话，保留已选定的话题。
+        """
+        if message.private_delivery:
+            return self._determine_target_chat_id(userid, private_delivery=True), {}
+        chat_id = message.original_chat_id or userid or self._telegram_chat_id
+        return chat_id, self._topic_kwargs(chat_id, message.original_chat_id, message.thread_id, message.private_delivery)
+
+    @staticmethod
+    def _tracked_address_key(chat_id: str, topic: dict[str, int]) -> str:
+        """
+        为同一个聊天内的不同话题生成不同的投递键。
+        """
+        topic_id = topic.get("message_thread_id")
+        return f"chat:{chat_id}" if topic_id is None else f"chat:{chat_id}:topic:{topic_id}"
+
+    def _tracked_text_content(self, message: Message) -> tuple[list[str], str | None]:
+        """
+        使用常规标题、链接及格式规则构建 Telegram 文本分段。
+
+        :param message: 当前通知
+        :return: 正文分段和 Telegram 解析格式
+        """
+        mode = self._normalize_parse_mode(message.parse_mode)
+        title = self._format_title(message.title, mode)
+        caption = "\n".join(value for value in (title, message.text) if value)
+        if message.link:
+            caption = f"{caption}\n{self._format_detail_link(message.link, mode)}"
+        if not caption.strip():
+            return [], mode
+        if len(caption) < 4096:
+            return [self._prepare_text(caption, mode) or caption], mode
+        if self._is_html_parse_mode(mode):
+            splitter = _HtmlMessageSplitter(4096)
+            splitter.feed(caption)
+            return splitter.finish(), mode
+        if self._is_plain_parse_mode(mode):
+            return self._split_plain_text(caption, 4096), mode
+        items = ThreadHelper().submit(lambda text: asyncio.run(telegramify(text)), caption).result()
+        if all(item.content_type == ContentTypes.TEXT for item in items):
+            return [self._telegramify_item_text(item) for item in items], mode
+        return self._split_plain_text(caption, 4096), TELEGRAM_PARSE_MODE_PLAIN
+
+    def _send_tracked_payload(self, method: str, payload: dict[str, Any]) -> DeliveryPartOutcome:
+        """
+        提交原生消息请求；连接阶段失败可安全重放，响应未知时保留原状态。
+
+        :param method: 渲染步骤选定的 Bot API 客户端方法
+        :param payload: 目标和正文已固定的 Bot API 参数
+        :return: 平台状态与脱敏错误分类
+        """
+        submit = self._submit_tracked_edit if method.startswith("edit_") else self._submit_tracked_payload
+        return self._confirm_tracked_request(payload["chat_id"], partial(submit, method, payload))
+
+    def _submit_tracked_payload(self, method: str, payload: dict[str, Any]) -> JsonDict:
+        """
+        平台明确拒绝原格式时，可向同一会话降级发送正文。
+
+        :param method: 原生消息的发送方法
+        :param payload: 已冻结的发送参数及可选降级正文
+        :return: 平台实际返回的消息
+        """
+        arguments = dict(payload)
+        arguments.pop("_rich_message_format", None)
+        fallback = arguments.pop("fallback_text", None)
+        if method == "send_photo":
+            fallback = arguments.get("caption")
+        try:
+            request: Callable[..., JsonDict] = getattr(self._api, method)
+            return request(**arguments)
+        except TelegramApiError as error:
+            if not fallback or error.error_code not in {400, 404}:
+                raise
+        context = {key: arguments[key] for key in ("reply_markup", "reply_to_message_id") if key in arguments}
+        if reply_parameters := arguments.get("reply_parameters"):
+            context["reply_to_message_id"] = reply_parameters["message_id"]
+        return self._api.send_message(
+            chat_id=arguments["chat_id"], text=fallback,
+            parse_mode=TELEGRAM_PARSE_MODE_PLAIN if method == "send_rich_message" else arguments["parse_mode"],
+            message_thread_id=arguments.get("message_thread_id"),
+            **context,
+        )
+
+    def _submit_tracked_edit(self, method: str, payload: dict[str, Any]) -> JsonDict:
+        """
+        向原消息提交编辑。只有平台明确拒绝格式时才降级，网络异常直接交给回执分类。
+        """
+        arguments = dict(payload)
+        arguments.pop("_rich_message_format", None)
+        fallback = arguments.pop("fallback_text", None)
+        fallback_mode = arguments.pop("fallback_parse_mode", TELEGRAM_PARSE_MODE_PLAIN)
+        target = {key: arguments[key] for key in ("chat_id", "message_id", "reply_markup")}
+        try:
+            try:
+                result = getattr(self._api, method)(**arguments)
+            except TelegramApiError as error:
+                if error.error_code not in {400, 404}:
+                    raise
+                if method == "edit_message_media" and not self.__is_http_url_content_error(error):
+                    raise
+                if fallback is not None:
+                    result = self._submit_tracked_text_edit(target, fallback, fallback_mode)
+                elif method == "edit_message_text" and self.__is_no_text_edit_error(error):
+                    result = self._api.edit_message_caption(
+                        **target, caption=arguments.get("text"), parse_mode=arguments.get("parse_mode"),
+                    )
+                else:
+                    raise
+        except TelegramApiError as error:
+            if error.error_code == 400 and self.__is_message_not_modified_error(error):
+                return {"message_id": payload["message_id"]}
+            raise
+        if result is True:
+            return {"message_id": payload["message_id"]}
+        return result if isinstance(result, dict) else {}
+
+    def _submit_tracked_text_edit(self, target: dict[str, Any], text: str, mode: str | None) -> Any:
+        """
+        编辑既定消息的正文，平台明确说明没有文本时改用媒体说明。
+        """
+        try:
+            return self._api.edit_message_text(**target, text=text, parse_mode=mode)
+        except TelegramApiError as error:
+            if error.error_code != 400 or not self.__is_no_text_edit_error(error):
+                raise
+        return self._api.edit_message_caption(**target, caption=text, parse_mode=mode)
+
+    def _confirm_tracked_request(
+        self, chat_id: str, submit: Callable[[], JsonDict],
+    ) -> DeliveryPartOutcome:
+        """
+        根据 Telegram API 调用的确定结果分类，并只重试确定未提交的请求。
+
+        连接建立阶段失败说明请求没有到达 Telegram，可以按
+        ``TELEGRAM_NOT_SUBMITTED_RETRY_DELAYS`` 安全重放；一旦请求可能已提交，
+        就保留未知状态交给调用方查证，避免同一条通知被重复推送。
+
+        :param chat_id: 本次提交的目标会话，用于判断既有 429 冷却
+        :param submit: 只执行一次平台请求的提交函数
+        :return: 平台状态与脱敏错误分类
+        """
+        if self._is_chat_rate_limited(chat_id, operation="发送"):
+            return "retryable_failure", "rate_limited"
+        try:
+            return self._confirm_tracked_response(chat_id, self._submit_with_connection_retry(submit))
+        except TelegramNetworkError as error:
+            if error.submitted:
+                return "unknown", "response_unconfirmed"
+            return "retryable_failure", "request_not_submitted"
+        except TelegramApiError as error:
+            if error.error_code == 429:
+                self._mark_rate_limit(chat_id, error, operation="发送")
+                return "retryable_failure", "rate_limited", None, self._retry_after_seconds(error)
+            if error.error_code in {400, 401, 403, 404}:
+                return "permanent_failure", "platform_rejected"
+            return "unknown", "platform_unconfirmed"
+
+    @staticmethod
+    def _submit_with_connection_retry(submit: Callable[[], JsonDict]) -> JsonDict:
+        """
+        在连接阶段确认未提交时重试当前请求，保留已送达分段和未知状态。
+
+        :param submit: 仅提交当前分段的 Bot API 调用
+        :return: 平台响应
+        :raises TelegramNetworkError: 请求可能已提交，或连接重试耗尽
+        """
+        for delay in TELEGRAM_NOT_SUBMITTED_RETRY_DELAYS:
+            try:
+                return submit()
+            except TelegramNetworkError as error:
+                if error.submitted:
+                    raise
+                logger.warn(f"Telegram 发送请求未提交，{delay} 秒后重试")
+                time.sleep(delay)
+        return submit()
+
+    def _confirm_tracked_response(self, chat_id: str, sent: JsonDict) -> DeliveryPartOutcome:
+        """
+        根据平台响应判断持久通知是否已确认送达。
+
+        :param chat_id: 本次提交的目标会话
+        :param sent: Bot API 返回的消息对象
+        :return: 已确认或无法确认的状态
+        """
+        message_id = sent.get("message_id")
+        if type(message_id) is int:
+            self._remember_sent_message(sent, chat_id)
+            return "confirmed", None, str(message_id)
+        return "unknown", "response_unconfirmed"
+
+    def send_tracked_image(
+        self, message: Message, userid: str | None, *, receipt: DeliveryReceipt,
+        part_sender: DeliveryPartSender, plan: DeliveryPartPlanner,
+    ) -> bool:
+        """
+        在明确会话和话题上传原图，保存素材摘要及平台回执。
+        """
+        chat_id, topic = self._tracked_address(message, userid)
+        if not chat_id or not message.image:
+            receipt(None, 0, "skipped", "no_target" if not chat_id else "empty_content")
+            return False
+        if not self._bot:
+            receipt(None, 0, "retryable_failure", "client_unavailable")
+            return False
+        address = self._tracked_address_key(chat_id, topic)
+        loaded = load_image(message.image)
+        if loaded is None:
+            content = '["native-image-missing"]'
+            plan(((address, 0, content),))
+            status, code = part_sender(address, 0, content, True, self._missing_tracked_attachment)
+            receipt(address, 0, status, code)
+            return status == "confirmed"
+        chunks, mode = self._tracked_text_content(message.model_copy(update={"link": None}))
+        caption = chunks.pop(0) if chunks and len(chunks[0]) <= 1024 else None
+        base: dict[str, Any] = {"chat_id": chat_id, "parse_mode": mode, **topic}
+        payloads = [("send_photo", {
+            **base, "photo": loaded[0], "caption": caption,
+            "reply_markup": self._create_inline_keyboard(message.buttons) if message.buttons else None,
+        })]
+        payloads.extend(("send_message", {**base, "text": chunk}) for chunk in chunks)
+        return self._dispatch_tracked_payloads(address, payloads, receipt, part_sender, plan)
+
+    def send_tracked_attachment(
+        self, message: Message, userid: str | None, *,
+        receipt: DeliveryReceipt, part_sender: DeliveryPartSender, plan: DeliveryPartPlanner, discard_voice: bool = False,
+    ) -> bool:
+        """
+        把文件、语音或本地图片绑定到内容摘要，并保留源文件供已知失败的重试使用。
+
+        :param message: 含本地附件路径和说明的通知
+        :param userid: 已选定的个人目标
+        :param receipt: 记录实际结果的回调
+        :param part_sender: 发送前核对投递进度的回调
+        :param plan: 首次发送前登记目标和内容摘要
+        :param discard_voice: 普通发送在提交后清理一次性语音文件
+        :return: Telegram 已确认收到附件
+        """
+        if not self._bot:
+            receipt(None, 0, "retryable_failure", "client_unavailable")
+            return False
+        chat_id, topic = self._tracked_address(message, userid)
+        path = message.file_path or message.voice_path
+        if not chat_id or not path:
+            receipt(None, 0, "skipped", "no_target" if not chat_id else "empty_content")
+            return False
+        address = self._tracked_address_key(chat_id, topic)
+        local_file = Path(path)
+        mode = self._normalize_parse_mode(message.parse_mode)
+        if message.file_path:
+            caption = "\n".join(value for value in (self._format_title(message.title, mode), message.text) if value)
+            field = "photo" if local_file.suffix.lower() in _LOCAL_PHOTO_SUFFIXES else "document"
+        else:
+            caption = message.voice_caption or ""
+            field = "voice"
+        payload: dict[str, Any] = {
+            "chat_id": chat_id, "caption": self._prepare_text(caption, mode),
+            "parse_mode": mode if caption else None, **topic,
+        }
+        name = message.file_name or local_file.name
+        try:
+            if not local_file.is_file():
+                raise FileNotFoundError
+            stream = local_file.open("rb")
+        except OSError:
+            content = json.dumps((field, name, None, payload), ensure_ascii=False, sort_keys=True)
+            plan(((address, 0, content),))
+            outcome, code = part_sender(address, 0, content, True, self._missing_tracked_attachment)
+            receipt(address, 0, outcome, code)
+            return outcome == "confirmed"
+        try:
+            with stream:
+                digest = file_digest(stream, "sha256").hexdigest()
+                content = json.dumps((field, name, digest, payload), ensure_ascii=False, sort_keys=True)
+                plan(((address, 0, content),))
+                media: Any = (name, stream) if field == "document" else stream
+                request: Callable[..., JsonDict] = getattr(self._api, f"send_{field}")
+
+                def submit() -> JsonDict:
+                    """
+                    每次提交前重置文件流指针，避免未提交重试上传空文件。
+                    """
+                    stream.seek(0)
+                    return request(**payload, **{field: media})
+
+                result, code = part_sender(address, 0, content, True, partial(self._confirm_tracked_request, chat_id, submit))
+        finally:
+            if discard_voice and field == "voice":
+                self._remove_voice_file(local_file)
+        receipt(address, 0, result, code)
+        return result == "confirmed"
+
+    @staticmethod
+    def _missing_tracked_attachment() -> tuple[DeliveryStatus, str]:
+        """
+        报告发送前发现的附件缺失。
+        """
+        return "permanent_failure", "attachment_unavailable"
     def _edit_with_rate_limit(
             self,
             *,
@@ -1315,11 +1903,16 @@ class Telegram:
             stop_typing: bool,
             rich_message: str,
             reply_markup: Optional[JsonDict],
+            rich_message_format: str = "markdown",
+            topic: Optional[dict[str, int]] = None,
             wait_for_rate_limit: bool = True,
             rate_limit_budget: float = 0.0,
     ) -> JsonDict:
         """
-        发送或编辑 Rich Message；限流时在预算内仅补发未送达分块，非限流错误降级纯文本。
+        发送或编辑富文本；限流时仅补发未送达分块，平台明确拒绝格式时回退纯文本。
+
+        :param rich_message_format: 富文本源文格式，支持 html；缺省沿用业务 Markdown
+        :param topic: 原会话的话题参数，降级时沿用
         """
         if original_message_id and original_chat_id and not force_reply:
             result = self.edit_msg(
@@ -1327,6 +1920,7 @@ class Telegram:
                 message_id=original_message_id,
                 text=text or "",
                 rich_message=rich_message,
+                rich_message_format=rich_message_format,
                 buttons=buttons,
                 stop_typing=stop_typing,
                 wait_for_interval=wait_for_rate_limit,
@@ -1347,9 +1941,11 @@ class Telegram:
                 sent = self.__send_rich_message(
                     chat_id=target_chat_id,
                     rich_message=rich_message,
+                    rich_message_format=rich_message_format,
                     reply_markup=reply_markup,
                     reply_to_message_id=original_message_id if force_reply else None,
                     sent_idx=sent_idx,
+                    topic=topic,
                 )
                 break
             except Exception as rich_err:
@@ -1373,14 +1969,24 @@ class Telegram:
                     )
                     sent = None
                     break
-                # Rich Message 发送失败不再等同于通知丢失，降级为纯文本重发一次。
+                if not isinstance(rich_err, NonRetryableTelegramError):
+                    logger.warning(
+                        "Telegram Rich Message 未获平台明确拒绝，保留未知状态不重复发送：%s",
+                        rich_err,
+                    )
+                    sent = None
+                    break
+                # 仅平台明确拒绝当前格式时降级；网络、超时和 5xx 不可证明未送达。
                 logger.warning(
-                    f"Telegram Rich Message 发送失败，降级为纯文本：{rich_err}"
+                    f"Telegram Rich Message 发送被平台拒绝，降级为纯文本：{rich_err}"
                 )
                 sent = self.__send_plain_fallback(
                     chat_id=target_chat_id,
                     rich_message=rich_message,
+                    rich_message_format=rich_message_format,
                     reply_markup=reply_markup,
+                    topic=topic,
+                    reply_to_message_id=original_message_id if force_reply else None,
                     remaining_budget=budget if wait_for_rate_limit else 0.0,
                     retries_left=retries_left,
                 )
@@ -1421,6 +2027,8 @@ class Telegram:
             original_chat_id: Optional[str] = None,
             stop_typing: bool = False,
             parse_mode: Optional[str] = None,
+            private_delivery: bool = False,
+            thread_id: Optional[str] = None,
     ) -> Optional[JsonDict]:
         """
         发送本地语音，进入发送流程后清理源文件。
@@ -1431,12 +2039,14 @@ class Telegram:
         :param original_chat_id: 显式原会话标识，优先于普通用户映射
         :param stop_typing: 是否在操作收尾时请求停止输入状态，默认 False
         :param parse_mode: 消息格式，默认 MarkdownV2；支持 HTML 和 plain 纯文本
+        :param private_delivery: 是否必须按个人用户 ID 私聊，禁止原群或最近会话回退
+        :param thread_id: 仅随原会话使用的显式话题 ID
         :return: 含 success、message_id 和 chat_id 的结果；失败为 success 为 False 的字典，未配置或无输入路径返回 None
         """
         if not self._bot or not voice_path:
             return None
 
-        chat_id = self._determine_target_chat_id(userid, original_chat_id)
+        chat_id = self._determine_target_chat_id(userid, original_chat_id, private_delivery=private_delivery)
         parse_mode = self._normalize_parse_mode(parse_mode)
         voice_file = Path(voice_path)
         if not voice_file.exists():
@@ -1451,7 +2061,7 @@ class Telegram:
                     voice=fp,
                     caption=self._prepare_text(caption, parse_mode),
                     parse_mode=parse_mode if caption else None,
-                    **self._topic_kwargs(chat_id),
+                    **self._topic_kwargs(chat_id, original_chat_id, thread_id, private_delivery),
                 )
             self._stop_typing_if_needed(chat_id, stop_typing)
             return self._sent_result(sent, chat_id)
@@ -1460,15 +2070,23 @@ class Telegram:
             self._stop_typing_if_needed(chat_id, stop_typing)
             return {"success": False}
         finally:
-            try:
-                voice_file.unlink(missing_ok=True)
-            except Exception as cleanup_err:
-                logger.debug(f"清理语音临时文件失败: {cleanup_err}")
+            self._remove_voice_file(voice_file)
+
+    @staticmethod
+    def _remove_voice_file(path: Path) -> None:
+        """
+        清理一次性语音文件，保留平台发送回执。
+        """
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as error:
+            logger.debug(f"清理语音临时文件失败: {error}")
 
     def send_image(self, image: str, title: Optional[str] = None, text: Optional[str] = None,
                    userid: Optional[str] = None, original_chat_id: Optional[str] = None,
                    parse_mode: Optional[str] = None, buttons: Optional[List[List[dict[str, Any]]]] = None,
-                   private_delivery: bool = False, wait_for_rate_limit: bool = True) -> Optional[JsonDict]:
+                   private_delivery: bool = False, thread_id: Optional[str] = None,
+                   wait_for_rate_limit: bool = True) -> Optional[JsonDict]:
         """
         上传统一来源的完整原图，复用长正文拆分并保留会话、话题、按钮和私聊约束。
 
@@ -1480,10 +2098,11 @@ class Telegram:
         :param parse_mode: 说明文字格式，沿用普通通知约定
         :param buttons: 图片下方的统一交互按钮
         :param private_delivery: 有用户标识时是否必须发送私聊
+        :param thread_id: 原会话的话题 ID
         :param wait_for_rate_limit: 命中 429 冷却时是否在上限内等待并补发，默认 True
         :return: 图片发送结果；读取失败时 success 为 False
         """
-        if not self._telegram_token or not self._telegram_chat_id:
+        if not self._telegram_token:
             return None
         chat_id = self._determine_target_chat_id(userid, original_chat_id, private_delivery=private_delivery)
         wait_budget = TELEGRAM_RATE_LIMIT_MAX_WAIT_SECONDS if wait_for_rate_limit else 0.0
@@ -1503,6 +2122,7 @@ class Telegram:
             sent = self.__send_request(
                 userid=chat_id, image=loaded[0], caption=caption, parse_mode=mode,
                 reply_markup=self._create_inline_keyboard(buttons) if buttons else None,
+                topic=self._topic_kwargs(chat_id, original_chat_id, thread_id, private_delivery),
                 wait_for_rate_limit=wait_for_rate_limit,
                 rate_limit_budget=wait_budget,
             )
@@ -1524,6 +2144,7 @@ class Telegram:
             parse_mode: Optional[str] = None,
             buttons: Optional[List[List[dict[str, Any]]]] = None,
             private_delivery: bool = False,
+            thread_id: Optional[str] = None,
     ) -> Optional[JsonDict]:
         """
         根据后缀发送本地图片或普通附件，保留源文件。
@@ -1537,7 +2158,8 @@ class Telegram:
         :param stop_typing: 是否在操作收尾时请求停止输入状态，默认 False
         :param parse_mode: 消息格式，默认 MarkdownV2；支持 HTML 和 plain 纯文本
         :param buttons: 图片或附件下方的统一按钮行
-        :param private_delivery: 有用户标识时是否绕过群聊映射直接投递私聊
+        :param private_delivery: 是否必须按个人用户 ID 私聊，禁止原群或最近会话回退
+        :param thread_id: 仅随原会话使用的显式话题 ID
         :return: 含 success、message_id 和 chat_id 的结果；失败为 success 为 False 的字典，未配置或无输入路径返回 None
         """
         if not self._bot or not file_path:
@@ -1553,7 +2175,7 @@ class Telegram:
 
         send_name = file_name or local_file.name
         suffix = local_file.suffix.lower()
-        is_image = suffix in {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+        is_image = suffix in _LOCAL_PHOTO_SUFFIXES
 
         try:
             bold_title = self._format_title(title, parse_mode)
@@ -1574,7 +2196,7 @@ class Telegram:
                         photo=fp,
                         caption=self._prepare_text(caption, parse_mode),
                         parse_mode=parse_mode if caption else None,
-                        **options,
+                        **{**options, **self._topic_kwargs(chat_id, original_chat_id, thread_id, private_delivery)},
                     )
                 else:
                     sent = self._api.send_document(
@@ -1582,7 +2204,7 @@ class Telegram:
                         document=(send_name, fp),
                         caption=self._prepare_text(caption, parse_mode),
                         parse_mode=parse_mode if caption else None,
-                        **options,
+                        **{**options, **self._topic_kwargs(chat_id, original_chat_id, thread_id, private_delivery)},
                     )
             self._stop_typing_if_needed(chat_id, stop_typing)
             return self._sent_result(sent, chat_id)
@@ -1606,7 +2228,9 @@ class Telegram:
         :return: 目标会话标识；无用户和原会话时使用配置中的默认值
         """
         # 私聊投递以渠道用户 ID 为目标，最近会话映射可能指向群聊，不能参与解析。
-        if private_delivery and userid:
+        if private_delivery:
+            if not userid or not str(userid).isascii() or not str(userid).isdecimal() or int(userid) <= 0:
+                raise PermissionError("Telegram 强制私聊缺少有效个人用户 ID")
             return str(userid)
 
         if original_chat_id:
@@ -1621,10 +2245,25 @@ class Telegram:
 
         return self._telegram_chat_id or ""
 
-    def _topic_kwargs(self, chat_id: Optional[Union[str, int]]) -> dict[str, int]:
+    def _topic_kwargs(
+            self, chat_id: Optional[Union[str, int]], original_chat_id: Optional[str] = None,
+            thread_id: Optional[str] = None, private_delivery: bool = False,
+    ) -> dict[str, int]:
         """
-        仅向本渠道配置的群组投递话题参数，避免影响私聊和其它会话。
+        交互回复使用原话题，主动通知使用已配置的默认话题。
+
+        :param chat_id: 最终投递会话
+        :param original_chat_id: 交互来源会话
+        :param thread_id: 平台提供的可选话题 ID
+        :param private_delivery: 强制私聊时不附带话题
+        :return: Bot API 的话题参数
         """
+        if private_delivery:
+            return {}
+        if original_chat_id is not None and str(chat_id) == str(original_chat_id):
+            if thread_id and thread_id.isascii() and thread_id.isdecimal() and int(thread_id) > 0:
+                return {"message_thread_id": int(thread_id)}
+            return {}
         topic_id = getattr(self, "_telegram_topic_id", None)
         if topic_id and chat_id is not None and str(chat_id) == str(self._telegram_chat_id):
             return {"message_thread_id": topic_id}
@@ -1641,6 +2280,8 @@ class Telegram:
             original_chat_id: Optional[str] = None,
             stop_typing: bool = False,
             parse_mode: Optional[str] = None,
+            private_delivery: bool = False,
+            thread_id: Optional[str] = None,
     ) -> Optional[Union[bool, JsonDict]]:
         """
         发送或编辑媒体候选列表。
@@ -1654,13 +2295,15 @@ class Telegram:
         :param original_chat_id: 显式原会话标识，优先于普通用户映射
         :param stop_typing: 是否在操作收尾时请求停止输入状态，默认 False
         :param parse_mode: 消息格式，默认 MarkdownV2；支持 HTML 和 plain 纯文本
+        :param private_delivery: 是否必须按个人用户 ID 私聊，禁止原群或最近会话回退
+        :param thread_id: 仅随原会话使用的显式话题 ID
         :return: 编辑时返回成功布尔值，发送时返回最后一条 Bot API 消息字典；异常返回 False，配置缺失或发送无结果返回 None
         """
-        if not self._telegram_token or not self._telegram_chat_id:
+        if not self._telegram_token:
             return None
 
         # 列表发送结束后是否停止输入状态，由 stop_typing 明确控制。
-        chat_id = self._determine_target_chat_id(userid, original_chat_id)
+        chat_id = self._determine_target_chat_id(userid, original_chat_id, private_delivery=private_delivery)
         parse_mode = self._normalize_parse_mode(parse_mode)
         try:
             index, image = 1, ""
@@ -1692,7 +2335,7 @@ class Telegram:
             if buttons:
                 reply_markup = self._create_inline_keyboard(buttons)
 
-            if original_message_id and original_chat_id:
+            if original_message_id and original_chat_id and not private_delivery:
                 return self.__edit_message(
                     original_chat_id,
                     original_message_id,
@@ -1702,19 +2345,22 @@ class Telegram:
                     parse_mode=parse_mode,
                 )
             else:
-                return self.__send_request(
+                sent = self.__send_request(
                     userid=chat_id,
                     image=image,
                     caption=caption,
                     reply_markup=reply_markup,
                     parse_mode=parse_mode,
+                    topic=self._topic_kwargs(chat_id, original_chat_id, thread_id, private_delivery),
                 )
+                return self._sent_result(sent, chat_id) if private_delivery else sent
 
         except Exception as msg_e:
             logger.error(f"发送消息失败：{msg_e}")
             return False
         finally:
             self._stop_typing_if_needed(chat_id, stop_typing)
+
 
     def send_torrents_msg(
             self,
@@ -1727,6 +2373,8 @@ class Telegram:
             original_chat_id: Optional[str] = None,
             stop_typing: bool = False,
             parse_mode: Optional[str] = None,
+            private_delivery: bool = False,
+            thread_id: Optional[str] = None,
     ) -> Optional[Union[bool, JsonDict]]:
         """
         发送或编辑种子候选列表。
@@ -1740,13 +2388,15 @@ class Telegram:
         :param original_chat_id: 显式原会话标识，优先于普通用户映射
         :param stop_typing: 是否在操作收尾时请求停止输入状态，默认 False
         :param parse_mode: 消息格式，默认 MarkdownV2；支持 HTML 和 plain 纯文本
+        :param private_delivery: 是否必须按个人用户 ID 私聊，禁止原群或最近会话回退
+        :param thread_id: 仅随原会话使用的显式话题 ID
         :return: 编辑时返回成功布尔值，发送时返回最后一条 Bot API 消息字典；异常返回 False，配置缺失或发送无结果返回 None
         """
-        if not self._telegram_token or not self._telegram_chat_id:
+        if not self._telegram_token:
             return None
 
         # 资源列表发送结束后是否停止输入状态，由 stop_typing 明确控制。
-        chat_id = self._determine_target_chat_id(userid, original_chat_id)
+        chat_id = self._determine_target_chat_id(userid, original_chat_id, private_delivery=private_delivery)
         parse_mode = self._normalize_parse_mode(parse_mode)
         try:
             index = 1
@@ -1790,7 +2440,7 @@ class Telegram:
             if buttons:
                 reply_markup = self._create_inline_keyboard(buttons)
 
-            if original_message_id and original_chat_id:
+            if original_message_id and original_chat_id and not private_delivery:
                 # 原消息和会话同时存在时替换该消息内容
                 return self.__edit_message(
                     original_chat_id,
@@ -1801,19 +2451,22 @@ class Telegram:
                     parse_mode=parse_mode,
                 )
             else:
-                return self.__send_request(
+                sent = self.__send_request(
                     userid=chat_id,
                     image=image,
                     caption=caption,
                     reply_markup=reply_markup,
                     parse_mode=parse_mode,
+                    topic=self._topic_kwargs(chat_id, original_chat_id, thread_id, private_delivery),
                 )
+                return self._sent_result(sent, chat_id) if private_delivery else sent
 
         except Exception as msg_e:
             logger.error(f"发送消息失败：{msg_e}")
             return False
         finally:
             self._stop_typing_if_needed(chat_id, stop_typing)
+
 
     @staticmethod
     def _create_inline_keyboard(buttons: List[List[dict[str, Any]]]) -> JsonDict:
@@ -1881,10 +2534,12 @@ class Telegram:
         :param wait_for_rate_limit: 处于 429 冷却时是否在上限内等待后删除，默认 True
         :return: 删除成功返回 True，失败返回 False；配置缺失返回 None
         """
-        if not self._telegram_token or not self._telegram_chat_id:
+        if not self._telegram_token:
             return None
 
-        target_chat_id: Union[str, int] = chat_id if chat_id else self._telegram_chat_id
+        target_chat_id = chat_id or self._telegram_chat_id
+        if target_chat_id is None or target_chat_id == "":
+            return None
         retries_left = TELEGRAM_RATE_LIMIT_MAX_RETRIES if wait_for_rate_limit else 0
         budget = TELEGRAM_RATE_LIMIT_MAX_WAIT_SECONDS if wait_for_rate_limit else 0.0
         while True:
@@ -1928,6 +2583,7 @@ class Telegram:
             stop_typing: bool = False,
             parse_mode: Optional[str] = None,
             rich_message: Optional[str] = None,
+            rich_message_format: str = "markdown",
             wait_for_interval: bool = False,
     ) -> Optional[bool]:
         """
@@ -1945,6 +2601,7 @@ class Telegram:
         :param stop_typing: 是否在操作收尾时请求停止输入状态，默认 False
         :param parse_mode: 消息格式，默认 MarkdownV2；支持 HTML 和 plain 纯文本
         :param rich_message: 可选富文本正文；非空时覆盖普通标题和正文
+        :param rich_message_format: 富文本源文格式，支持 html；缺省沿用业务 Markdown
         :param wait_for_interval: 是否作为收尾编辑等待消息级间隔及有上限的 429 冷却
         :return: 更新成功或内容未变化返回 True；限流超预算、空内容或失败返回 False；客户端缺失返回 None
         """
@@ -1985,6 +2642,7 @@ class Telegram:
                     buttons=buttons,
                     parse_mode=parse_mode,
                     rich_message=rich_message,
+                    rich_message_format=rich_message_format,
                     reply_markup=reply_markup,
                     use_plain_fallback=use_plain_fallback,
                 )
@@ -2012,6 +2670,7 @@ class Telegram:
             buttons: Optional[List[List[dict[str, Any]]]],
             parse_mode: str,
             rich_message: Optional[str],
+            rich_message_format: str,
             reply_markup: Optional[JsonDict],
             use_plain_fallback: bool,
     ) -> tuple[bool, bool, bool]:
@@ -2024,6 +2683,7 @@ class Telegram:
                     chat_id=chat_id,
                     message_id=message_id,
                     rich_message=rich_message,
+                    rich_message_format=rich_message_format,
                     reply_markup=reply_markup,
                 )
                 if result:
@@ -2039,6 +2699,7 @@ class Telegram:
                 chat_id=str(chat_id),
                 message_id=int(message_id),
                 rich_message=rich_message,
+                rich_message_format=rich_message_format,
                 reply_markup=reply_markup,
             )
             if fallback_result:
@@ -2208,29 +2869,23 @@ class Telegram:
 
     @staticmethod
     def _build_rich_message_chunks(
-            rich_message: str,
+            rich_message: str, rich_message_format: str = "markdown",
     ) -> List[JsonDict]:
         """
-        将 GitHub 风格 Markdown 转换并拆分为 Telegram Rich Message。
+        将 Markdown 或受限 HTML 拆分为 Telegram Rich Message。
 
-        :param rich_message: 完整的 Rich Markdown 正文
+        :param rich_message: 完整的富文本源文
+        :param rich_message_format: 源文格式，缺省沿用业务 Markdown
         :return: 满足 Telegram 字节数和块数量限制的 InputRichMessage 结构
         """
-        converted = richify(rich_message, mode="html")
-        return [
-            {
-                key: value
-                for key, value in chunk.to_dict().items()
-                if key in _RICH_MESSAGE_FIELDS and value is not None
-            }
-            for chunk in split_rich(converted)
-        ]
+        return telegram_rich_message_chunks(rich_message, rich_message_format)
 
     def __edit_rich_message(
             self,
             chat_id: Union[str, int],
             message_id: Union[str, int],
             rich_message: str,
+            rich_message_format: str = "markdown",
             reply_markup: Optional[JsonDict] = None,
     ) -> bool:
         """
@@ -2238,11 +2893,12 @@ class Telegram:
 
         :param chat_id: 聊天 ID
         :param message_id: 原消息 ID
-        :param rich_message: 完整的 Rich Markdown 正文
+        :param rich_message: 原始 Markdown 或受限 HTML 正文
+        :param rich_message_format: 当前富文本格式
         :param reply_markup: 内联键盘
         :return: 编辑是否成功
         """
-        chunks = self._build_rich_message_chunks(rich_message)
+        chunks = self._build_rich_message_chunks(rich_message, rich_message_format)
         if len(chunks) != 1:
             logger.warning("Telegram Rich Message 超出单条限制，无法编辑原消息")
             return False
@@ -2262,14 +2918,17 @@ class Telegram:
             if self._is_rate_limit_error(err):
                 self._mark_rate_limit(chat_id, err)
                 return False
-            logger.error(f"编辑 Telegram Rich Message 失败：{str(err)}")
-            return False
+            if isinstance(err, TelegramApiError) and err.error_code in {400, 404}:
+                logger.warning(f"Telegram Rich Message 编辑被平台拒绝，可尝试纯文本回退：{err}")
+                return False
+            raise
 
     def __edit_plain_fallback(
             self,
             chat_id: str,
             message_id: int,
             rich_message: str,
+            rich_message_format: str = "markdown",
             reply_markup: Optional[JsonDict] = None,
     ) -> bool:
         """
@@ -2280,7 +2939,8 @@ class Telegram:
 
         :param chat_id: 聊天 ID
         :param message_id: 原消息 ID
-        :param rich_message: 原始 Rich Markdown 正文
+        :param rich_message: 原始 Markdown 或受限 HTML 正文
+        :param rich_message_format: 已选定的富文本源文格式
         :param reply_markup: 内联键盘
         :return: 降级编辑是否成功
         """
@@ -2288,7 +2948,7 @@ class Telegram:
             self._api.edit_message_text(
                 chat_id=chat_id,
                 message_id=int(message_id),
-                text=rich_message,
+                text=telegram_rich_message_fallback_text(rich_message, rich_message_format),
                 parse_mode=TELEGRAM_PARSE_MODE_PLAIN,
                 reply_markup=reply_markup,
             )
@@ -2303,28 +2963,31 @@ class Telegram:
             logger.error(f"Telegram Rich Message 降级为纯文本编辑仍失败：{str(err)}")
             return False
 
-    @retry(RetryException, logger=logger)
     def __send_rich_message(
             self,
             chat_id: Union[str, int],
             rich_message: str,
+            rich_message_format: str = "markdown",
             reply_markup: Optional[JsonDict] = None,
             reply_to_message_id: Optional[Union[str, int]] = None,
+            topic: Optional[dict[str, int]] = None,
             sent_idx: Optional[set[int]] = None,
     ) -> Any:
         """
         发送 Telegram Rich Message，超限内容自动拆分为多条并跳过已送达分块。
 
         :param chat_id: 目标聊天 ID
-        :param rich_message: 完整的 Rich Markdown 正文
+        :param rich_message: 完整的 Markdown 或受限 HTML 正文
+        :param rich_message_format: 已选定的富文本源文格式
         :param reply_markup: 首条消息携带的键盘
         :param reply_to_message_id: 首条消息回复的原消息 ID
+        :param topic: 已在发送边界确定的话题参数，空字典表示不指定话题
         :param sent_idx: 已送达分块下标集合，会原地更新用于冷却后补发去重
         :return: 最后一条已发送的 Telegram 消息
-        :raises NonRetryableTelegramError: Telegram 以 400 或 429 拒绝该内容，不做通用退避重试
-        :raises RetryException: 网络异常或 5xx，可重试
+        :raises NonRetryableTelegramError: Telegram 以 400、404 或 429 拒绝该内容，不做通用退避重试
+        :raises RetryException: 连接重试耗尽，或提交后遇到网络异常或 5xx
         """
-        chunks = self._build_rich_message_chunks(rich_message)
+        chunks = self._build_rich_message_chunks(rich_message, rich_message_format)
         delivered = sent_idx if sent_idx is not None else set()
         reply_parameters = (
             {"message_id": int(reply_to_message_id)}
@@ -2336,13 +2999,14 @@ class Telegram:
             for index, chunk in enumerate(chunks):
                 if index in delivered:
                     continue
-                sent = self._api.send_rich_message(
+                sent = self._submit_with_connection_retry(partial(
+                    self._api.send_rich_message,
                     chat_id=chat_id,
                     rich_message=chunk,
                     reply_markup=reply_markup if index == 0 else None,
                     reply_parameters=reply_parameters if index == 0 else None,
-                    **self._topic_kwargs(chat_id),
-                )
+                    **(self._topic_kwargs(chat_id) if topic is None else topic),
+                ))
                 delivered.add(index)
             return sent
         except Exception as err:
@@ -2365,7 +3029,10 @@ class Telegram:
             self,
             chat_id: Union[str, int],
             rich_message: str,
+            rich_message_format: str = "markdown",
             reply_markup: Optional[JsonDict] = None,
+            topic: Optional[dict[str, int]] = None,
+            reply_to_message_id: Optional[Union[str, int]] = None,
             remaining_budget: float = 0.0,
             retries_left: int = 0,
     ) -> Any:
@@ -2380,25 +3047,30 @@ class Telegram:
         回落到客户端默认的 MarkdownV2，那正是 Rich Message 已经失败过的解析路径。
 
         :param chat_id: 目标聊天 ID
-        :param rich_message: 原始 Rich Markdown 正文
+        :param rich_message: 待转换为可读纯文本的完整富文本源文
+        :param rich_message_format: 富文本源格式，``html`` 不经过 Markdown 转换
         :param reply_markup: 内联键盘
+        :param topic: 已在发送边界确定的话题参数，空字典表示不指定话题
+        :param reply_to_message_id: 可选的原消息标识，降级后继续回复同一条消息
         :param remaining_budget: 降级路径命中 429 时允许继续等待的预算秒数
         :param retries_left: 降级路径允许因 429 重试的剩余次数
         :return: 降级发送的结果，失败返回 None
         """
+        fallback_text = telegram_rich_message_fallback_text(rich_message, rich_message_format)
         # ``_topic_kwargs`` 只可能产出 message_thread_id，显式传参而不是 ** 展开：
         # ** 展开到 send_message 会被 mypy 匹配到第 5 个形参（disable_web_page_preview，
         # Optional[bool]），把 dict[str, int] 判为类型不兼容。
-        topic_kwargs = self._topic_kwargs(chat_id)
+        topic_kwargs = self._topic_kwargs(chat_id) if topic is None else topic
         budget = max(0.0, float(remaining_budget))
         attempts_left = max(0, int(retries_left))
         while True:
             try:
                 return self._api.send_message(
                     chat_id=chat_id,
-                    text=rich_message,
+                    text=fallback_text,
                     parse_mode=TELEGRAM_PARSE_MODE_PLAIN,
                     reply_markup=reply_markup,
+                    reply_to_message_id=int(reply_to_message_id) if reply_to_message_id is not None else None,
                     message_thread_id=topic_kwargs.get("message_thread_id"),
                 )
             except Exception as err:
@@ -2425,6 +3097,7 @@ class Telegram:
             disable_web_page_preview: Optional[bool] = None,
             parse_mode: Optional[str] = None,
             reply_to_message_id: Optional[int] = None,
+            topic: Optional[dict[str, int]] = None,
             wait_for_rate_limit: bool = False,
             rate_limit_budget: float = 0.0,
     ) -> Optional[JsonDict]:
@@ -2438,6 +3111,7 @@ class Telegram:
         :param disable_web_page_preview: 是否禁用文本链接预览
         :param parse_mode: 消息格式，默认 MarkdownV2；支持 HTML 和 plain 纯文本
         :param reply_to_message_id: 发送消息回复的原消息标识
+        :param topic: 已在发送边界确定的话题参数，空字典表示不指定话题
         :param wait_for_rate_limit: 命中 429 时是否在预算内等待冷却并补发剩余分块
         :param rate_limit_budget: 允许等待 429 冷却的剩余秒数
         :return: 最后一条发送的 Bot API 消息；失败返回 None，已发送的分块不会撤回
@@ -2449,7 +3123,7 @@ class Telegram:
             "parse_mode": parse_mode,
             "reply_markup": reply_markup,
         }
-        kwargs.update(self._topic_kwargs(kwargs["chat_id"]))
+        kwargs.update(self._topic_kwargs(kwargs["chat_id"]) if topic is None else topic)
         if reply_to_message_id:
             kwargs["reply_to_message_id"] = reply_to_message_id
         image_bytes = self.__process_image(image)
@@ -2770,6 +3444,7 @@ class Telegram:
 
         :return: 所有输入状态任务收尾且更新分发可安全停止时返回 True，否则返回 False
         """
+        self._message_ingress = None
         converged = True
         with self._typing_lifecycle_lock:
             self._typing_accepting = False
@@ -2792,6 +3467,7 @@ class Telegram:
                 return False
             # 进行中的 getUpdates 不再等待；它返回后只会丢弃结果并退出线程。
             bot.close()
+        self._release_polling_slot()
         self._polling_thread = None
         self._bot = None
         logger.info("Telegram消息接收服务已停止")

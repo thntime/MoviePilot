@@ -203,7 +203,7 @@ async def test_bundled_moviepilot_api_skill_loads_complete_contract() -> None:
     assert category["loaded_file"] == "api/workflow.md"
     assert "### `workflow.update`" in category["content"]
     assert "## Body Models" in category["content"]
-    assert "### `WorkflowExecutionConfig`" in category["content"]
+    assert "### `WorkflowExecutionConfig-Input`" in category["content"]
 
 
 def test_netdisk_operation_skill_parses() -> None:

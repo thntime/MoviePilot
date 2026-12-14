@@ -428,6 +428,11 @@ class ConfigModel(BaseModel):
     BANGUMI_IMAGE_DOMAIN: str = Field(default="", description='Bangumi图片代理地址，非空时把响应里的官方图片域名替换为该地址，留空则由后端代理端点直接拉取原始图片')
 
     # 音乐配置
+    MUSIC_ENABLE: bool = Field(default=True, description='启用音乐功能；关闭后隐藏音乐入口及设置并停止音乐业务，纯音乐站点访问由 MUSIC_SITE_ACCESS_ENABLE 控制，保留已有配置与数据')
+    MUSIC_SITE_ACCESS_ENABLE: bool = Field(
+        default=False,
+        description='音乐功能关闭后是否保留纯音乐站点访问，用于签到、账号状态刷新等站点维护；默认关闭，不启用音乐搜索、订阅、下载或整理',
+    )
     MUSIC_COVER_PROXY: str = Field(
         default="",
         description='音乐封面代理地址（用于解决 coverartarchive.org 无法访问导致的封面不显示问题，留空则使用官方地址）',
@@ -622,7 +627,6 @@ class ConfigModel(BaseModel):
     # 下载配置
     TORRENT_TAG: str = Field(default="MOVIEPILOT", description='种子标签')
     DOWNLOAD_SUBTITLE: bool = Field(default=True, description='下载站点字幕')
-    AUTO_DOWNLOAD_USER: Optional[str] = Field(default=None, description='交互搜索自动下载用户ID，使用,分割')
     DOWNLOAD_TMPEXT: list[str] = Field(default_factory=lambda: [".!qb", ".part"], description='下载器临时文件后缀')
 
     # 目录监控配置
@@ -718,8 +722,11 @@ class ConfigModel(BaseModel):
     )
 
     # 个性化
-    WALLPAPER: str = Field(default="", description='登录页面壁纸来源：空字符串表示无壁纸，另支持 tmdb/bing/mediaserver/customize/static')
-    WALLPAPER_ROTATION_INTERVAL: int = Field(default=15, description='壁纸轮换间隔（秒），0 表示不轮换')
+    WALLPAPER: str = Field(
+        default="tmdb",
+        description='壁纸来源：默认 tmdb（用于登录页与深色玻璃主界面），空字符串表示无壁纸，另支持 bing/mediaserver/customize/static',
+    )
+    WALLPAPER_ROTATION_INTERVAL: int = Field(default=60, description='壁纸轮换间隔（秒），默认 60，0 表示不轮换')
     WALLPAPER_IMAGE_URL: Optional[str] = Field(default=None, description='静态壁纸地址，可使用前端可访问的本地路径或 URL')
     CUSTOMIZE_WALLPAPER_API_URL: Optional[str] = Field(default=None, description='自定义壁纸api地址')
 

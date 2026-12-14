@@ -28,6 +28,9 @@ from app.db.oper.query import (
     descending,
     enum_values,
     execute_page,
+    execute_template_page,
+    literal_contains,
+    media_group_keys,
     media_identity_conditions,
     music_type_condition,
 )
@@ -185,6 +188,35 @@ class SubscribeOper(DbOper):
     订阅管理
     """
 
+    async def async_template_page(
+        self, *, page: int = 1, count: int = 20, media_type: str | None = None, keyword: str | None = None,
+        latest_only: bool = False,
+    ) -> tuple[list[Subscribe], int]:
+        """
+        只读通知上下文选择器按媒体身份合并记录，再统计和分页。
+
+        :param page: 从一开始的页码
+        :param count: 当前页记录上限
+        :param media_type: 电影、电视剧或音乐；为空时不限类型
+        :param keyword: 标题的字面包含关键词
+        :param latest_only: 仅查询最新一条，结果总数为零或一
+        :return: 每个媒体身份最新的记录和去重后的总数
+        """
+        conditions = [Subscribe.type == media_type] if media_type else []
+        if keyword:
+            conditions.append(literal_contains(Subscribe.name, keyword))
+        order = [func.coalesce(Subscribe.date, "").desc(), Subscribe.id.desc()]
+        groups = media_group_keys(
+            record_id=Subscribe.id, media_type=Subscribe.type, media_source=Subscribe.media_source,
+            media_id=Subscribe.media_id, title=Subscribe.name, year=Subscribe.year,
+            season=Subscribe.season, music_type=Subscribe.music_type,
+        )
+        return cast(tuple[list[Subscribe], int], await self._execute_async_query(
+            lambda session: execute_template_page(
+                session, Subscribe, groups, order, conditions, page, count, latest_only=latest_only,
+            )
+        ))
+
     def _exists(
         self,
         identity: Mapping[str, JsonData],
@@ -284,7 +316,8 @@ class SubscribeOper(DbOper):
         if not isinstance(self._db, Session):
             raise RuntimeError("同步订阅新增需要调用方提供 Session")
         identity = {**identity, "type": identity.get("type") or payload.get("type")}
-        subscribe = self._exists(identity, username)
+        owner = payload.get("owner_identity")
+        subscribe = None if owner else self._exists(identity, username)
         if subscribe:
             return SubscribeStageResult(
                 subscribe_id=subscribe.id,
@@ -312,7 +345,8 @@ class SubscribeOper(DbOper):
         if not isinstance(self._db, AsyncSession):
             raise RuntimeError("异步订阅新增需要调用方提供 AsyncSession")
         identity = {**identity, "type": identity.get("type") or payload.get("type")}
-        subscribe = await self._async_exists(identity, username)
+        owner = payload.get("owner_identity")
+        subscribe = None if owner else await self._async_exists(identity, username)
         if subscribe:
             return SubscribeStageResult(
                 subscribe_id=subscribe.id,
@@ -591,6 +625,7 @@ class SubscribeOper(DbOper):
         return SubscribeDeletionCandidate(
             subscribe_id=subscribe_id,
             username=subscribe.username,
+            owner_identity=subscribe.owner_identity,
             event_payload={column.name: values.get(column.name) for column in subscribe.__table__.columns},
         )
 
@@ -623,6 +658,7 @@ class SubscribeOper(DbOper):
                 SubscribeDeletionCandidate(
                     subscribe_id=subscribe.id,
                     username=subscribe.username,
+                    owner_identity=subscribe.owner_identity,
                     event_payload={column.name: values.get(column.name) for column in subscribe.__table__.columns},
                 )
             )
@@ -633,12 +669,13 @@ class SubscribeOper(DbOper):
         username: Optional[str],
         state: str,
         mtype: Optional[str] = None,
+        *, owner_identity: str | None = None,
     ) -> List[int]:
         """
         返回用户或管理员指定媒体类型范围内的订阅编号。
         """
         subscribes = (
-            await self.async_list_by_username(username, state=state, mtype=mtype)
+            await self.async_list_by_username(username, state=state, mtype=mtype, owner_identity=owner_identity)
             if username is not None
             else await self.async_list(state=state)
         )
@@ -735,11 +772,15 @@ class SubscribeOper(DbOper):
         mtype: Optional[str] = None,
         page: Optional[int] = None,
         count: Optional[int] = None,
+        *,
+        owner_identity: str | None = None,
     ) -> List[Subscribe]:
         """
         按用户筛选和数据库窗口异步获取订阅。
         """
-        statement = select(Subscribe).where(Subscribe.username == username).order_by(Subscribe.id)
+        criterion = (Subscribe.owner_identity == owner_identity if owner_identity is not None
+                     else Subscribe.username == username)
+        statement = select(Subscribe).where(criterion).order_by(Subscribe.id)
         if state:
             statement = statement.where(Subscribe.state == state)
         if mtype:
@@ -758,6 +799,8 @@ class SubscribeOper(DbOper):
         state: Optional[str] = None,
         username: Optional[str] = None,
         mtype: Optional[str] = None,
+        *,
+        owner_identity: str | None = None,
     ) -> int:
         """
         按公开列表筛选条件返回订阅精确总数。
@@ -765,7 +808,9 @@ class SubscribeOper(DbOper):
         statement = select(func.count()).select_from(Subscribe)
         if state:
             statement = statement.where(Subscribe.state.in_(state.split(",")))
-        if username:
+        if owner_identity is not None:
+            statement = statement.where(Subscribe.owner_identity == owner_identity)
+        elif username:
             statement = statement.where(Subscribe.username == username)
         if mtype:
             statement = statement.where(Subscribe.type == mtype)

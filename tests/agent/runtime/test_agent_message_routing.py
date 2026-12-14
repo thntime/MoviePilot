@@ -5,7 +5,10 @@
 import asyncio
 from concurrent.futures import Future
 from dataclasses import replace
+from datetime import datetime, timedelta
 from unittest.mock import AsyncMock, Mock, patch
+
+import pytest
 
 from app.agent.orchestrator import MoviePilotAgent
 from app.agent.session import AgentManagerQueueFullError
@@ -14,8 +17,9 @@ from app.agent.tools.impl.ask_user_choice import (
     UserChoiceOptionInput,
 )
 from app.agent.tools.impl.send_message import SendMessageTool
-from app.application.messaging.interaction import InteractionContext
+from app.application.messaging.interaction import InteractionContext, interaction_key
 from app.application.messaging.interaction.agent import (
+    AgentInteractionManager,
     AgentInteractionOption,
     agent_interaction_manager,
 )
@@ -415,6 +419,7 @@ def test_agent_choice_callback_is_not_recorded_to_message_history():
         username="tester",
         title="需要你的选择",
         prompt="请选择",
+        address=interaction_key("10001", NotificationChannel.Telegram, "telegram-test", "456"),
         options=[
             AgentInteractionOption(label="电影", value="我选择电影"),
             AgentInteractionOption(label="电视剧", value="我选择电视剧"),
@@ -455,6 +460,138 @@ def test_agent_choice_callback_is_not_recorded_to_message_history():
     assert manager.process_message.call_args.kwargs["is_channel_admin"] is False
 
 
+@pytest.fixture
+def agent_choice_callback(monkeypatch):
+    """
+    用独立选择存储和可撤销替身隔离按钮回调的派发、通知与会话接续。
+
+    :return: 消息链、选择存储、待选择请求及原始渠道上下文
+    """
+    chain = MessageChain()
+    store = AgentInteractionManager()
+    context = InteractionContext(
+        channel=NotificationChannel.Telegram,
+        source="telegram-choice-test",
+        user_id="10001",
+        username="tester",
+        original_message_id="123",
+        original_chat_id="456",
+    )
+    request = store.create_request(
+        session_id="session-choice-test",
+        user_id=str(context.user_id),
+        channel=context.channel.value,
+        source=context.source,
+        username=context.username,
+        title="需要你的选择",
+        prompt="请选择",
+        options=[AgentInteractionOption(label="确认提交", value="提交")],
+        address=interaction_key(context.user_id, context.channel, context.source, context.original_chat_id),
+    )
+    monkeypatch.setattr("app.chain.message.agent_interaction_manager", store)
+    monkeypatch.setattr(chain, "post_message", Mock())
+    monkeypatch.setattr(chain, "_update_interaction_message_feedback", Mock())
+    monkeypatch.setattr(chain, "_bind_session_id", Mock())
+    monkeypatch.setattr(chain, "_handle_ai_message", Mock(return_value=True))
+    return chain, store, request, context
+
+
+@pytest.mark.parametrize("prefix", ["agent_interaction:choice:", "agent_choice:"])
+@pytest.mark.parametrize("state", ["expired", "missing", "wrong_address", "wrong_user", "invalid_option"])
+def test_unavailable_agent_choice_only_reports_expiry(agent_choice_callback, prefix, state):
+    """
+    已识别但不可用的选择只提示一次失效，并立即结束处理状态。
+    """
+    chain, store, request, context = agent_choice_callback
+    option_index = 1
+    if state == "expired":
+        request.created_at = datetime.now() - timedelta(hours=25)
+    elif state == "missing":
+        store.clear()
+    elif state == "wrong_address":
+        context = replace(context, original_chat_id="other-chat")
+    elif state == "wrong_user":
+        context = replace(context, user_id="other-user")
+    elif state == "invalid_option":
+        option_index = 2
+
+    assert not chain._handle_callback(f"{prefix}{request.request_id}:{option_index}", context)
+
+    chain.post_message.assert_called_once()
+    notification = chain.post_message.call_args.args[0]
+    assert notification.title == "该选择已失效，请重新发起选择"
+    assert notification.channel == context.channel
+    assert notification.source == context.source
+    assert notification.userid == context.user_id
+    assert notification.original_chat_id == context.original_chat_id
+    assert notification.save_history is False
+    chain._handle_ai_message.assert_not_called()
+    chain._bind_session_id.assert_not_called()
+    chain._update_interaction_message_feedback.assert_not_called()
+
+
+@pytest.mark.parametrize("prefix", ["agent_interaction:choice:", "agent_choice:"])
+def test_repeated_agent_choice_resumes_once_and_only_reports_expiry(agent_choice_callback, prefix):
+    """
+    同一按钮首次接续会话，重复点击仅提示失效且不再次接续或延迟收尾。
+    """
+    chain, store, request, context = agent_choice_callback
+    callback_data = f"{prefix}{request.request_id}:1"
+
+    assert chain._handle_callback(callback_data, context)
+    chain.post_message.assert_not_called()
+    assert not chain._handle_callback(callback_data, context)
+
+    chain._handle_ai_message.assert_called_once_with(
+        text="提交", channel=context.channel, source=context.source, userid=context.user_id,
+        username=context.username, is_channel_admin=context.is_channel_admin,
+        session_id=request.session_id, original_chat_id=context.original_chat_id,
+    )
+    chain._bind_session_id.assert_called_once()
+    chain._update_interaction_message_feedback.assert_called_once()
+    chain.post_message.assert_called_once()
+    assert chain.post_message.call_args.args[0].title == "该选择已失效，请重新发起选择"
+    assert store.get_request(request.request_id, str(context.user_id)) is None
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_agent_choice_unavailable_service_does_not_report_format_error(agent_choice_callback, monkeypatch, enabled):
+    """
+    已消费的选择在 Agent 关闭或未就绪时只保留业务提示，不延迟收尾。
+    """
+    chain, _, request, context = agent_choice_callback
+    monkeypatch.setattr(chain, "runtime_config", replace(chain.runtime_config, ai_agent_enable=enabled))
+    monkeypatch.setattr(chain, "_handle_ai_message", MessageChain._handle_ai_message.__get__(chain))
+    manager = Mock(return_value=None)
+    monkeypatch.setattr("app.chain.message.get_running_agent_manager", manager)
+
+    assert not chain._handle_callback(f"agent_interaction:choice:{request.request_id}:1", context)
+
+    chain.post_message.assert_called_once()
+    expected = ("MoviePilot智能助手服务尚未就绪，请稍后重试" if enabled
+                else "MoviePilot智能助手未启用，请在系统设置中启用")
+    assert chain.post_message.call_args.args[0].title == expected
+    assert manager.call_count == int(enabled)
+
+
+@pytest.mark.parametrize("callback_data", [
+    "unknown:callback", "agent_interaction:choice:missing-index",
+    "agent_interaction:choice:req:invalid", "agent_choice:req:invalid",
+])
+def test_malformed_agent_choice_retains_format_error(agent_choice_callback, callback_data):
+    """
+    真正无法解析的回调仍只提示格式错误，且不会消费正常待选请求。
+    """
+    chain, store, request, context = agent_choice_callback
+
+    assert not chain._handle_callback(callback_data, context)
+
+    chain.post_message.assert_called_once()
+    assert chain.post_message.call_args.args[0].title == "回调数据格式错误，请检查！"
+    chain._handle_ai_message.assert_not_called()
+    assert store.get_request(request.request_id, str(context.user_id)) is request
+
+
 def test_learning_commands_bypass_traditional_interactions():
     """
     个人学习命令必须进入 Agent 原文入口，不能被传统管理员命令或旧交互吞掉。
@@ -467,3 +604,21 @@ def test_learning_commands_bypass_traditional_interactions():
     handle.assert_called_once()
     assert handle.call_args.kwargs['text'] == '/memory pending'
     assert all(call.args[0] != EventType.CommandExcute for call in event.call_args_list)
+
+
+def test_scheduled_reply_requires_live_authorization_service():
+    """
+    授权服务未就绪时，定时消息不能回落到原来的渠道地址。
+    """
+    from types import SimpleNamespace
+
+    from app.schemas.message import Message as OutgoingMessage
+
+    with patch("app.application.security.authorization.get_channel_authorization", return_value=None):
+        agent = SimpleNamespace(authorization_id="member")
+        try:
+            asyncio.run(MoviePilotAgent._prepare_scheduled_reply(agent, OutgoingMessage(title="result")))
+        except PermissionError as error:
+            assert "渠道授权服务不可用" in str(error)
+        else:
+            raise AssertionError("expected unavailable channel authorization to reject delivery")

@@ -97,6 +97,8 @@ AppPush 的所有用户范围由 `tests/integration/messaging/test_notification_
 空闲合同为每 60 秒扫描、最后操作结束满 15 分钟且没有排队/运行中操作才可回收；
 专属线程内复核关闭和等待已投递关闭的并发细节由浏览器适配器测试负责，生命周期用例不代替真浏览器验收。
 
+渠道授权夹具同时登记用户、回执 Outbox 和消息历史的水位；真实消息链产生的收件记录也必须在产生方用例结束时清理。撤权回归保留“获准文本写入历史、撤权后不再写入”的实际断言。跨文件复验应覆盖 CI 的 `--exclude-architecture-gate --shard 6/6` 顺序，不能仅依赖本地不同分片恰好不相邻，也不能通过过滤消息查询断言掩盖遗留数据。
+
 ## 隔离模型（`tests/conftest.py`）
 
 收集任何测试模块、`import app.*` **之前**，conftest 完成两件事：
@@ -113,6 +115,12 @@ AppPush 的所有用户范围由 `tests/integration/messaging/test_notification_
 配置，以及启动认证的环境变量优先级。`tests/integration/site/test_site_chain_ports.py` 覆盖错误 HTTP 响应、
 Cloudflare、空浏览器页面和通用检测的连通提示；这些检测不会验证用户认证页的 UID 或 Passkey。
 认证扩展的传输诊断与各平台 ABI 由 MoviePilot-Build 的离线回放和编译资源验证负责。
+
+`tests/integration/modules/test_module_manager_capability_adapter.py` 覆盖关闭音乐后的首次启动：
+站点资源构造经域名协议回调时，复用正在启动的唯一模块目录，先就绪索引模块再连接媒体服务；
+兼容目录仍保持原发现顺序，初始化中的候选实例不会提前对外可见。Emby 用户、服务器身份查询及
+飞牛版本探测、登录和媒体库查询正常完成，纯音乐站点仍被阻断。分别验证资源先加载及模块先启动
+两种顺序，HTTP 在会话边界回放；不依赖本机站点扩展或真实账号，不代替 Docker 与真实媒体服务验收。
 
 ## 外部依赖：一律 mock，零真实网络
 
@@ -272,7 +280,9 @@ MP 曾确认选中（下载历史 note 中的 `confirmed_selection`）、现在�
 只选中部分文件的任务进入下载器整理轮询时逐文件确认，附上下载器报告未下完的文件（相对任务内容路径），整理时跳过，
 蓝光原盘盘内有未完成文件时整盘跳过；音频同目录的 CUE 未下完时该目录的音频本轮延期，同时本轮不写“已整理”。读不到
 文件状态或路径对应不上时本轮不整理。打“已整理”前确认选中部分已下完、选中大小与交给整理时一致；移动整理后删除任务前
-确认任务目录里没有未整理的媒体文件。见 `tests/chain/transfer/test_transfer_downloader_storage.py`、`tests/integration/music/test_music_cue.py`、
+确认任务目录里没有未整理的媒体文件。重启逐文件回放时，打标还必须确认内存同种子任务全部成功，且持久登记中没有
+同种子的待处理、重试、人工复核或失败记录；成功结算注销登记后才允许打标。下载器轮询发现仍有持久任务时不创建或
+覆盖扫描记录，但继续发现同批新文件；无法查询持久状态时不打标。见 `tests/chain/transfer/test_transfer_downloader_storage.py`、`tests/integration/music/test_music_cue.py`、
 `tests/integration/transfer/test_transfer_mark_torrent_completed.py` 与 `tests/chain/transfer/test_transfer_torrent_cleanup.py`。rTorrent 按
 `d.is_partially_done` 合成完成标记（进度仍按全部数据计算），添加前按 hash 预查，校验期间按运行处理，恢复时补
 `d.resume`，见 `tests/modules/rtorrent/test_rtorrent_responses.py`；这些命令按文档实现，尚未在真实 rTorrent 实例上验证。
@@ -604,3 +614,14 @@ PR 的 architecture job 运行同一全量维护检查并上传报告，Git base
 - **PR 本地验证**：按上文「验证范围与维护者安排」选择 contributor 默认检查或已记录的维护者安排，统一处理证据复用与失败归属；需要断点、输出顺序或测试污染诊断时使用 `--serial`。确认受影响路径与零真实出站，准确标注验证范围；本地执行安排不改变 CI 的全量验证与复用合同。
 - **覆盖率门禁**：`Unit Tests with Coverage` jobs 会在 `v3` 的 PR、push 和手工触发中通过 `tests/run.py --exclude-architecture-gate --shard N/6` 并行采集覆盖率数据，`Coverage Report` 再合并全部分片并只读检查除 `app/plugins` 外全部 `app` Python 文件的逐文件低水位；已有文件覆盖率只能保持或提升，若可执行语句数减少且未覆盖行数不增加，也允许由此产生的比例下降；未覆盖行数增加仍判为回退。单独一行的 `...` 与 `pass` 一样属于无操作占位，不计入覆盖率，其他包含 `...` 的真实语句仍需覆盖。新文件必须达到至少 80%，同时上传 JSON / XML 工件。macOS 本地报告只用于诊断，不直接作为可提交基线。
 - 复现 CI 使用 `uv sync --locked`；主程序运行依赖位于 `[project].dependencies`，pytest 与覆盖率工具位于默认 `dev` 依赖组。
+
+### 音乐全局开关
+
+音乐开关默认开启并支持即时重载。关闭场景覆盖模块/插件调度前的拒绝、音乐订阅与整理、
+媒体库搜索和独立同步任务，以及网络 SDK 在创建请求前按策略阻断纯音乐站点。
+`MUSIC_SITE_ACCESS_ENABLE` 默认关闭，开启后保留站点访问与账号状态刷新，音乐业务仍受总开关约束。混合站点和影视分支
+保持可用；CookieCloud 不自动探测/接入新发现的纯音乐站点，也不重新激活停用站点。
+`tests/application/site/test_site_access.py` 专门覆盖域名匹配与 SDK 边界，复用模块、音乐、
+媒体库及调度责任域的现有测试文件扩充关闭与重开场景，不替代真实站点账号验收。
+启动新增 `app.runtime.features`、`app.runtime.network`、`app.application.site.access` 三个
+策略模块；仅调整三个入口的模块数结构事实，各增加 3，保留原耗时记录与 3000ms 上限。

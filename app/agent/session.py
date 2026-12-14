@@ -13,6 +13,7 @@ from app.agent.orchestrator import MoviePilotAgent, _SessionUsageSnapshot
 from app.agent.steering import SteeringInbox, SteeringMessage, SteeringStatusCallback
 from app.agent.terminal.ownership import TerminalScope, close_terminal_scope
 from app.application.agent import AgentDataContext
+from app.application.messaging.interaction import InteractionKey
 from app.chain.agent import AgentChain
 from app.runtime.execution import run_in_threadpool
 from app.runtime.log import logger
@@ -107,6 +108,7 @@ class _MessageTask:
     :param is_channel_admin: 可信入口确认的渠道管理员身份；尚未给定时为 None
     :param original_message_id: 原始渠道消息标识，用于回复关联
     :param original_chat_id: 原始渠道会话标识，用于群组或线程回复
+    :param interaction_address: 按钮选择所用的原始入站会话地址
     :param processing_status: 已建立的渠道处理中状态，供任务结束时收口
     :param reply_mode: 回复投递方式，默认通过渠道派发
     :param allow_message_tools: 是否允许本次 Agent 使用消息发送工具
@@ -142,6 +144,7 @@ class _MessageTask:
     is_channel_admin: Optional[bool] = None
     original_message_id: Optional[str] = None
     original_chat_id: Optional[str] = None
+    interaction_address: Optional[InteractionKey] = None
     processing_status: Optional[dict[str, Any]] = None
     reply_mode: ReplyMode = ReplyMode.DISPATCH
     allow_message_tools: bool = True
@@ -380,6 +383,7 @@ class AgentSessionOwner:
             execution_user_id: Optional[int] = None,
             execution_user_identity: Optional[str] = None,
             authorization_id: Optional[str] = None,
+            interaction_address: Optional[InteractionKey] = None,
     ) -> str:
         """
         处理用户消息：同渠道的运行中补充输入进入当前上下文，其余消息按会话排队。
@@ -420,6 +424,7 @@ class AgentSessionOwner:
             execution_user_id=execution_user_id,
             execution_user_identity=execution_user_identity,
             authorization_id=authorization_id,
+            interaction_address=interaction_address,
         )
         async with self._lifecycle_lock:
             if not self._accepting_tasks:
@@ -511,8 +516,8 @@ class AgentSessionOwner:
         if active is None or inbox is None or active.scheduled_run_id is not None:
             return False
         identity_fields = (
-            "user_id", "channel", "source", "original_chat_id", "is_channel_admin",
-            "reply_mode", "allow_message_tools", "allow_tools",
+            "user_id", "channel", "source", "original_chat_id", "is_channel_admin", "interaction_address",
+            "reply_mode", "allow_message_tools", "allow_tools", "authorization_id", "execution_user_id", "execution_user_identity",
         )
         if any(getattr(active, name) != getattr(task, name) for name in identity_fields):
             return False
@@ -554,9 +559,18 @@ class AgentSessionOwner:
         message: str,
         images: Optional[List[str]] = None,
         files: Optional[List[dict[str, Any]]] = None,
+        history_turn: Optional[dict[str, Any]] = None,
     ) -> Optional[SteeringMessage]:
         """
         把运行中补充消息提交到当前 Agent；没有活动运行时返回 None 让入口走普通轮次。
+
+        :param session_id: 规范 Agent 会话标识
+        :param user_id: 当前认证用户标识
+        :param message: 补充消息正文
+        :param images: 附带图片引用列表
+        :param files: 附带文件元数据列表
+        :param history_turn: 版本 2 轮次准入上下文，旧版请求为 None
+        :return: 成功入队的消息对象；无活动运行或队列满时返回 None
         """
         async with self._lifecycle_lock:
             task = self._session_active_tasks.get(session_id)
@@ -568,6 +582,7 @@ class AgentSessionOwner:
             text=message,
             images=images,
             files=files,
+            history_turn=history_turn,
         )
 
     @staticmethod
@@ -749,6 +764,34 @@ class AgentSessionOwner:
             and not isinstance(existing_agent, task.agent_factory)
         )
 
+    @staticmethod
+    async def _process_steering_message(
+        agent: Any,
+        message: SteeringMessage,
+        terminal_scope: Any,
+    ) -> str:
+        """
+        在同一运行窗口内顺序执行单条收尾阶段取出的补充消息。
+
+        :param agent: 当前会话绑定的 Agent 实例
+        :param message: 已触发 applied 状态的单条补充消息
+        :param terminal_scope: 本轮绑定的独立终端作用域，没有时为 None
+        :return: Agent 处理该补充消息后的结果文本
+        """
+        return cast(
+            str,
+            await agent.process(
+                message.text,
+                images=list(message.images) or None,
+                files=list(message.files) or None,
+                has_audio_input=any(
+                    str(file.get("mime_type") or "").startswith("audio/")
+                    for file in message.files
+                ),
+                terminal_scope=terminal_scope,
+            ),
+        )
+
     def _create_session_agent(self, task: _MessageTask) -> Any:
         """
         按任务工厂创建会话 Agent；未指定工厂时使用默认智能体。
@@ -868,6 +911,7 @@ class AgentSessionOwner:
         agent.execution_user_id = task.execution_user_id
         agent.execution_user_identity = task.execution_user_identity
         agent.authorization_id = task.authorization_id
+        agent.interaction_address = task.interaction_address
         task.agent = agent
         inbox = self._session_steering_inboxes.get(session_id)
         if inbox is None:
@@ -894,24 +938,15 @@ class AgentSessionOwner:
         await inbox.begin_run(steering_status_callback)
         try:
             result = await agent.process(task.message, **process_kwargs)
-            # 模型最终回合返回后仍可能有一条已入 inbox 的消息；在同一 worker
-            # 内继续处理，避免 WebAgent 已经 ACK 的补充消息变成无展示的后台轮次。
-            while True:
-                pending = await inbox.consume()
-                if not pending:
-                    break
-                for message in pending:
-                    result = await agent.process(
-                        message.text,
-                        images=list(message.images) or None,
-                        files=list(message.files) or None,
-                        has_audio_input=any(
-                            str(file.get("mime_type") or "").startswith("audio/")
-                            for file in message.files
-                        ),
-                        terminal_scope=task.terminal_scope,
-                    )
-            # consume 与 finish_run 之间仍有一个极窄的入队窗口；已接受的消息
+            # 模型最终回合返回后仍可能有已入 inbox 的补充消息；按 FIFO 逐条取出
+            # 并先执行当前消息再通知下一条 applied，避免连续补充消息提前关闭前段气泡或覆盖回复目标。
+            while (message := await inbox.consume_one()) is not None:
+                result = await self._process_steering_message(
+                    agent,
+                    message,
+                    task.terminal_scope,
+                )
+            # consume_one 与 finish_run 之间仍有一个极窄的入队窗口；已接受的消息
             # 也在当前 worker 内执行，且先发布 applied 以完成前端展示收口。
             pending = await inbox.finish_run()
             if pending:
@@ -922,15 +957,10 @@ class AgentSessionOwner:
                             callback(message, "applied")
                         except Exception:
                             pass
-                    result = await agent.process(
-                        message.text,
-                        images=list(message.images) or None,
-                        files=list(message.files) or None,
-                        has_audio_input=any(
-                            str(file.get("mime_type") or "").startswith("audio/")
-                            for file in message.files
-                        ),
-                        terminal_scope=task.terminal_scope,
+                    result = await self._process_steering_message(
+                        agent,
+                        message,
+                        task.terminal_scope,
                     )
             return cast(str, result)
         except BaseException:

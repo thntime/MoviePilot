@@ -253,7 +253,7 @@ A field name ending in `*` is required. Put every action parameter in the `argum
 - `scan_mode` (string|integer): UGREEN 原生扫描模式；其他服务必须省略。
 
 ### `metadata.refresh`
-刷新匹配条目的服务端元数据。 Effect: `external_side_effect`. Providers: `emby, plex, zspace, ugreen, trimemedia`.
+刷新匹配条目的服务端元数据。 Effect: `external_side_effect`. Providers: `emby, jellyfin, plex, zspace, ugreen, trimemedia`.
 - `items*` (object[]): 待刷新的条目。每项支持 title 字符串、year 字符串或整数、type 精确 MoviePilot 媒体类型值、category 字符串及 target_path 字符串。
 
 ### `playback.sessions`
@@ -310,3 +310,14 @@ with `server`, `item_id`, and boolean `played`. This requires the current user's
 Emby/Jellyfin/Plex binding and never falls back to an administrator. A successful
 unmark returns `success=true,data=false`; refresh authoritative item and parent
 counts afterward. This REST route does not add a gateway or provider action.
+
+## Multipart REST Details
+
+Emby/Jellyfin responses from `GET /api/v1/mediaserver/detail?server=...&itemid=...`
+include `part_count` and `parts`. The ordered `parts` queue includes the first part
+with index 1. Single files and unavailable part queries return an empty queue.
+Play each part through the existing `stream-info` route using its own `item_id`
+and optional `media_source_id`; keep parts separate from alternate `media_sources`.
+When selecting another version, fetch its details using that version's media source
+ID (its item ID), then expand its own queue. This REST capability adds no
+`mediaserver_operation` action and does not change the native `items.detail` projection.

@@ -3,7 +3,7 @@
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 from json import JSONDecodeError
 from typing import Optional
@@ -39,6 +39,7 @@ class TransactionalTransferAdmissionRepository:
     """
 
     _MAX_RECOVERY_SCAN_TASKS = 5000
+    _HEARTBEAT_BATCH_SIZE = 200
     _REPLACEMENT_CONFLICT = (
         "源文件已有活动整理任务或关联整理历史，请等待当前任务结束，或在整理历史中重新整理"
     )
@@ -60,6 +61,19 @@ class TransactionalTransferAdmissionRepository:
         with self._session_factory() as session:
             return TransferPendingOper(db=session).get_task_id_by_identity(
                 storage=storage, src_path=src_path,
+            )
+
+    def has_torrent_tasks(self, *, download_hash: str, downloader: Optional[str]) -> bool:
+        """
+        在短会话中核对种子的全部持久任务，不反序列化规划或执行检查点。
+
+        :param download_hash: 下载任务的 Hash
+        :param downloader: 下载器实例名称；None 表示不限实例
+        :return: 仍存在未成功注销的同种子任务时为 True
+        """
+        with self._session_factory() as session:
+            return TransferPendingOper(db=session).has_torrent_tasks(
+                download_hash=download_hash, downloader=downloader,
             )
 
     @staticmethod
@@ -483,6 +497,58 @@ class TransactionalTransferAdmissionRepository:
                 transaction.rollback()
                 raise
 
+    def heartbeat_batch(
+            self,
+            *,
+            owner_id: str,
+            leases: Mapping[str, str],
+            lease_seconds: int,
+    ) -> set[str]:
+        """
+        在单次或分批短事务内续期多个有效整理租约，避免队列积压时逐条提交争抢写锁。
+
+        :param owner_id: 当前整理进程标识
+        :param leases: 任务标识到当前租约令牌的映射
+        :param lease_seconds: 续租后有效的租约时长，单位为秒
+        :return: 本次续租成功的任务标识集合
+        """
+        self._validate_claim_arguments(
+            owner_id=owner_id,
+            lease_seconds=lease_seconds,
+        )
+        items = [
+            (task_id, lease_token)
+            for task_id, lease_token in leases.items()
+            if task_id and lease_token
+        ]
+        if not items:
+            return set()
+        now = self._lease_now()
+        now_time = self._format_lease_time(now)
+        lease_expires_at = self._format_lease_time(
+            now + timedelta(seconds=lease_seconds)
+        )
+        renewed: set[str] = set()
+        for offset in range(0, len(items), self._HEARTBEAT_BATCH_SIZE):
+            chunk = items[offset:offset + self._HEARTBEAT_BATCH_SIZE]
+            with self._session_factory() as session:
+                transaction = SqlAlchemyUnitOfWork(session)
+                try:
+                    oper = TransferPendingOper(db=session)
+                    renewed.update(
+                        oper.stage_heartbeat_batch(
+                            owner_id=owner_id,
+                            leases=chunk,
+                            now_time=now_time,
+                            lease_expires_at=lease_expires_at,
+                        )
+                    )
+                    transaction.commit()
+                except Exception:
+                    transaction.rollback()
+                    raise
+        return renewed
+
     def defer_planning(self, *, task_id: str, lease_token: str, error: str,
                        retry_after: int, max_retries: int) -> bool:
         """
@@ -686,3 +752,70 @@ class TransactionalTransferAdmissionRepository:
             except Exception:
                 transaction.rollback()
                 raise
+
+    def cancel_unstarted_by_identity(
+            self,
+            *,
+            storage: str,
+            src_path: str,
+            owner_id: Optional[str] = None,
+    ) -> int:
+        """
+        取消并删除指定源文件的未开始持久整理任务。
+
+        :param storage: 源文件存储标识
+        :param src_path: 源文件规范路径
+        :param owner_id: 当前进程租约拥有者标识；传入时允许清理本进程排队中的未开始任务
+        :return: 实际删除的记录数
+        """
+        if not storage or not src_path:
+            return 0
+        with self._session_factory() as session:
+            transaction = SqlAlchemyUnitOfWork(session)
+            try:
+                deleted = TransferPendingOper(db=session).stage_cancel_unstarted_by_identity(
+                    storage=storage,
+                    src_path=src_path,
+                    owner_id=owner_id,
+                    now_time=self._format_lease_time(self._lease_now()),
+                )
+                transaction.commit()
+                return deleted
+            except Exception:
+                transaction.rollback()
+                raise
+
+    def cancel_all_unstarted(
+            self,
+            *,
+            owner_id: Optional[str] = None,
+    ) -> int:
+        """
+        批量取消并删除所有未开始外部副作用的持久整理任务。
+
+        :param owner_id: 当前进程租约拥有者标识；传入时一并清理本进程已认领但未开始的任务
+        :return: 实际删除的记录数
+        """
+        with self._session_factory() as session:
+            transaction = SqlAlchemyUnitOfWork(session)
+            try:
+                deleted = TransferPendingOper(db=session).stage_cancel_all_unstarted(
+                    owner_id=owner_id,
+                    now_time=self._format_lease_time(self._lease_now()),
+                )
+                transaction.commit()
+                return deleted
+            except Exception:
+                transaction.rollback()
+                raise
+
+    def count_unclaimed_unstarted(self) -> int:
+        """
+        统计尚未被认领到内存队列的未开始持久整理任务数。
+
+        :return: 未认领且未开始的持久任务总数
+        """
+        with self._session_factory() as session:
+            return TransferPendingOper(db=session).count_unclaimed_unstarted(
+                now_time=self._format_lease_time(self._lease_now()),
+            )

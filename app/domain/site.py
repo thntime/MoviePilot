@@ -10,6 +10,7 @@ from lxml import etree
 
 from app.foundation.dom import DomUtils
 from app.foundation.url import UrlUtils, split_netloc
+from app.schemas.types import MediaType
 
 # 生成页返回的认证参数必须整体更新，不能混用旧凭据、签名或有效期。
 _RSS_AUTH_PARAMS = frozenset({
@@ -18,6 +19,75 @@ _RSS_AUTH_PARAMS = frozenset({
 })
 # 有效期和时间参数可能也是用户配置；只有生成页返回新值时才替换。
 _RSS_TIME_PARAMS = frozenset({"timestamp", "expires", "expire", "expiry", "exp", "t"})
+
+
+def indexer_supports_media_type(indexer: dict[str, Any], media_type: MediaType) -> bool:
+    """
+    判断站点索引器是否支持指定媒体类型。
+
+    :param indexer: 站点索引器配置
+    :param media_type: 待搜索的媒体类型
+    :return: 是否支持该媒体类型的站点搜索
+    """
+    declared_media_type = indexer.get("media_type")
+    site_media_type: Optional[MediaType]
+    if isinstance(declared_media_type, MediaType):
+        site_media_type = declared_media_type
+    elif isinstance(declared_media_type, str):
+        site_media_type = MediaType.from_agent(declared_media_type)
+    else:
+        site_media_type = None
+    if site_media_type:
+        return site_media_type == media_type
+
+    categories = indexer.get("category") or {}
+    if not isinstance(categories, dict):
+        return media_type != MediaType.MUSIC
+
+    category_key = media_type.to_agent()
+    if media_type == MediaType.MUSIC:
+        return bool(categories.get(category_key))
+
+    declared_category_keys = {
+        item.to_agent()
+        for item in (MediaType.MOVIE, MediaType.TV, MediaType.MUSIC)
+        if categories.get(item.to_agent())
+    }
+    if declared_category_keys:
+        return category_key in declared_category_keys
+    return True
+
+
+def music_subscription_sites(indexers: list[dict[str, Any]], configured: list[int]) -> list[int]:
+    """
+    取启用目录中支持音乐且在音乐订阅范围内的站点，空结果不可回退到全站。
+
+    :param indexers: 当前启用的索引器目录
+    :param configured: 全局音乐订阅范围，未勾选表示不额外限制
+    :return: 可供音乐订阅选择的站点主键
+    """
+    allowed = set(configured)
+    return [
+        site_id for indexer in indexers
+        if isinstance(site_id := indexer.get("id"), int)
+        and (not allowed or site_id in allowed)
+        and indexer_supports_media_type(indexer, MediaType.MUSIC)
+    ]
+
+
+def is_music_only_site(site: Mapping[str, object]) -> bool:
+    """
+    根据资源声明识别纯音乐站点，包含音乐分类的混合站点仍属于影视可用站点。
+
+    :param site: 本地站点资源定义或合并后的索引配置
+    :return: 明确声明为纯音乐站点时返回 True
+    """
+    media_type = getattr(site.get("media_type"), "value", site.get("media_type"))
+    if media_type in ("music", "音乐"):
+        return True
+    categories = site.get("category")
+    return bool(isinstance(categories, Mapping) and categories.get("music")
+                and not categories.get("movie") and not categories.get("tv"))
 
 
 def normalize_rss_link(value: object, base_url: str, *, broad: bool = False) -> Optional[str]:

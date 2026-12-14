@@ -192,7 +192,8 @@ def test_webpush_send_requires_superuser_and_subscribe_accepts_login_user():
     主动推送到全部浏览器订阅只允许管理员，订阅与读取公钥保持登录用户可用。
     """
     assert _dependency_of(message_endpoint.send_notification, "_") is get_current_active_superuser
-    assert _dependency_of(message_endpoint.subscribe, "_") is verify_token
+    assert _dependency_of(message_endpoint.subscribe, "user") is get_current_active_user
+    assert _dependency_of(message_endpoint.unsubscribe, "user") is get_current_active_user
     assert _dependency_of(message_endpoint.get_webpush_public_key, "_") is verify_token
 
 
@@ -205,6 +206,7 @@ def test_global_mutations_and_agent_file_access_keep_privilege_boundaries():
     assert _dependency_of(subscribe_endpoint.follow_subscriber, "_") is get_current_active_manage_user_async
     assert _dependency_of(subscribe_endpoint.unfollow_subscriber, "_") is get_current_active_manage_user_async
     assert _dependency_of(transfer_endpoint.remove_queue, "_") is get_current_active_manage_user
+    assert _dependency_of(transfer_endpoint.clear_queue, "_") is get_current_active_manage_user
     assert _dependency_of(history_endpoint.delete_download_history, "_") is get_current_active_manage_user
     assert _dependency_of(message_endpoint.clear_notification_message, "_") is get_current_active_superuser
     assert _dependency_of(agent_endpoint.download_web_agent_file, "token_payload") is verify_resource_token
@@ -335,6 +337,7 @@ def test_system_public_setting_storages_returns_safe_instance_metadata(monkeypat
     [
         SystemConfigKey.Directories,
         SystemConfigKey.IndexerSites,
+        SystemConfigKey.MusicIndexerSites,
         SystemConfigKey.EpisodeFormatRuleTable,
         SystemConfigKey.DefaultMovieSubscribeConfig,
         SystemConfigKey.DefaultTvSubscribeConfig,

@@ -44,6 +44,7 @@ from app.application.site.query import SiteQueryService
 from app.application.site.sites import SitesHelper  # pylint: disable=import-error,no-name-in-module
 from app.chain.site import SiteChain
 from app.chain.torrents import TorrentsChain
+from app.domain.site import indexer_supports_media_type, music_subscription_sites
 from app.runtime.log import logger
 from app.runtime.tasks import TaskRegistry
 from app.schemas.common import JsonData
@@ -139,43 +140,6 @@ def _project_readable_site(
     if token_payload.super_user:
         return site
     return _project_agent_site(site, include_secrets=False)
-
-
-def _indexer_supports_media_type(indexer: dict[str, Any], media_type: MediaType) -> bool:
-    """
-    判断站点索引器是否支持指定媒体类型。
-
-    :param indexer: 站点索引器配置
-    :param media_type: 待搜索的媒体类型
-    :return: 是否应在该媒体类型的站点选择列表中显示
-    """
-    declared_media_type = indexer.get("media_type")
-    site_media_type: Optional[MediaType]
-    if isinstance(declared_media_type, MediaType):
-        site_media_type = declared_media_type
-    elif isinstance(declared_media_type, str):
-        site_media_type = MediaType.from_agent(declared_media_type)
-    else:
-        site_media_type = None
-    if site_media_type:
-        return site_media_type == media_type
-
-    categories = indexer.get("category") or {}
-    if not isinstance(categories, dict):
-        return media_type != MediaType.MUSIC
-
-    category_key = media_type.to_agent()
-    if media_type == MediaType.MUSIC:
-        return bool(categories.get(category_key))
-
-    declared_category_keys = {
-        item.to_agent()
-        for item in (MediaType.MOVIE, MediaType.TV, MediaType.MUSIC)
-        if categories.get(item.to_agent())
-    }
-    if declared_category_keys:
-        return category_key in declared_category_keys
-    return True
 
 
 def _normalize_site_ids(values: Any) -> list[int]:
@@ -293,7 +257,7 @@ async def read_sites_by_media_type(
     supported_ids: set[int] = set()
     supported_domains: set[str] = set()
     for indexer in await SitesHelper().async_get_indexers() or []:
-        if not _indexer_supports_media_type(indexer, target_media_type):
+        if not indexer_supports_media_type(indexer, target_media_type):
             continue
         if indexer.get("id") is not None:
             supported_ids.update(_normalize_site_ids([indexer.get("id")]))
@@ -400,7 +364,9 @@ async def reset(
     """
     result = await command.reset()
     await get_configured_system_config().async_set(SystemConfigKey.IndexerSites, [])
+    await get_configured_system_config().async_set(SystemConfigKey.MusicIndexerSites, [])
     await get_configured_system_config().async_set(SystemConfigKey.RssSites, [])
+    await get_configured_system_config().async_set(SystemConfigKey.MusicRssSites, [])
     resolve_background_task_registry(task_registry).create_sync(
         get_scheduler().start,
         job_id="cookiecloud",
@@ -878,29 +844,30 @@ async def read_statistics(
     openapi_extra={COLLECTION_TOTAL_OPENAPI_KEY: True},
 )
 async def read_rss_sites(
-    response: Response = None,  # type: ignore[assignment]
+    response: Response,
     query: SiteQueryService = Depends(get_site_query_service),
     token_payload: _SchemaTokenPayload = Depends(verify_token),
     page: CompatiblePageParam = None,
     count: CompatibleCountParam = None,
+    media_type: Annotated[Optional[Literal["music", "音乐"]], Query(description="音乐订阅传 music，省略时沿用常规订阅范围")] = None,
 ) -> List[_SchemaSite | dict[str, JsonData]]:
     """
-    获取站点列表
+    按订阅类型返回可选站点，普通用户继续只接收可读字段。
     """
-    # 选中的rss站点
-    selected_sites = get_configured_system_config().get(SystemConfigKey.RssSites) or []
-
-    site_ids = _normalize_site_ids(selected_sites) if selected_sites else None
+    config = get_configured_system_config()
+    site_ids: Optional[list[int]]
+    if media_type:
+        selected = _normalize_site_ids(config.get(SystemConfigKey.MusicRssSites))
+        site_ids = music_subscription_sites(await SitesHelper().async_get_indexers(), selected)
+    else:
+        selected = config.get(SystemConfigKey.RssSites)
+        site_ids = _normalize_site_ids(selected) if selected else None
     page, count = resolve_compatible_pagination(page, count)
-    if response is not None:
-        response.headers[COLLECTION_TOTAL_HEADER] = str(
-            await query.count_ordered(site_ids=site_ids)
-        )
-    sites = await query.list_ordered(
-        site_ids=site_ids,
-        page=page,
-        count=count,
+    active = True if media_type else None
+    response.headers[COLLECTION_TOTAL_HEADER] = str(
+        await query.count_ordered(site_ids=site_ids, is_active=active)
     )
+    sites = await query.list_ordered(site_ids=site_ids, is_active=active, page=page, count=count)
     return [_project_readable_site(site, token_payload) for site in sites]
 
 

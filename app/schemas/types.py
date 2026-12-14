@@ -436,6 +436,8 @@ class SystemConfigKey(Enum):
     DanmakuBindings = "DanmakuBindings"
     # 消息通知配置
     Notifications = "Notifications"
+    # 共享渠道连接、通知路由和交互策略的原子配置快照。
+    ChannelSettings = "ChannelSettings"
     # App 中心推送自动接入的内部凭据状态；按服务地址隔离，不通过通知渠道配置下发
     AppPushCredentials = "AppPushCredentials"
     # 管理员在官方 App 中明确确认的原生通行密钥实例入口
@@ -450,8 +452,12 @@ class SystemConfigKey(Enum):
     Storages = "Storages"
     # 搜索站点范围
     IndexerSites = "IndexerSites"
+    # 音乐资源搜索站点范围，留空时使用全部支持音乐的启用站点
+    MusicIndexerSites = "MusicIndexerSites"
     # 订阅站点范围
     RssSites = "RssSites"
+    # 音乐订阅站点范围，留空时使用全部支持音乐的启用站点
+    MusicRssSites = "MusicRssSites"
     # 自定义制作组/字幕组
     CustomReleaseGroups = "CustomReleaseGroups"
     # 自定义占位符
@@ -547,7 +553,7 @@ class SystemConfigKey(Enum):
     GithubAuth = "GithubAuth"
     # AI智能体外部MCP服务器配置
     AIAgentMcpServers = "AIAgentMcpServers"
-    # 通知消息格式模板
+    # 四场景通知文字模板对象；仅 title/text/rich_message，省略继承默认，空字符串清空；保存必须携带 expected_revision
     NotificationTemplates = "NotificationTemplates"
     # 通知中心清理时间
     NotificationClearBefore = "NotificationClearBefore"

@@ -3,8 +3,12 @@
 """
 
 import asyncio
+from importlib import import_module
 
 import pytest
+import sqlalchemy as sa
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 
 from app.application.history import (
     DownloadFileSnapshot,
@@ -15,8 +19,10 @@ from app.application.history import (
 from app.db.adapters.history.download import (
     SessionDownloadHistoryRepository,
     TransactionalDownloadHistoryRepository,
+    stage_download_history,
 )
 from app.db.models.downloadhistory import DownloadFiles, DownloadHistory
+from app.db.models.downloadtask import DownloadTask
 from app.db.session import SessionFactory, async_session_scope
 from app.db.uow import SqlAlchemyUnitOfWork
 from app.schemas.types import MediaSource, MediaType
@@ -27,7 +33,7 @@ def _track(db) -> None:
     """
     回收仓储通过独立事务写入的历史与文件，避免污染后续用例。
     """
-    db.watermark(DownloadHistory, DownloadFiles)
+    db.watermark(DownloadTask, DownloadHistory, DownloadFiles)
 
 
 def _repository() -> TransactionalDownloadHistoryRepository:
@@ -38,6 +44,30 @@ def _repository() -> TransactionalDownloadHistoryRepository:
         sync_session=SessionFactory,
         async_session=async_session_scope,
     )
+
+
+def test_download_owner_migration_keeps_old_rows_unclaimed(monkeypatch):
+    """
+    重复升级保留旧记录，只有实际写入归属后才要求通过备份回退。
+    """
+    migration = import_module("database.versions.62c91ad8b057_channel_resources")
+    with sa.create_engine("sqlite://").begin() as connection:
+        history = sa.Table(
+            "downloadhistory", sa.MetaData(), sa.Column("id", sa.Integer, primary_key=True),
+            sa.Column("username", sa.String), sa.Column("date", sa.String),
+        )
+        history.create(connection)
+        connection.execute(history.insert().values(id=1, username="old-name"))
+        monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
+        migration._add_download_ownership()
+        migration._add_download_ownership()
+        current = sa.Table("downloadhistory", sa.MetaData(), autoload_with=connection)
+        assert connection.execute(sa.select(current.c.username, current.c.owner_identity)).one() == ("old-name", None)
+        assert any(index["name"] == "ix_downloadhistory_owner_date_id"
+                   for index in sa.inspect(connection).get_indexes("downloadhistory"))
+        connection.execute(current.update().values(owner_identity="a" * 32))
+        with pytest.raises(RuntimeError, match="备份"):
+            migration.downgrade()
 
 
 def _history_write(
@@ -261,3 +291,141 @@ def test_session_repository_counts_history_in_caller_async_session(db) -> None:
     with SessionFactory() as session:
         with pytest.raises(RuntimeError):
             asyncio.run(SessionDownloadHistoryRepository(session).async_count())
+
+
+def test_session_download_context_lookup_returns_snapshot_by_id(db) -> None:
+    """
+    模板上下文按主键有界读取下载快照，缺失记录返回空，不泄露 ORM。
+    """
+    history_id = _repository().add(_history_write(download_hash="notification-context-id"))
+
+    async def exercise():
+        """
+        在请求会话内读取存在和缺失的主键。
+        """
+        async with async_session_scope() as session:
+            repository = SessionDownloadHistoryRepository(session)
+            found = await repository.async_get(history_id)
+            missing = await repository.async_get(history_id + 100000)
+            return found, missing
+
+    found, missing = asyncio.run(exercise())
+    assert isinstance(found, DownloadHistorySnapshot)
+    assert found.id == history_id and found.title == "Typed Show"
+    assert not hasattr(found, "_sa_instance_state")
+    assert missing is None
+    with SessionFactory() as session:
+        with pytest.raises(RuntimeError, match="AsyncSession"):
+            asyncio.run(SessionDownloadHistoryRepository(session).async_get(history_id))
+
+
+def test_owned_tasks_match_latest_creation_without_claiming_reused_tasks():
+    """
+    按下载器与 Hash 查询最近新建任务的归属，复用、重建及无归属任务不会误认领。
+    """
+    from app.db.oper.downloadtask import DownloadTaskOper
+
+    repository = _repository()
+    for history in (
+        DownloadHistoryWrite(path="/own", title="Own", type="电影", downloader="qb", download_hash="shared",
+                             owner_identity="owner-a", task_reference="mp-task-" + "a" * 32),
+        DownloadHistoryWrite(path="/foreign", title="Foreign", type="电影", downloader="tr", download_hash="shared",
+                             owner_identity="owner-b", task_reference="task-foreign"),
+        DownloadHistoryWrite(path="/reused", title="Reused", type="电影", downloader="qb", download_hash="shared",
+                             username="owner-b"),
+        DownloadHistoryWrite(path="/legacy", title="Legacy", type="电影", downloader="qb", download_hash="legacy",
+                             username="owner-a"),
+    ):
+        repository.add(history)
+    tasks = [("qb", "shared"), ("tr", "shared"), ("qb", "legacy")]
+    result = repository.get_owned_tasks("owner-a", tasks)
+    assert set(result) == {("qb", "shared")} and result[("qb", "shared")].title == "Own"
+    assert repository.get_owned_tasks("", tasks) == {}
+    assert repository.get_owned_tasks("owner-a", []) == {}
+    with SessionFactory() as session:
+        oper = DownloadTaskOper(session)
+        assert set(oper.get_owned_tasks("owner-b", tasks)) == {("tr", "shared")}
+    replacement_id = repository.add(DownloadHistoryWrite(
+        path="/replacement", type="电影", title="Replacement", downloader="qb", download_hash="shared",
+        owner_identity="owner-b", task_reference="task-replacement",
+    ))
+    assert repository.get_owned_tasks("owner-a", tasks) == {}
+    assert set(repository.get_owned_tasks("owner-b", tasks)) == {("qb", "shared"), ("tr", "shared")}
+    asyncio.run(repository.async_delete(replacement_id))
+    assert repository.get_owned_tasks("owner-b", tasks)[("qb", "shared")] is None
+    assert repository.get_owned_tasks("owner-a", tasks) == {}
+    with SessionFactory() as session:
+        stage_download_history(session, DownloadHistoryWrite(
+            path="/rollback", type="电影", title="Rollback", downloader="qb", download_hash="shared",
+            owner_identity="owner-a", task_reference="task-rollback",
+        ))
+        session.rollback()
+    assert repository.get_owned_tasks("owner-a", tasks) == {}
+    assert ("qb", "shared") in repository.get_owned_tasks("owner-b", tasks)
+    repository.add(DownloadHistoryWrite(
+        path="/system", type="电影", title="System", downloader="qb", download_hash="shared",
+        task_reference="task-system",
+    ))
+    assert set(repository.get_owned_tasks("owner-b", tasks)) == {("tr", "shared")}
+
+
+def test_task_binding_migration_preserves_latest_explicit_owner(monkeypatch):
+    """
+    升级只迁入明确的新建记录，不凭复用用户名认领，重复升级不重放旧绑定。
+    """
+    migration = import_module("database.versions.9b7a2e4c6d81_download_task_ownership")
+    with sa.create_engine("sqlite://").begin() as connection:
+        history = sa.Table(
+            "downloadhistory", sa.MetaData(), sa.Column("id", sa.Integer, primary_key=True),
+            sa.Column("downloader", sa.String), sa.Column("download_hash", sa.String),
+            sa.Column("owner_identity", sa.String), sa.Column("task_reference", sa.String),
+        )
+        history.create(connection)
+        connection.execute(history.insert(), [
+            {"id": 1, "downloader": "qb", "download_hash": "same", "owner_identity": "old", "task_reference": "old"},
+            {"id": 2, "downloader": "qb", "download_hash": "same", "owner_identity": "new", "task_reference": "new"},
+            {"id": 3, "downloader": "qb", "download_hash": "same", "owner_identity": None, "task_reference": None},
+            {"id": 4, "downloader": "qb", "download_hash": "legacy", "owner_identity": None, "task_reference": None},
+            {"id": 5, "downloader": "tr", "download_hash": "same", "owner_identity": "other", "task_reference": "tr"},
+        ])
+        monkeypatch.setattr(migration, "op", Operations(MigrationContext.configure(connection)))
+        migration.upgrade()
+        tasks = sa.Table("downloadtask", sa.MetaData(), autoload_with=connection)
+        assert set(connection.execute(sa.select(tasks.c.downloader, tasks.c.owner_identity, tasks.c.history_id))) == {
+            ("qb", "new", 2), ("tr", "other", 5),
+        }
+        connection.execute(tasks.update().where(tasks.c.downloader == "qb").values(owner_identity="current"))
+        migration.upgrade()
+        assert connection.scalar(sa.select(tasks.c.owner_identity).where(tasks.c.downloader == "qb")) == "current"
+        with pytest.raises(RuntimeError, match="备份"):
+            migration.downgrade()
+        connection.execute(tasks.delete())
+        migration.downgrade()
+        migration.downgrade()
+        assert not sa.inspect(connection).has_table("downloadtask")
+
+
+def test_download_context_search_uses_template_page_and_literal_keyword(db):
+    """
+    下载选择器仅通过专用分页检索标题或种子名，百分号不作为通配符解释。
+    """
+    first, second, _other = db.add(
+        DownloadHistory(path="/one", type="电影", title="context%one", date="2026-01-01"),
+        DownloadHistory(path="/two", type="电影", title="other", torrent_name="context%two", date="2026-01-01"),
+        DownloadHistory(path="/wild", type="电影", title="contextXwild", date="2026-01-01"),
+    )
+
+    async def exercise():
+        """
+        在选择器实际使用的请求仓储中检查两页结果与总数。
+        """
+        async with async_session_scope() as session:
+            repository = SessionDownloadHistoryRepository(session)
+            records, total = await repository.async_template_page(page=1, count=1, keyword="context%")
+            assert [record.id for record in records] == [second.id]
+            assert total == 2
+            records, total = await repository.async_template_page(page=2, count=1, keyword="context%")
+            assert [record.id for record in records] == [first.id]
+            assert total == 2
+
+    asyncio.run(exercise())

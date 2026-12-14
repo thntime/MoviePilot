@@ -88,6 +88,44 @@ def _planning_fields(path: str) -> dict[str, object]:
     }
 
 
+@pytest.mark.parametrize("task_downloader", ["qbittorrent", "transmission", None])
+def test_torrent_query_scopes_downloader_and_preserves_pending_evidence(db, task_downloader):
+    """
+    按冻结的 Hash 和下载器匹配；旧记录缺少实例时保守阻断，查询不投影损坏的其余字段。
+    """
+    pending = _leased_pending(task_id="torrent-query", execution_state="manual_review")
+    pending.planning_input = {"options": {"download_hash": "hash1", "downloader": task_downloader}}
+    db.add(pending)
+    db.session.flush()
+    before = pending.to_dict()
+    oper = TransferPendingOper(db.session)
+
+    assert oper.has_torrent_tasks(download_hash="hash1", downloader="qbittorrent") is (
+        task_downloader in (None, "qbittorrent")
+    )
+    assert oper.has_torrent_tasks(download_hash="hash1", downloader=None) is True
+    assert oper.has_torrent_tasks(download_hash="hash2", downloader="qbittorrent") is False
+    assert oper.has_torrent_tasks(download_hash="hash1", downloader="other") is (task_downloader is None)
+    assert pending.to_dict() == before
+
+
+def test_torrent_query_matches_legacy_input_without_downloader(db):
+    """
+    旧输入未保存下载器实例时仍阻止对应种子误打标签，无下载身份的手动任务不匹配。
+    """
+    pending = _leased_pending(task_id="legacy-torrent-query", execution_state="retry_wait")
+    pending.planning_input = {"options": {"download_hash": "legacy-hash"}}
+    unrelated = _leased_pending(task_id="manual-torrent-query", execution_state="failed")
+    unrelated.planning_input = {"options": {}}
+    db.add(pending)
+    db.add(unrelated)
+    db.session.flush()
+    oper = TransferPendingOper(db.session)
+
+    assert oper.has_torrent_tasks(download_hash="legacy-hash", downloader="qbittorrent") is True
+    assert oper.has_torrent_tasks(download_hash="unknown", downloader=None) is False
+
+
 def test_stage_admit_is_idempotent_and_keeps_stable_task_id(db):
     """
     显式准入重复执行时必须复用首个稳定任务标识。
@@ -448,4 +486,136 @@ def test_transactional_repository_rolls_back_failed_write(monkeypatch):
         repository.record_enqueue_failure(task_id="task", error="failure")
 
     assert session.rollbacks == 1
+    assert session.commits == 0
+
+
+def test_cancel_unstarted_helpers_handle_empty_inputs_and_owner_scope(db) -> None:
+    """
+    批量与单条取消接口在空参数时应安全返回 0，并在未传 owner_id 时保留活动租约任务。
+    """
+    assert TransferPending.cancel_unstarted_by_identity(
+        db.session,
+        storage="",
+        src_path="/mnt/a.mkv",
+        owner_id=None,
+        now_time="2026-08-27 10:01:00.000000",
+    ) == 0
+    assert TransferPending.cancel_all_unstarted(
+        db.session,
+        owner_id=None,
+        now_time="",
+    ) == 0
+    assert TransferPending.count_unclaimed_unstarted(
+        db.session,
+        now_time="",
+    ) == 0
+
+    db.add(_leased_pending(task_id="cancel-leased", execution_state="not_started"))
+    TransferPending.stage_admit(
+        db.session,
+        task_id="cancel-unleased-one",
+        storage="local",
+        src_path="/mnt/cancel-one.mkv",
+        state="accepted",
+        now_time="2026-08-27 10:00:00",
+        **_planning_fields("/mnt/cancel-one.mkv"),
+    )
+    TransferPending.stage_admit(
+        db.session,
+        task_id="cancel-unleased-two",
+        storage="local",
+        src_path="/mnt/cancel-two.mkv",
+        state="accepted",
+        now_time="2026-08-27 10:00:00",
+        **_planning_fields("/mnt/cancel-two.mkv"),
+    )
+    db.session.flush()
+
+    assert TransferPending.count_unclaimed_unstarted(
+        db.session,
+        now_time="2026-08-27 10:01:00.000000",
+    ) == 2
+    assert TransferPending.cancel_unstarted_by_identity(
+        db.session,
+        storage="local",
+        src_path="/mnt/cancel-one.mkv",
+        owner_id=None,
+        now_time="2026-08-27 10:01:00.000000",
+    ) == 1
+    assert TransferPending.cancel_all_unstarted(
+        db.session,
+        owner_id=None,
+        now_time="2026-08-27 10:01:00.000000",
+    ) == 1
+    # 未指定 owner_id 时，仍持有未过期租约的任务必须保留
+    assert db.session.execute(
+        select(TransferPending).where(TransferPending.task_id == "cancel-leased")
+    ).scalar_one_or_none() is not None
+
+
+def test_transactional_repository_cancel_guards_and_rollback(monkeypatch) -> None:
+    """
+    取消接口对空参数应短路返回 0，数据库写入失败时应回滚事务并传播异常。
+    """
+    class SessionContext:
+        """
+        为取消写入回滚断言提供最小 Session 上下文。
+        """
+
+        def __init__(self):
+            """
+            初始化提交与回滚计数。
+            """
+            self.commits = 0
+            self.rollbacks = 0
+
+        def __enter__(self):
+            """
+            返回当前伪会话。
+            """
+            return self
+
+        def __exit__(self, _exc_type, _exc_value, _traceback):
+            """
+            不吞掉被测异常。
+            """
+            return False
+
+        def commit(self):
+            """
+            记录提交调用。
+            """
+            self.commits += 1
+
+        def rollback(self):
+            """
+            记录回滚调用。
+            """
+            self.rollbacks += 1
+
+    session = SessionContext()
+    repository = TransactionalTransferAdmissionRepository(lambda: session)
+
+    assert repository.cancel_unstarted_by_identity(storage="", src_path="/mnt/a.mkv") == 0
+    assert repository.cancel_unstarted_by_identity(storage="local", src_path="") == 0
+    assert session.commits == 0
+    assert session.rollbacks == 0
+
+    monkeypatch.setattr(
+        TransferPendingOper,
+        "stage_cancel_unstarted_by_identity",
+        lambda self, **_kwargs: (_ for _ in ()).throw(ValueError("cancel single failed")),
+    )
+    with pytest.raises(ValueError, match="cancel single failed"):
+        repository.cancel_unstarted_by_identity(storage="local", src_path="/mnt/a.mkv")
+
+    monkeypatch.setattr(
+        TransferPendingOper,
+        "stage_cancel_all_unstarted",
+        lambda self, **_kwargs: (_ for _ in ()).throw(ValueError("cancel all failed")),
+    )
+    with pytest.raises(ValueError, match="cancel all failed"):
+        repository.cancel_all_unstarted(owner_id="worker")
+
+    assert session.rollbacks == 2
     assert session.commits == 0

@@ -211,11 +211,6 @@
       "group": "authentication",
       "source_file": "app/runtime/config.py"
     },
-    "AUTO_DOWNLOAD_USER": {
-      "description": "交互搜索自动下载用户ID，使用,分割",
-      "group": "downloads",
-      "source_file": "app/runtime/config.py"
-    },
     "AUTO_UPDATE_RESOURCE": {
       "description": "后台检查站点资源包，确认后由启动器在进程拉起前应用",
       "group": "system_update",
@@ -971,6 +966,11 @@
       "group": "music",
       "source_file": "app/runtime/config.py"
     },
+    "MUSIC_ENABLE": {
+      "description": "启用音乐功能；关闭后隐藏音乐入口及设置并停止音乐业务，纯音乐站点访问由 MUSIC_SITE_ACCESS_ENABLE 控制，保留已有配置与数据",
+      "group": "music",
+      "source_file": "app/runtime/config.py"
+    },
     "MUSIC_LOCAL_COVER_ENABLE": {
       "description": "是否同步整理同目录音乐封面，并在在线封面不可用时用于内嵌回退",
       "group": "music",
@@ -999,6 +999,11 @@
     "MUSIC_RENAME_FORMAT": {
       "description": "音乐重命名格式",
       "group": "transfer",
+      "source_file": "app/runtime/config.py"
+    },
+    "MUSIC_SITE_ACCESS_ENABLE": {
+      "description": "音乐功能关闭后是否保留纯音乐站点访问，用于签到、账号状态刷新等站点维护；默认关闭，不启用音乐搜索、订阅、下载或整理",
+      "group": "music",
       "source_file": "app/runtime/config.py"
     },
     "MUSIC_TRACK_MATCH": {
@@ -1412,7 +1417,7 @@
       "source_file": "app/runtime/config.py"
     },
     "WALLPAPER": {
-      "description": "登录页面壁纸来源：空字符串表示无壁纸，另支持 tmdb/bing/mediaserver/customize/static",
+      "description": "壁纸来源：默认 tmdb（用于登录页与深色玻璃主界面），空字符串表示无壁纸，另支持 bing/mediaserver/customize/static",
       "group": "personalization",
       "source_file": "app/runtime/config.py"
     },
@@ -1422,7 +1427,7 @@
       "source_file": "app/runtime/config.py"
     },
     "WALLPAPER_ROTATION_INTERVAL": {
-      "description": "壁纸轮换间隔（秒），0 表示不轮换",
+      "description": "壁纸轮换间隔（秒），默认 60，0 表示不轮换",
       "group": "personalization",
       "source_file": "app/runtime/config.py"
     },
@@ -1456,6 +1461,11 @@
     "BestVersionFilterRuleGroups": {
       "description": "洗版默认过滤规则组",
       "enum_name": "BestVersionFilterRuleGroups",
+      "source_file": "app/schemas/types.py"
+    },
+    "ChannelSettings": {
+      "description": "共享渠道连接、通知路由和交互策略的原子配置快照。",
+      "enum_name": "ChannelSettings",
       "source_file": "app/schemas/types.py"
     },
     "ContentVariantRules": {
@@ -1561,6 +1571,16 @@
     "MountedLocalDiskDeleteEmptyDirs": {
       "description": "挂载型本地盘是否删除空目录",
       "enum_name": "MountedLocalDiskDeleteEmptyDirs",
+      "source_file": "app/schemas/types.py"
+    },
+    "MusicIndexerSites": {
+      "description": "音乐资源搜索站点范围，留空时使用全部支持音乐的启用站点",
+      "enum_name": "MusicIndexerSites",
+      "source_file": "app/schemas/types.py"
+    },
+    "MusicRssSites": {
+      "description": "音乐订阅站点范围，留空时使用全部支持音乐的启用站点",
+      "enum_name": "MusicRssSites",
       "source_file": "app/schemas/types.py"
     },
     "NativePasskeyInstanceUrls": {
@@ -1674,7 +1694,7 @@
       "source_file": "app/schemas/types.py"
     },
     "NotificationTemplates": {
-      "description": "通知消息格式模板",
+      "description": "四场景通知文字模板对象；仅 title/text/rich_message，省略继承默认，空字符串清空；保存必须携带 expected_revision",
       "enum_name": "NotificationTemplates",
       "source_file": "app/schemas/types.py"
     },

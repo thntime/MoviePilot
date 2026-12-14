@@ -24,6 +24,7 @@ from app.application.scheduling import (  # noqa: E402
     JobSpec,
 )
 from app.runtime.execution import IdleCacheReleasingThreadPoolExecutor
+from app.runtime.features import music_enabled
 from app.runtime.scheduling import TimerUtils
 from app.scheduler.contract import _SchedulerOwnerBase
 from app.scheduler.services import SchedulerServices
@@ -98,11 +99,14 @@ class _SchedulerThreadPoolExecutor(BasePoolExecutor):  # type: ignore[misc]
     APScheduler 线程池执行器：定时任务线程按需增长、不收缩，空闲时交还各自的分配器线程缓存。
     """
 
-    def __init__(self, max_workers: int) -> None:
+    def __init__(self, max_workers: int, thread_name_prefix: str) -> None:
         """
         以空闲时刷新线程缓存的线程池作为 APScheduler 的底层池。
+
+        :param max_workers: 最大 worker 数
+        :param thread_name_prefix: worker 线程名前缀
         """
-        super().__init__(IdleCacheReleasingThreadPoolExecutor(max_workers))
+        super().__init__(IdleCacheReleasingThreadPoolExecutor(max_workers, thread_name_prefix=thread_name_prefix))
 
 
 class SchedulerCatalogOwner(_SchedulerOwnerBase):
@@ -141,7 +145,8 @@ class SchedulerCatalogOwner(_SchedulerOwnerBase):
         schedules: List[_MediaServerSchedule] = []
         job_ids: set[str] = set()
         for mediaserver in mediaservers:
-            if not mediaserver or not mediaserver.enabled or not mediaserver.name:
+            if (not mediaserver or not mediaserver.enabled or not mediaserver.name
+                    or (not music_enabled() and mediaserver.type == "navidrome")):
                 continue
             interval = cls._get_mediaserver_sync_interval(
                 mediaserver=mediaserver,
@@ -316,8 +321,8 @@ class SchedulerCatalogOwner(_SchedulerOwnerBase):
         self._scheduler = BackgroundScheduler(
             timezone=config.timezone,
             executors={
-                "default": _SchedulerThreadPoolExecutor(config.scheduler_workers),
-                "agent": _SchedulerThreadPoolExecutor(_AGENT_SCHEDULER_WORKERS),
+                "default": _SchedulerThreadPoolExecutor(config.scheduler_workers, "moviepilot-scheduler"),
+                "agent": _SchedulerThreadPoolExecutor(_AGENT_SCHEDULER_WORKERS, "moviepilot-scheduler-agent"),
             },
             job_defaults={"coalesce": True, "max_instances": 1, "misfire_grace_time": None},
         )

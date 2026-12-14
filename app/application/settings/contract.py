@@ -19,7 +19,9 @@ from app.application.security.secrets import is_secret_setting_key
 from app.runtime.config import Settings
 from app.schemas.agent import AgentMcpServerConfig
 from app.schemas.category import ClassificationPolicyState
+from app.schemas.channel import ChannelSettings
 from app.schemas.common import JsonData
+from app.schemas.notification import NotificationTemplate
 from app.schemas.plugin import PluginFoldersData
 from app.schemas.rule import CustomRule, FilterRuleGroup
 from app.schemas.site import SiteAuth
@@ -302,12 +304,12 @@ SYSTEMCONFIG_CONTRACTS: dict[SystemConfigKey, _SystemConfigContract] = {
     SystemConfigKey.DanmakuBindings: _internal_contract(
         "media_servers", Optional[dict[str, JsonData]]
     ),
-    SystemConfigKey.Notifications: _contract(
-        "notifications",
-        Optional[list[NotificationConf]],
-        operations=_LIST_OBJECT_OPERATIONS,
-        match_field="name",
-        sensitive=True,
+    SystemConfigKey.Notifications: _managed_contract(
+        "notifications", Optional[list[NotificationConf]],
+        "notification/config", sensitive=True,
+    ),
+    SystemConfigKey.ChannelSettings: _internal_contract(
+        "notifications", Optional[ChannelSettings], sensitive=True,
     ),
     SystemConfigKey.AppPushCredentials: _internal_contract(
         "notifications", Optional[dict[str, JsonData]], sensitive=True
@@ -339,8 +341,18 @@ SYSTEMCONFIG_CONTRACTS: dict[SystemConfigKey, _SystemConfigContract] = {
         Optional[list[int]],
         operations=_LIST_SCALAR_OPERATIONS,
     ),
+    SystemConfigKey.MusicIndexerSites: _contract(
+        "music_search_sites",
+        Optional[list[int]],
+        operations=_LIST_SCALAR_OPERATIONS,
+    ),
     SystemConfigKey.RssSites: _contract(
         "subscribe_sites",
+        Optional[list[int]],
+        operations=_LIST_SCALAR_OPERATIONS,
+    ),
+    SystemConfigKey.MusicRssSites: _contract(
+        "music_subscribe_sites",
         Optional[list[int]],
         operations=_LIST_SCALAR_OPERATIONS,
     ),
@@ -605,7 +617,7 @@ SYSTEMCONFIG_CONTRACTS: dict[SystemConfigKey, _SystemConfigContract] = {
         sensitive=True,
     ),
     SystemConfigKey.NotificationTemplates: _contract(
-        "notifications", Optional[dict[str, str]], operations=_OBJECT_OPERATIONS
+        "notifications", dict[str, NotificationTemplate], operations=_OBJECT_OPERATIONS
     ),
     SystemConfigKey.NotificationClearBefore: _internal_contract(
         "notifications", Optional[NotificationClearState]

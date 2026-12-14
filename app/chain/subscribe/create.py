@@ -13,6 +13,7 @@ from app.application.subscription.write import (
     add_subscribe,
     async_add_subscribe,
     build_subscription_create_request,
+    verify_subscription_authorization,
 )
 from app.chain.media import MediaChain
 from app.chain.subscribe.context import _SubscribeCreateContext, _SubscribePostCommitContext
@@ -20,11 +21,14 @@ from app.chain.subscribe.contract import _SubscribeOwnerBase
 from app.chain.subscribe.identity import (
     async_find_existing_subscription,
     find_existing_subscription,
+    infer_tv_season_by_year,
     media_recognize_kwargs,
+    resolve_converted_tmdb_target,
 )
 from app.domain.context import MediaInfo
 from app.domain.meta.metamusic import MetaMusic
 from app.domain.metainfo import MetaInfo
+from app.runtime.features import media_enabled
 from app.runtime.log import logger
 from app.runtime.settings import get_runtime_setting
 from app.schemas.common import JsonData
@@ -136,6 +140,11 @@ class SubscribeCreateOwner(_SubscribeOwnerBase):
             if not kwargs.get("filter_groups")
             else kwargs.get("filter_groups"),
         }
+        if "search_interval" not in kwargs:
+            # 旧配置可能绕过当前设置校验，非法周期不能写入新订阅。
+            interval = self._SubscribeChain__get_default_subscribe_config(mtype, "search_interval")
+            if isinstance(interval, int) and not isinstance(interval, bool) and 1 <= interval <= 8760:
+                defaults["search_interval"] = interval
         if mtype == MediaType.MUSIC:
             # 音乐允许按音质洗版，但没有电视剧整包洗版和 IMDB 搜索语义。
             defaults.update(
@@ -262,10 +271,23 @@ class SubscribeCreateOwner(_SubscribeOwnerBase):
                 f"{context.mediainfo.title_year if context.mediainfo else context.title}"
             )
             return
-        if context.season is None and converted.type == MediaType.TV:
-            projected_season = tmdbinfo.get("season") if tmdbinfo else None
-            if isinstance(projected_season, int) and projected_season > 0:
-                context.season = projected_season
+        source_year = (getattr(context.mediainfo, "year", None) if context.mediainfo else None) or getattr(
+            context, "year", None
+        )
+        accepted, target_season = resolve_converted_tmdb_target(
+            source_year=source_year,
+            requested_season=context.season,
+            projected_season=tmdbinfo.get("season") if tmdbinfo else None,
+            converted=converted,
+        )
+        if not accepted:
+            logger.warning(
+                f"转换结果与原订阅年份不符，订阅沿用原身份：{source}:{media_id} -> "
+                f"TMDB {tmdb_id}（{converted.title_year}）"
+            )
+            return
+        if context.season is None and target_season is not None:
+            context.season = target_season
         logger.info(f"订阅身份已由 {source}:{media_id} 转换为 TMDB {tmdb_id}：{converted.title_year}")
         context.mediainfo = converted
 
@@ -424,7 +446,7 @@ class SubscribeCreateOwner(_SubscribeOwnerBase):
             context.season = None
             return None
         if context.season is None:
-            context.season = 1
+            context.season = infer_tv_season_by_year(mediainfo, getattr(context, "year", None)) or 1
         if not context.options.get("total_episode"):
             if not mediainfo.seasons or context.episode_group:
                 mediainfo = MediaChain().recognize_media(
@@ -472,7 +494,7 @@ class SubscribeCreateOwner(_SubscribeOwnerBase):
             context.season = None
             return None
         if context.season is None:
-            context.season = 1
+            context.season = infer_tv_season_by_year(mediainfo, getattr(context, "year", None)) or 1
         if not context.options.get("total_episode"):
             if not mediainfo.seasons or context.episode_group:
                 mediainfo = await MediaChain().async_recognize_media(
@@ -612,7 +634,9 @@ class SubscribeCreateOwner(_SubscribeOwnerBase):
             notification=notification,
         )
 
-    def _SubscribeChain__persist_subscribe_create(self, context: _SubscribeCreateContext) -> Tuple[Optional[int], str]:
+    def _SubscribeChain__persist_subscribe_create(
+        self, context: _SubscribeCreateContext, authorize: Callable[[], None] | None = None,
+    ) -> Tuple[Optional[int], str]:
         """
         同步提交订阅，并在提交成功后按原顺序执行消息、事件和统计。
         """
@@ -620,6 +644,8 @@ class SubscribeCreateOwner(_SubscribeOwnerBase):
             return None, "未识别到媒体信息"
         existing = find_existing_subscription(context, self.subscription_repository)
         if existing:
+            if authorize is not None:
+                verify_subscription_authorization(authorize)
             return existing.id, "订阅已存在"
         mediainfo = context.mediainfo
         post_commit_context = self._SubscribeChain__subscribe_post_commit_context(
@@ -627,6 +653,8 @@ class SubscribeCreateOwner(_SubscribeOwnerBase):
             self._SubscribeChain__build_subscribe_notification(context),
         )
         try:
+            if authorize is not None:
+                verify_subscription_authorization(authorize)
             sid, err_msg = add_subscribe(
                 mediainfo=mediainfo,
                 subscribe_oper=self.subscription_repository,
@@ -650,6 +678,7 @@ class SubscribeCreateOwner(_SubscribeOwnerBase):
     async def _SubscribeChain__async_persist_subscribe_create(
         self,
         context: _SubscribeCreateContext,
+        authorize: Callable[[], Awaitable[None]] | None = None,
     ) -> Tuple[Optional[int], str]:
         """
         异步提交订阅，并在提交成功后按原顺序执行消息、事件和统计。
@@ -658,6 +687,8 @@ class SubscribeCreateOwner(_SubscribeOwnerBase):
             return None, "未识别到媒体信息"
         existing = await async_find_existing_subscription(context, self.subscription_repository)
         if existing:
+            if authorize is not None:
+                await authorize()
             return existing.id, "订阅已存在"
         mediainfo = context.mediainfo
         post_commit_context = self._SubscribeChain__subscribe_post_commit_context(
@@ -665,6 +696,8 @@ class SubscribeCreateOwner(_SubscribeOwnerBase):
             self._SubscribeChain__build_subscribe_notification(context),
         )
         try:
+            if authorize is not None:
+                await authorize()
             sid, err_msg = await async_add_subscribe(
                 mediainfo=mediainfo,
                 subscribe_oper=self.subscription_repository,
@@ -703,11 +736,17 @@ class SubscribeCreateOwner(_SubscribeOwnerBase):
         exist_ok: Optional[bool] = False,
         media_source: Optional[MediaSource] = None,
         media_id: Optional[str] = None,
+        *,
+        _authorize: Callable[[], None] | None = None,
         **kwargs: Any,
     ) -> Tuple[Optional[int], str]:
         """
         识别媒体信息并添加订阅
+
+        :param _authorize: 渠道入口注入的订阅权限复核，仅对本次写入生效
         """
+        if not media_enabled(mtype):
+            return None, "音乐功能已关闭"
         logger.info(f"开始添加订阅，标题：{title} ...")
         context, error = self._SubscribeChain__build_subscribe_create_context(
             title,
@@ -736,7 +775,7 @@ class SubscribeCreateOwner(_SubscribeOwnerBase):
         if error:
             return None, error
         self._SubscribeChain__finalize_subscribe_create_context(context)
-        return self._SubscribeChain__persist_subscribe_create(context)
+        return self._SubscribeChain__persist_subscribe_create(context, _authorize)
 
     async def async_add(
         self,
@@ -753,11 +792,17 @@ class SubscribeCreateOwner(_SubscribeOwnerBase):
         exist_ok: Optional[bool] = False,
         media_source: Optional[MediaSource] = None,
         media_id: Optional[str] = None,
+        *,
+        _authorize: Callable[[], Awaitable[None]] | None = None,
         **kwargs: Any,
     ) -> Tuple[Optional[int], str]:
         """
         异步识别媒体信息并添加订阅
+
+        :param _authorize: 渠道入口注入的订阅权限复核，仅对本次写入生效
         """
+        if not media_enabled(mtype):
+            return None, "音乐功能已关闭"
         logger.info(f"开始添加订阅，标题：{title} ...")
         context, error = await self._SubscribeChain__async_prepare_subscribe_create(
             title,
@@ -777,7 +822,7 @@ class SubscribeCreateOwner(_SubscribeOwnerBase):
         )
         if error or context is None or context.mediainfo is None:
             return None, error or "订阅准备失败"
-        return await self._SubscribeChain__async_persist_subscribe_create(context)
+        return await self._SubscribeChain__async_persist_subscribe_create(context, _authorize)
 
     async def _SubscribeChain__async_prepare_subscribe_create(
         self,

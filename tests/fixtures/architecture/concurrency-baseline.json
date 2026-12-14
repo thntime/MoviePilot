@@ -32,12 +32,6 @@
     },
     "target": "asyncio.to_thread"
   },
-  "app/adapters/network/browser.py:concurrent.futures.ThreadPoolExecutor": {
-    "owners": {
-      "BrowserSessionHelper._get_session_executor": 1
-    },
-    "target": "concurrent.futures.ThreadPoolExecutor"
-  },
   "app/adapters/network/browser.py:threading.Thread": {
     "owners": {
       "_BrowserLaunchOwner.__init__": 1
@@ -215,12 +209,6 @@
     },
     "target": "asyncio.to_thread"
   },
-  "app/agent/tools/base.py:concurrent.futures.ThreadPoolExecutor": {
-    "owners": {
-      "_submit_blocking_call": 1
-    },
-    "target": "concurrent.futures.ThreadPoolExecutor"
-  },
   "app/agent/tools/impl/execute_command.py:asyncio.create_task": {
     "owners": {
       "ExecuteCommandTool._acquire_command_slot": 2,
@@ -260,62 +248,6 @@
       "batch_ai_redo_transfer_history": 1
     },
     "target": "asyncio.to_thread"
-  },
-  "app/api/endpoints/netdisk.py:app.runtime.execution.run_in_threadpool": {
-    "owners": {
-      "cancel_qr_login": 1,
-      "check_all_accounts": 2,
-      "clear_recycle_bin": 1,
-      "confirm_qr_login": 1,
-      "create_cookie_account": 1,
-      "create_cookiecloud_account": 1,
-      "create_password_account": 1,
-      "delete_account": 1,
-      "delete_share_blacklist": 1,
-      "get_account_detail": 1,
-      "list_accounts": 1,
-      "list_share_blacklist": 1,
-      "login_with_sms": 1,
-      "poll_qr_login": 1,
-      "preview_share": 1,
-      "probe_account": 1,
-      "qr_login_frame": 1,
-      "qr_login_input": 1,
-      "qr_login_stream": 2,
-      "qr_login_stream.receiver": 1,
-      "qr_login_stream.sender": 1,
-      "refresh_account": 1,
-      "send_sms_code": 1,
-      "start_qr_login": 1,
-      "update_account": 3
-    },
-    "target": "app.runtime.execution.run_in_threadpool"
-  },
-  "app/api/endpoints/netdisk.py:asyncio.create_task": {
-    "owners": {
-      "qr_login_stream": 2,
-      "qr_login_vnc": 2
-    },
-    "target": "asyncio.create_task"
-  },
-  "app/api/endpoints/netdisk.py:asyncio.to_thread": {
-    "owners": {
-      "qr_login_stream.sender": 1
-    },
-    "target": "asyncio.to_thread"
-  },
-  "app/api/endpoints/netdisk_files.py:app.runtime.execution.run_in_threadpool": {
-    "owners": {
-      "drive_capabilities": 1,
-      "drive_delete": 1,
-      "drive_list": 1,
-      "drive_move": 1,
-      "drive_quota": 1,
-      "drive_rename": 1,
-      "drive_share": 1,
-      "drive_stream": 2
-    },
-    "target": "app.runtime.execution.run_in_threadpool"
   },
   "app/api/endpoints/openai.py:app.runtime.execution.run_in_threadpool": {
     "owners": {
@@ -369,8 +301,7 @@
   },
   "app/application/messaging/agent.py:asyncio.create_task": {
     "owners": {
-      "WebAgentEventPublisher.__init__": 1,
-      "_build_traditional_web_agent_stream.event_generator": 1
+      "WebAgentEventPublisher.__init__": 1
     },
     "target": "asyncio.create_task"
   },
@@ -380,6 +311,12 @@
       "transcribe_web_agent_audio_input": 1
     },
     "target": "asyncio.to_thread"
+  },
+  "app/application/messaging/channel/settings.py:app.runtime.execution.run_in_threadpool_to_completion": {
+    "owners": {
+      "ChannelSettingsService.rotate_credential": 1
+    },
+    "target": "app.runtime.execution.run_in_threadpool_to_completion"
   },
   "app/application/messaging/message.py:threading.Thread": {
     "owners": {
@@ -445,12 +382,6 @@
     },
     "target": "app.runtime.execution.run_in_threadpool"
   },
-  "app/chain/download/reconcile.py:threading.Thread": {
-    "owners": {
-      "DownloadFailureReconcileOwner.reconcile_netdisk_failures": 1
-    },
-    "target": "threading.Thread"
-  },
   "app/chain/media/album.py:app.runtime.execution.run_in_threadpool": {
     "owners": {
       "MediaAlbumOwner._async_match_music_album_directory": 1,
@@ -500,24 +431,6 @@
     },
     "target": "threading.Thread"
   },
-  "app/chain/transfer/settlement.py:threading.Thread": {
-    "owners": {
-      "TransferSettlementOwner._rollback_subscribe_on_transfer_failure": 1
-    },
-    "target": "threading.Thread"
-  },
-  "app/db/worker.py:concurrent.futures.Executor.submit": {
-    "owners": {
-      "DatabaseWorker.run": 1
-    },
-    "target": "concurrent.futures.Executor.submit"
-  },
-  "app/db/worker.py:concurrent.futures.ThreadPoolExecutor": {
-    "owners": {
-      "DatabaseWorker.start": 1
-    },
-    "target": "concurrent.futures.ThreadPoolExecutor"
-  },
   "app/main.py:threading.Thread": {
     "owners": {
       "start_tray": 1
@@ -530,27 +443,9 @@
     },
     "target": "app.runtime.execution.run_in_threadpool"
   },
-  "app/modules/cloudsaver/__init__.py:asyncio.to_thread": {
-    "owners": {
-      "CloudSaverModule.async_search_netdisk_torrents": 1
-    },
-    "target": "asyncio.to_thread"
-  },
-  "app/modules/cloudsaver/__init__.py:concurrent.futures.Executor.submit": {
-    "owners": {
-      "CloudSaverModule._filter_alive_shares": 1
-    },
-    "target": "concurrent.futures.Executor.submit"
-  },
-  "app/modules/cloudsaver/__init__.py:concurrent.futures.ThreadPoolExecutor": {
-    "owners": {
-      "CloudSaverModule._filter_alive_shares": 1
-    },
-    "target": "concurrent.futures.ThreadPoolExecutor"
-  },
   "app/modules/discord/discord.py:app.runtime.execution.run_in_threadpool": {
     "owners": {
-      "Discord._send_file": 1
+      "_is_regular_file_async": 1
     },
     "target": "app.runtime.execution.run_in_threadpool"
   },
@@ -583,36 +478,6 @@
       "SiteSpider.async_get_torrents": 1
     },
     "target": "app.runtime.execution.run_in_threadpool"
-  },
-  "app/modules/netdisk/__init__.py:concurrent.futures.Executor.submit": {
-    "owners": {
-      "NetdiskModule._download_pending_files": 1
-    },
-    "target": "concurrent.futures.Executor.submit"
-  },
-  "app/modules/netdisk/__init__.py:concurrent.futures.ThreadPoolExecutor": {
-    "owners": {
-      "NetdiskModule._download_pending_files": 1
-    },
-    "target": "concurrent.futures.ThreadPoolExecutor"
-  },
-  "app/modules/netdisk/__init__.py:threading.Thread": {
-    "owners": {
-      "NetdiskModule._resume_task": 2,
-      "NetdiskModule.download": 1,
-      "NetdiskModule.download_existing": 1,
-      "NetdiskModule.start_torrents": 1
-    },
-    "target": "threading.Thread"
-  },
-  "app/modules/netdisk/engine.py:threading.Thread": {
-    "owners": {
-      "ChunkedDownloader._refill_missing": 1,
-      "ChunkedDownloader._run_elastic": 1,
-      "ChunkedDownloader._run_main": 1,
-      "ChunkedDownloader.run": 1
-    },
-    "target": "threading.Thread"
   },
   "app/modules/qqbot/gateway.py:threading.Thread": {
     "owners": {
@@ -831,6 +696,8 @@
   },
   "app/startup/initializers/modules.py:app.runtime.execution.run_in_threadpool_to_completion": {
     "owners": {
+      "_probe_channel_identity": 1,
+      "_reconcile_channel_connections": 1,
       "stop_modules.run_step": 1
     },
     "target": "app.runtime.execution.run_in_threadpool_to_completion"

@@ -16,6 +16,7 @@ from app.application.subscription.contract import (
 )
 from app.application.subscription.lookup import SubscriptionIdentityLookup
 from app.domain.airwindow import AIR_SEARCH_RETRY_MINUTES
+from app.application.subscription.ownership import subscription_owner_revision
 from app.domain.context import MediaInfo
 from app.domain.meta.metabase import MetaBase
 from app.schemas.common import JsonData
@@ -74,20 +75,56 @@ class SubscriptionQueryService:
         payload = record.to_dict()
         payload["completed_tracks"] = compute_subscribe_completed_tracks(record)
         payload.pop("downloaded_tracks", None)
-        return SubscribeView.model_validate(payload)
+        owner = payload.pop("owner_identity", None)
+        view = SubscribeView.model_validate(payload)
+        view._owner_identity = owner if isinstance(owner, str) else None
+        view.ownership_pending = not view._owner_identity
+        if view.ownership_pending:
+            view.ownership_revision = subscription_owner_revision(record)
+        return view
+
+    async def list_template_records(
+        self, *, completed: bool = False, page: int = 1, count: int = 20,
+        media_type: str | None = None, keyword: str | None = None,
+        latest_only: bool = False,
+    ) -> tuple[list[SubscribeView], int]:
+        """
+        管理员选择器按媒体身份查询当前或已完成订阅，不改变普通历史页语义。
+
+        :param completed: 是否查询已完成订阅历史
+        :param page: 从一开始的页码
+        :param count: 每页记录上限
+        :param media_type: 可选电影、电视剧或音乐筛选
+        :param keyword: 订阅标题的字面包含检索
+        :param latest_only: 仅查询最新一条，结果总数为零或一
+        :return: 每组最新记录的公开 DTO 和去重后的总数
+        """
+        repository = self._history_repository if completed else self._async_repository
+        if repository is None:
+            raise RuntimeError("通知上下文查询端口未注册")
+        records, total = await repository.async_template_page(
+            page=page, count=count, media_type=media_type, keyword=keyword, latest_only=latest_only,
+        )
+        return [self._to_public_view(record) for record in records], total
 
     async def list_public(
         self,
         username: Optional[str] = None,
         page: Optional[int] = None,
         count: Optional[int] = None,
+        *,
+        owner_identity: str | None = None,
     ) -> list[SubscribeView]:
         """
         按 owner 和可选数据库窗口读取公开订阅 DTO。
         """
         if self._async_repository is None:
             raise RuntimeError("异步订阅查询端口未注册")
-        if username:
+        if owner_identity is not None:
+            records = await self._async_repository.async_list_by_username(
+                username or "", page=page, count=count, owner_identity=owner_identity,
+            )
+        elif username:
             if page is None and count is None:
                 records = await self._async_repository.async_list_by_username(
                     username=username
@@ -108,12 +145,14 @@ class SubscriptionQueryService:
                 )
         return [self._to_public_view(record) for record in records]
 
-    async def count_public(self, username: Optional[str] = None) -> int:
+    async def count_public(self, username: Optional[str] = None, *, owner_identity: str | None = None) -> int:
         """
         按 owner 范围返回公开订阅精确总数。
         """
         if self._async_repository is None:
             raise RuntimeError("异步订阅查询端口未注册")
+        if owner_identity is not None:
+            return await self._async_repository.async_count(owner_identity=owner_identity)
         return await self._async_repository.async_count(username=username)
 
     async def get_public(self, subscribe_id: int) -> Optional[SubscribeView]:
@@ -201,13 +240,18 @@ class SubscriptionQueryService:
         page: int = 1,
         count: int = 30,
         username: Optional[str] = None,
+        owner_identity: str | None = None,
     ) -> list[SubscribeView]:
         """
         分页读取订阅历史 DTO。
         """
         if self._history_repository is None:
             raise RuntimeError("订阅历史查询端口未注册")
-        if username:
+        if owner_identity is not None:
+            records = await self._history_repository.async_list_by_type_and_username(
+                mtype, username or "", page, count, owner_identity=owner_identity,
+            )
+        elif username:
             records = await self._history_repository.async_list_by_type_and_username(
                 mtype,
                 username,
@@ -229,17 +273,34 @@ class SubscriptionQueryService:
             result.append(item)
         return result
 
+    async def get_history_public(self, history_id: int) -> Optional[SubscribeView]:
+        """
+        读取已完成订阅的公开模板上下文来源。
+
+        :param history_id: 订阅历史主键
+        :return: 公开订阅 DTO；不存在时为空
+        """
+        if self._history_repository is None:
+            raise RuntimeError("订阅历史查询端口未注册")
+        record = await self._history_repository.async_get(history_id)
+        return self._to_public_view(record) if record else None
+
     async def count_history(
         self,
         mtype: str,
         *,
         username: Optional[str] = None,
+        owner_identity: str | None = None,
     ) -> int:
         """
         按与历史列表相同的 owner 范围返回精确总数。
         """
         if self._history_repository is None:
             raise RuntimeError("订阅历史查询端口未注册")
+        if owner_identity is not None:
+            return await self._history_repository.async_count_by_type_and_username(
+                mtype, username or "", owner_identity=owner_identity,
+            )
         if username:
             return await self._history_repository.async_count_by_type_and_username(
                 mtype,

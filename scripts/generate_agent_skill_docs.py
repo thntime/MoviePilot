@@ -18,11 +18,22 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 # 与对应 SKILL.md 同步维护，重新生成不能回退用户同步所需的版本。
-MOVIEPILOT_API_SKILL_VERSION = "82"
-DATABASE_OPERATION_SKILL_VERSION = "21"
+MOVIEPILOT_API_SKILL_VERSION = "87"
+DATABASE_OPERATION_SKILL_VERSION = "24"
 
 
 DATABASE_TABLE_GUIDES: dict[str, tuple[str, str, str]] = {
+    "channelruletaskgrant": (
+        "Stores scheduled-task grants derived from channel rules, tied to member and policy revisions.",
+        "Inspecting which rule scopes and authorization revision granted an existing scheduled task.",
+        "Owned by channel authorization. Never forge grants, change scopes, or bypass current policy and revocation checks.",
+    ),
+    "webpushsubscription": (
+        "Stores browser push endpoints, keys, immutable account ownership, and registration revisions.",
+        "Checking account-specific delivery, device registration conflicts, and expired endpoint cleanup.",
+        "Owned by the browser notification service. Use authenticated registration or cancellation APIs; "
+        "never replace owners, copy keys, or bypass revision checks through direct writes.",
+    ),
     "channelauthorization": (
         "Stores per-instance channel authorization, approval state, scopes, and immutable business ownership.",
         "Inspecting requests, member capabilities, suspension, and legacy whitelist migration.",
@@ -32,6 +43,11 @@ DATABASE_TABLE_GUIDES: dict[str, tuple[str, str, str]] = {
         "Stores web-initiated one-time channel binding digests and their five-minute expiry.",
         "Checking expiry or consumption without reading or reconstructing the original binding code.",
         "Consumed atomically by two-sided identity verification; never extend expiry, forge digests, or replace owners directly.",
+    ),
+    "channelinboundreceipt": (
+        "Stores short-lived digests of verified inbound channel events and their expiry times.",
+        "Checking whether replay protection has recorded verified inbound events.",
+        "Owned by verified ingress. The host claims and expires these rows in short database transactions.",
     ),
     "alembic_version": (
         "Records the Alembic migration revision currently applied to the database.",
@@ -82,6 +98,12 @@ DATABASE_TABLE_GUIDES: dict[str, tuple[str, str, str]] = {
         "Stores recovery state for download submissions accepted by a downloader but not yet confirmed as a visible task.",
         "Inspecting pending infohashes, target scopes, subscription links, expiry timestamps, and duplicate-submission locks.",
         "Recovery state owned by download reconciliation; never delete or alter rows manually to bypass duplicate protection, and ordinary history retention does not purge it.",
+    ),
+    "downloadtask": (
+        "Stores internal account bindings keyed by downloader instance and torrent hash, without downloader labels.",
+        "Inspecting a task's immutable account owner and optional creation-history reference.",
+        "Written atomically with new downloads; reuse preserves the owner and history cleanup keeps the binding. "
+        "Never forge owners or use direct writes to claim another account's tasks.",
     ),
     "mediaserveritem": (
         "Stores the local index and canonical media identity projected from media-server libraries.",

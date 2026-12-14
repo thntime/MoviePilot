@@ -19,7 +19,7 @@
     "mypy-click.*,fastapi.*": {
       "follow_imports": "silent"
     },
-    "mypy-langchain.*,langchain_core.*,langgraph.*,starlette.*": {
+    "mypy-jinja2.*,langchain.*,langchain_core.*,langgraph.*,starlette.*": {
       "follow_imports": "silent"
     },
     "mypy-lxml.*,Pinyin2Hanzi.*,anitopy.*,apscheduler.*,boto3.*,botocore.*,cloakbrowser.*,cn2an.*,http_ece.*,moviepilot_rust.*,oss2.*,pillow_avif.*,py_vapid.*,pyquery.*,pystray.*,smbclient.*,smbprotocol.*,telegramify_markdown.*,torrentool.*": {
@@ -536,16 +536,6 @@
       ],
       "fingerprint": "ec4309e6fdb9f6bac1d58a2ca622738c53aa76a962db240f70c7e00fb1d7d644",
       "statement": "@router.get('/agent', summary='查询 Agent 可用站点', response_model=List[_SchemaJsonObject], openapi_extra={COLLECTION_TOTAL_OPENAPI_KEY: True})\nasync def read_agent_sites(response: Response=None, status: Literal['active', 'inactive', 'all']='all', name: Optional[str]=None, query: SiteQueryService=Depends(get_site_query_service), current_user: Any=Depends(get_current_active_user_async), page: CompatiblePageParam=None, count: CompatibleCountParam=None) -> List[dict[str, JsonData]]:",
-      "reason": "fastapi-response-default"
-    },
-    {
-      "path": "app/api/endpoints/site.py",
-      "owner": "read_rss_sites",
-      "codes": [
-        "assignment"
-      ],
-      "fingerprint": "a0403da9f7c8b6b49abfc99b194cdd9e517c0913b8c9ef739a5dad2d2f213fa0",
-      "statement": "@router.get('/rss', summary='所有订阅站点', response_model=List[_SchemaSite], openapi_extra={COLLECTION_TOTAL_OPENAPI_KEY: True})\nasync def read_rss_sites(response: Response=None, query: SiteQueryService=Depends(get_site_query_service), token_payload: _SchemaTokenPayload=Depends(verify_token), page: CompatiblePageParam=None, count: CompatibleCountParam=None) -> List[_SchemaSite | dict[str, JsonData]]:",
       "reason": "fastapi-response-default"
     },
     {
