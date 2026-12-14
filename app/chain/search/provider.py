@@ -352,7 +352,7 @@ class _SearchProviderSyncOwner(_SearchOwnerBase):
         """
         从同步站点目录构造本次 provider 集合。
         """
-        selected_sites = self._selected_site_ids(sites)
+        selected_sites = self._selected_site_ids(sites, media_type)
         indexers = self._select_indexers(
             SitesHelper().get_indexers(),
             self._selected_site_ids(sites, media_type),
@@ -381,7 +381,7 @@ class _SearchProviderSyncOwner(_SearchOwnerBase):
         """
         从异步站点目录构造本次 provider 集合。
         """
-        selected_sites = self._selected_site_ids(sites)
+        selected_sites = self._selected_site_ids(sites, media_type)
         indexers = self._select_indexers(
             await SitesHelper().async_get_indexers(),
             self._selected_site_ids(sites, media_type),
