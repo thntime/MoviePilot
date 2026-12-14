@@ -82,7 +82,12 @@ jobs:
                 echo "已自动采用上游版本：$file"
                 ;;
               *)
-                unresolved="${unresolved}${file}"$'\n'
+                if python3 scripts/sync/resolve_conflict_file.py "$file"; then
+                  git add -- "$file"
+                  echo "已自动合并冲突：$file"
+                else
+                  unresolved="${unresolved}${file}"$'\n'
+                fi
                 ;;
             esac
           done <<< "$conflicts"
@@ -101,7 +106,8 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           git merge --abort
           echo "conflicted=true" >> "$GITHUB_OUTPUT"
-          exit 1
+          echo "冲突未自动解决，转为 issue 告警（运行不失败）"
+          exit 0
 
       - name: Set up uv
         if: steps.fetch.outputs.behind != '0' && steps.merge.outputs.conflicted == 'false'
@@ -172,6 +178,26 @@ jobs:
           done
           echo "重试三次仍未推送成功"
           exit 1
+
+      - name: Report unresolved conflicts
+        if: steps.fetch.outputs.behind != '0' && steps.merge.outputs.conflicted == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CONFLICTS: ${{ steps.merge.outputs.conflicts }}
+          UPSTREAM_HEAD: ${{ steps.fetch.outputs.upstream_head }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          files=$(printf '%s\n' "$CONFLICTS" | sed 's/^/- `/; s/$/`/')
+          body=$(printf '自动同步上游 `%s` 遇到需要人工处理的冲突，未推送任何改动，运行标记成功。\n\n- 仓库：`%s`\n- 上游提交：`%s`\n- 运行记录：%s\n\n**冲突文件：**\n\n%s\n' \
+            "$UPSTREAM_REPO" "$GITHUB_REPOSITORY" "${UPSTREAM_HEAD:-unknown}" "$RUN_URL" "$files")
+          existing=$(gh api "repos/${GITHUB_REPOSITORY}/issues?state=open&per_page=100" \
+            --jq "[.[] | select(.title == \"${ISSUE_TITLE}\") | .number][0] // empty")
+          if [ -n "$existing" ]; then
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${existing}/comments" -f body="$body" > /dev/null
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues" -f title="$ISSUE_TITLE" -f body="$body" > /dev/null
+          fi
 
       - name: Report sync failure
         if: failure()
