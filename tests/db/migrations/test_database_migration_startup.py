@@ -1030,7 +1030,7 @@ def test_merged_lineage_upgrades_each_deployed_branch_without_replay(
     config = Config()
     config.set_main_option("script_location", str(Path(__file__).resolve().parents[3] / "database"))
     scripts = ScriptDirectory.from_config(config)
-    merged = "c7e0a3f5b912"
+    merged = "e9a1b2c3d4f5"
     assert scripts.get_heads() == [merged]
     engine = create_engine(f"sqlite:///{tmp_path / 'merged.db'}")
     executed = []
@@ -1148,7 +1148,7 @@ def test_merged_lineage_rejects_downgrade_before_version_or_data_change(tmp_path
     config = Config()
     config.set_main_option("script_location", str(Path(__file__).resolve().parents[3] / "database"))
     scripts = ScriptDirectory.from_config(config)
-    merged = "c7e0a3f5b912"
+    merged = "e9a1b2c3d4f5"
     engine = create_engine(f"sqlite:///{tmp_path / 'downgrade.db'}")
 
     def state(connection):

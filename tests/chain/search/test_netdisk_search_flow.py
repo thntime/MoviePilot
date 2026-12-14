@@ -460,7 +460,7 @@ def test_async_search_routes_cd_site_to_netdisk_search(monkeypatch) -> None:
     calls: list[str] = []
     owner = object.__new__(provider_module.SearchProviderOwner)
 
-    async def indexers(sites, *, subtitles=False):  # noqa: ARG001
+    async def indexers(sites, *, subtitles=False, media_type=None):  # noqa: ARG001
         """
         返回固定的 CD 站点索引配置。
 

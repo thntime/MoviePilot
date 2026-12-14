@@ -1282,9 +1282,9 @@ def test_resolve_select_transfer_target_switches_account(monkeypatch) -> None:
     with _resolve_env(monkeypatch) as (service, adapter, accounts, _store):
         calls: list[int] = []
 
-        def _ensure(_adapter, _file, account, *, concurrency=1):
+        def _ensure(_adapter, _file, account, *, concurrency=1, peak_bytes=None):
             """首次空间不足，第二次通过。"""
-            del _adapter, _file, concurrency
+            del _adapter, _file, concurrency, peak_bytes
             calls.append(account.id)
             if len(calls) == 1:
                 raise NetdiskError(
@@ -1645,9 +1645,9 @@ def test_resolve_transfer_required_purges_then_retries(monkeypatch) -> None:
         accounts.select_result = None
         calls: list[int] = []
 
-        def _ensure(_adapter, _file, account, *, concurrency=1):
+        def _ensure(_adapter, _file, account, *, concurrency=1, peak_bytes=None):
             """首次空间不足，清理后通过。"""
-            del _adapter, _file, concurrency
+            del _adapter, _file, concurrency, peak_bytes
             calls.append(account.id)
             if len(calls) == 1:
                 raise NetdiskError(
