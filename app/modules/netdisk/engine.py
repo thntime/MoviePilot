@@ -807,31 +807,7 @@ class ChunkedDownloader:
                     self._run_elastic(url_provider, elastic_start)
             except Exception:  # noqa: BLE001
                 pass
-            if self.single_stream:
-                # 单流失败不进入分片补齐，直接把真实错误抛给调用方。
-                if self._error is not None:
-                    raise self._error
-            elif isinstance(self._error, RangeIgnored):
-                # 服务端忽略 Range：整任务回退单流，绝不为单个分片下载整文件。
-                self._error = None
-                self._abort.clear()
-                self._fallback_single_stream(url_provider)
-            elif self._error is not None and not isinstance(self._error, DownloadCancelled):
-                # 单片失败不再直接判整个文件失败：先按缺失区间补一轮，
-                # 仍失败再回退单流，与 YunX 的降级顺序一致。
-                logger.warn(f"分片下载未完成，补齐缺失区间：{self._error}")
-                self._refill_missing(url_provider)
-                if self._error is not None:
-                    logger.warn(f"补齐缺失区间失败，回退单流：{self._error}")
-                    self._error = None
-                    self._abort.clear()
-                    self._fallback_single_stream(url_provider)
-                else:
-                    # 主池失败会中止当轮的弹性区下载，补齐后必须从断点续跑一次；
-                    # 否则尾部整段不会进入分片列表，校验环节也看不到缺口。
-                    covered = self._covered_end()
-                    if covered < self.total:
-                        self._run_elastic(url_provider, covered)
+            self._resolve_download_error(url_provider)
             if self._error is not None:
                 raise self._error
             self._finalize_download()
@@ -841,6 +817,40 @@ class ChunkedDownloader:
             if self._fd is not None:
                 os.close(self._fd)
                 self._fd = None
+
+    def _resolve_download_error(
+        self, url_provider: Callable[..., Sequence[DirectLink]]
+    ) -> None:
+        """
+        按单流/分片的失败语义收口下载错误：单流直接抛出，分片先补齐再回退单流。
+
+        :param url_provider: 直链回调
+        """
+        if self.single_stream:
+            return
+        if isinstance(self._error, RangeIgnored):
+            # 服务端忽略 Range：整任务回退单流，绝不为单个分片下载整文件。
+            self._error = None
+            self._abort.clear()
+            self._fallback_single_stream(url_provider)
+            return
+        if self._error is None or isinstance(self._error, DownloadCancelled):
+            return
+        # 单片失败不再直接判整个文件失败：先按缺失区间补一轮，
+        # 仍失败再回退单流，与 YunX 的降级顺序一致。
+        logger.warn(f"分片下载未完成，补齐缺失区间：{self._error}")
+        self._refill_missing(url_provider)
+        if self._error is not None:
+            logger.warn(f"补齐缺失区间失败，回退单流：{self._error}")
+            self._error = None
+            self._abort.clear()
+            self._fallback_single_stream(url_provider)
+            return
+        # 主池失败会中止当轮的弹性区下载，补齐后必须从断点续跑一次；
+        # 否则尾部整段不会进入分片列表，校验环节也看不到缺口。
+        covered = self._covered_end()
+        if covered < self.total:
+            self._run_elastic(url_provider, covered)
 
     def _finalize_download(self) -> None:
         """
