@@ -78,11 +78,7 @@ from app.runtime.features import media_enabled
 from app.runtime.log import logger
 from app.runtime.stop import runtime_stop_state
 from app.runtime.tasks import get_task_registry
-from app.schemas.types import (
-    MediaType,
-    MessageType,
-    SystemConfigKey,
-)
+from app.schemas.types import MediaType, MessageType, SystemConfigKey
 
 _NEW_SUBSCRIPTION_EDIT_SECONDS = 60
 
@@ -1235,16 +1231,17 @@ class SubscribeSearchOwner(_SubscribeSearchQueueOwner):
         if not music_sites:
             logger.info(f"音乐订阅 {subscribe.name} 没有可用的订阅站点，跳过搜索")
             return subscribe
-        contexts = searchchain.process(
-            mediainfo=mediainfo,
-            keyword=subscribe.keyword,
+        contexts = self._search_music_subscription_contexts(
+            searchchain,
+            subscribe,
+            mediainfo,
+            music_sites,
             no_exists=no_exists,
-            sites=music_sites,
             rule_groups=subscribe.filter_groups or get_configured_system_config().get(rule_key) or [],
-            area="imdbid" if subscribe.search_imdbid and mediainfo.imdb_id else "title",
-            custom_words=subscribe.custom_words.split("\n") if subscribe.custom_words else None,
             filter_params=self.get_params(subscribe),
+            custom_words=subscribe.custom_words.split("\n") if subscribe.custom_words else None,
             candidate_filter=partial(self._filter_search_contexts, subscribe),
+            execution_context=execution_context,
         )
         site_budget_failures = searchchain.consume_subscription_site_budget_failures(
             has_results=bool(contexts),

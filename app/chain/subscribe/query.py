@@ -123,6 +123,33 @@ def _music_sites() -> list[int]:
     return music_subscription_sites(SitesHelper().get_indexers(), configured)
 
 
+def _musicdock_subscription_sites(site_repository: Any, configured: list[int]) -> list[int]:
+    """
+    从启用站点快照补充 MusicDock：它不是资源包索引项，也没有音乐分类声明。
+
+    :param site_repository: 站点配置快照仓库
+    :param configured: 全局音乐订阅范围，空表示不额外限制
+    :return: 在音乐订阅范围内且已启用的 MusicDock 站点主键
+    """
+    if site_repository is None:
+        return []
+    try:
+        snapshots = site_repository.list_active()
+    except Exception as error:  # noqa: BLE001 - 站点目录读取失败时不能破坏既有音乐订阅范围
+        logger.warning(f"读取 MusicDock 订阅站点失败：{error}")
+        return []
+    if not isinstance(snapshots, (list, tuple)):
+        return []
+    allowed = set(configured)
+    return [
+        int(site_id)
+        for snapshot in snapshots
+        if str(getattr(snapshot, "kind", None) or "") == "musicdock"
+        and (site_id := getattr(snapshot, "id", None)) is not None
+        and (not allowed or int(site_id) in allowed)
+    ]
+
+
 def _selected_music_sites(available: list[int], subscribe: SubscriptionSnapshot) -> list[int]:
     """
     单条音乐订阅只能缩小范围，已选站点全部失效时保持空集。
@@ -135,8 +162,20 @@ class SubscribeQueryOwner(_SubscribeOwnerBase):
     订阅查询、关注与现存媒体投影，作为 SubscribeChain 的单一职责组件。
     """
 
-    @staticmethod
-    def get_sub_sites(subscribe: SubscriptionSnapshot) -> List[int]:
+    def _available_music_sites(self) -> list[int]:
+        """
+        合并官方音乐索引器与启用 MusicDock 站点，保持订阅范围的同一交集规则。
+        """
+        sites = list(_music_sites())
+        configured = get_configured_system_config().get(SystemConfigKey.MusicRssSites) or []
+        for site_id in _musicdock_subscription_sites(
+            getattr(self, "site_repository", None), configured,
+        ):
+            if site_id not in sites:
+                sites.append(site_id)
+        return sites
+
+    def get_sub_sites(self, subscribe: SubscriptionSnapshot) -> List[int]:
         """
         获取订阅中涉及的站点清单
 
@@ -144,7 +183,7 @@ class SubscribeQueryOwner(_SubscribeOwnerBase):
         :return: 涉及的站点清单
         """
         if subscribe.type == MediaType.MUSIC.value:
-            return _selected_music_sites(_music_sites(), subscribe)
+            return _selected_music_sites(self._available_music_sites(), subscribe)
         default_sites = get_configured_system_config().get(SystemConfigKey.RssSites) or []
         # 如果订阅未指定站点，直接返回默认站点
         if not subscribe.sites:
@@ -178,7 +217,7 @@ class SubscribeQueryOwner(_SubscribeOwnerBase):
                 continue
             if subscribe.type == MediaType.MUSIC.value:
                 if available is None:
-                    available = _music_sites()
+                    available = self._available_music_sites()
                 sites = _selected_music_sites(available, subscribe)
                 if music_sites is not None:
                     music_sites.update(sites)

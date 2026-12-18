@@ -30,7 +30,13 @@ from app.chain.media import MediaChain
 from app.domain.context import Context, MediaInfo, MusicInfo, TorrentInfo
 from app.domain.meta.metamusic import MetaMusic
 from app.domain.metainfo import MetaInfo
-from app.domain.music import MusicMatch, match_music_resource, music_album_download_matches
+from app.domain.music import (
+    MusicMatch,
+    match_music_resource,
+    music_album_download_matches,
+    music_album_track_key,
+    music_subscription_album_matches,
+)
 from app.runtime.log import logger
 from app.schemas.category import ClassificationSelection
 from app.schemas.common import JsonData
@@ -605,6 +611,7 @@ class MusicSubscribeMixin:
                 activity.resource(context, "submitted")
         quality_downloads = successful
         if getattr(subscribe, "music_type", None) == MUSIC_ENTITY_ALBUM:
+            self._bind_music_album_track_downloads(successful, mediainfo)
             quality_downloads = successful if self._music_downloads_complete_after_merge(
                 subscribe,
                 mediainfo,
@@ -635,6 +642,183 @@ class MusicSubscribeMixin:
                 mediainfo=mediainfo,
                 downloads=downloads,
             )
+
+    @staticmethod
+    def _bind_music_album_track_downloads(
+            downloads: List[Context],
+            mediainfo: MusicInfo,
+    ) -> None:
+        """
+        将逐曲已受理上下文归并到订阅专辑，沿用现有专辑完成与 downloaded_tracks 记账。
+        """
+        for context in downloads:
+            media = getattr(context, "media_info", None)
+            if (isinstance(media, MusicInfo)
+                    and media.music_type == MUSIC_ENTITY_RECORDING
+                    and getattr(context, "music_track_keys", None)):
+                context.media_info = mediainfo
+
+    def _musicdock_subscription_site_ids(self, music_sites: List[int]) -> List[int]:
+        """
+        从启用站点快照中取出本次音乐订阅范围内的 MusicDock 站点。
+        """
+        repository = getattr(self, "site_repository", None)
+        list_active = getattr(repository, "list_active", None)
+        if not callable(list_active):
+            return []
+        try:
+            snapshots = list_active()
+        except Exception as error:  # noqa: BLE001 - 站点目录读取失败时回退原有整包搜索
+            logger.warning(f"读取 MusicDock 订阅站点失败：{error}")
+            return []
+        if not isinstance(snapshots, (list, tuple)):
+            return []
+        selected = set(music_sites)
+        return [
+            int(site_id)
+            for snapshot in snapshots
+            if str(getattr(snapshot, "kind", None) or "") == "musicdock"
+            and (site_id := getattr(snapshot, "id", None)) is not None
+            and int(site_id) in selected
+        ]
+
+    def _music_album_missing_tracks(
+            self,
+            subscribe: SubscriptionSnapshot,
+            mediainfo: MusicInfo,
+    ) -> Optional[List[Tuple[MusicInfo, str]]]:
+        """
+        读取目标元数据源的专辑曲目表，只返回尚未写入 downloaded_tracks 的曲目与稳定键。
+
+        :return: 缺失曲目与键；无法取得可信目标曲目表时返回 None，回退原有整包搜索
+        """
+        try:
+            album = MediaChain().get_music_album(
+                media_source=mediainfo.media_source,
+                media_id=mediainfo.media_id,
+                musicbrainz_release_id=mediainfo.musicbrainz_release_id,
+            )
+        except Exception as error:  # noqa: BLE001 - 曲目表不可用时保留原有整包搜索
+            logger.warning(f"音乐订阅 {subscribe.name} 读取专辑曲目表失败：{error}")
+            return None
+        if not album or not album.tracks:
+            logger.info(f"音乐订阅 {subscribe.name} 的元数据源未返回专辑曲目表，回退整包搜索")
+            return None
+        if not music_subscription_album_matches(mediainfo, album.to_music_info()):
+            logger.warning(f"音乐订阅 {subscribe.name} 的专辑曲目表身份与目标不一致，忽略逐曲补齐")
+            return None
+        downloaded = {
+            item for item in (getattr(subscribe, "downloaded_tracks", None) or [])
+            if isinstance(item, str) and item
+        }
+        targets: List[Tuple[MusicInfo, str]] = []
+        seen: set[str] = set()
+        for index, track in enumerate(album.tracks, start=1):
+            if not isinstance(track, MusicInfo):
+                continue
+            key = music_album_track_key(track, index)
+            if key in seen:
+                continue
+            seen.add(key)
+            if key in downloaded:
+                continue
+            search_target = track
+            if track.music_type != MUSIC_ENTITY_RECORDING:
+                search_target = copy.copy(track)
+                search_target.music_type = MUSIC_ENTITY_RECORDING
+            targets.append((search_target, key))
+        return targets
+
+    def _search_music_album_track_contexts(
+            self,
+            searchchain: Any,
+            subscribe: SubscriptionSnapshot,
+            mediainfo: MusicInfo,
+            music_sites: List[int],
+            *,
+            rule_groups: List[str],
+            filter_params: dict[str, str],
+            custom_words: Optional[List[str]],
+            candidate_filter: Callable[[List[Context]], List[Context]],
+            execution_context: Optional[SubscriptionExecutionContext] = None,
+    ) -> Optional[List[Context]]:
+        """
+        用目标专辑曲目表逐首搜索 MusicDock，返回只针对缺失曲目的候选上下文。
+
+        :return: 已绑定稳定曲目键的候选；不适用（非 MusicDock 或没有可信曲目表）时返回 None
+        """
+        musicdock_sites = self._musicdock_subscription_site_ids(music_sites)
+        if not musicdock_sites:
+            return None
+        targets = self._music_album_missing_tracks(subscribe, mediainfo)
+        if targets is None:
+            return None
+        contexts: List[Context] = []
+        for track, key in targets:
+            self._ensure_music_execution_active(execution_context)
+            matched = searchchain.process(
+                mediainfo=track,
+                keyword=None,
+                sites=musicdock_sites,
+                rule_groups=rule_groups,
+                area="title",
+                custom_words=custom_words,
+                filter_params=filter_params,
+                candidate_filter=candidate_filter,
+            )
+            for context in matched or []:
+                context.music_track_keys = [key]
+                contexts.append(context)
+        if targets:
+            logger.info(
+                f"音乐订阅 {subscribe.name} MusicDock 逐曲补齐："
+                f"缺 {len(targets)} 首，命中 {len(contexts)} 个候选"
+            )
+        return contexts
+
+    def _search_music_subscription_contexts(
+            self,
+            searchchain: Any,
+            subscribe: SubscriptionSnapshot,
+            mediainfo: MusicInfo,
+            music_sites: List[int],
+            *,
+            no_exists: Any,
+            rule_groups: List[str],
+            filter_params: dict[str, str],
+            custom_words: Optional[List[str]],
+            candidate_filter: Callable[[List[Context]], List[Context]],
+            execution_context: Optional[SubscriptionExecutionContext] = None,
+    ) -> List[Context]:
+        """
+        选择专辑逐曲补齐或原有整目标搜索，并统一调用搜索链的候选过滤器。
+        """
+        contexts: Optional[List[Context]] = None
+        if mediainfo.music_type == MUSIC_ENTITY_ALBUM:
+            contexts = self._search_music_album_track_contexts(
+                searchchain,
+                subscribe,
+                mediainfo,
+                music_sites,
+                rule_groups=rule_groups,
+                filter_params=filter_params,
+                custom_words=custom_words,
+                candidate_filter=candidate_filter,
+                execution_context=execution_context,
+            )
+        if contexts is None:
+            contexts = searchchain.process(
+                mediainfo=mediainfo,
+                keyword=subscribe.keyword,
+                no_exists=no_exists,
+                sites=music_sites,
+                rule_groups=rule_groups,
+                area="imdbid" if subscribe.search_imdbid and mediainfo.imdb_id else "title",
+                custom_words=custom_words,
+                filter_params=filter_params,
+                candidate_filter=candidate_filter,
+            )
+        return contexts
 
     def _search_music_subscribe(
             self,

@@ -82,6 +82,8 @@ if TYPE_CHECKING:
         _recognize_music_subscribe: Callable[..., Any]
         _report_search_progress: Callable[..., Any]
         _search_music_subscribe: Callable[..., Any]
+        _search_music_album_track_contexts: Callable[..., Any]
+        _search_music_subscription_contexts: Callable[..., Any]
         _subscription_query: Callable[..., Any]
         _recent_subscription_retry_at: Callable[..., Any]
         _validate_music_subscribe_target: Callable[..., Any]

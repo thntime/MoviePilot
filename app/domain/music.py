@@ -2,6 +2,7 @@
 音乐名称、版本与站点候选匹配的纯业务规则。
 """
 
+import json
 import re
 from copy import deepcopy
 from dataclasses import dataclass
@@ -285,6 +286,29 @@ def music_completed_album_keys(metas: list[MetaMusic], target: MusicInfo) -> lis
     if len(keys) < (target.total_tracks or 0) and not known_discs:
         return []
     return keys
+
+
+def music_album_track_key(track: MusicInfo, fallback_index: int) -> str:
+    """
+    生成专辑目标曲目的跨轮次稳定键，供下载完成后累计 downloaded_tracks。
+
+    有曲序时沿用整包音轨使用的 ``[碟号,曲序]`` JSON 约定；缺曲序时优先使用来源录音身份，
+    仍缺失才退回来源顺序位置，保证同一目标曲目重跑时键不漂移。
+
+    :param track: 元数据源专辑曲目表中的一条曲目
+    :param fallback_index: 曲目在来源曲目表中的一基顺序
+    :return: 可写入 downloaded_tracks 的非空字符串键
+    """
+    if track.track_number is not None and track.track_number > 0:
+        return json.dumps(
+            [track.disc_number or 1, track.track_number],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+    identity = track.musicbrainz_release_track_id or track.media_id or track.isrc
+    if identity:
+        return f"recording:{identity}"
+    return f"position:{fallback_index}"
 
 
 def music_album_candidate_matches(

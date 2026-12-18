@@ -85,3 +85,12 @@
 - 生产验收：新增站点 id=3（musicdock、auth、timeout 90），连接测试“MusicDock 连接成功”，/site/media/music 仅含它、movie/tv 不含它。真实 MusicBrainz《夜曲》recording 详情页等价搜索（include_candidates=true）返回 1 个严格候选“周杰伦_ - 夜曲 [320K]”（8,563,065 字节）；真实异歌手《夜曲》目标返回 0，而 MusicDock 原始搜索确有周杰伦同名曲，证明严格过滤生效。
 - 生产下载：download/ 返回 download_id 868fbe…，任务索引 progress 100、state completed；文件先落 /media/downloads/音乐，5 分钟整理线程自动入库 /media/important/周杰伦/范特西 (2005)/夜曲.mp3；ffprobe 214.000000 秒、320000 bps MP3；下载历史 id 398、整理历史 id 2312 成功；MusicDock music 文件 6 个及清单 sha256 前后不变、downloads 行数 2 不变，日志无 /api/downloads 或 /api/library 调用。
 - 无受阻项。
+
+## 2026-12-18 MusicDock 音乐订阅接入
+- 目标：复用 MusicDock 严格匹配/预检/直接下载，单曲订阅只把下载受理算完成；专辑订阅按目标曲目表逐首补齐，稳定键写入 downloaded_tracks，缺曲不完成、收满完成、重跑不重复。
+- 顺序：基线 130 passed → 单曲订阅自动入队 → 专辑逐曲补齐/记账 → 反向验证与架构门禁 → 发布上线 → 生产单曲订阅验收与清理。
+- 最大风险：下载器同步完成导致“已受理”与“已成功”混淆；专辑曲目键与现有完成判定不一致、重复下载或未收满误报完成。
+- 任务 0：上本 PROGRESS 已确认 v3.3.6.3 上线，生产 site id=3 连接成功；当前后端 origin/v3=8e086faea，4 个订阅基线文件 130 passed。
+- 单曲订阅：音乐订阅站点范围补入启用 MusicDock（仍受 MusicRssSites 与单条 sites 交集限制），既有搜索/过滤/预检/直接下载链不变；新集成测试覆盖自动入队完成、错歌手/翻唱/不可下载跳过、失败切换下一候选、全部失败不完成。
+- 专辑订阅：从目标元数据源 get_music_album 取曲目表，按 [碟号,曲序] 稳定键跳过 downloaded_tracks 已有项，仅逐首搜索 MusicDock 缺失曲；受理后把上下文归并回专辑并写入既有 downloaded_tracks，缺曲不完成、收满才完成、重跑不搜索已收曲目。
+- 当前测试：4 个订阅基线文件 130 passed；新增 MusicDock 订阅集成测试 10 passed（合跑 140 passed）。
