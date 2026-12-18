@@ -441,10 +441,16 @@ class _SearchProviderSyncOwner(_SearchOwnerBase):
             return indexers
         snapshots = await repository.async_list_active()
         indexers = _apply_site_kinds(indexers, snapshots)
-        return [
+        indexers = [
             *indexers,
             *_netdisk_indexers(snapshots, selected_sites, {indexer.get("id") for indexer in indexers}),
         ]
+        if media_type == MediaType.MUSIC:
+            indexers = [
+                *indexers,
+                *_musicdock_indexers(snapshots, selected_sites, {indexer.get("id") for indexer in indexers}),
+            ]
+        return indexers
 
 
     @staticmethod
