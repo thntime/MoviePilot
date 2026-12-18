@@ -77,11 +77,11 @@
 - 目标：MoviePilot 可添加 MusicDock 音乐站；音乐详情页只显示严格确认匹配且预检可用的整曲，直接写入下载目录并进入现有历史与整理。
 - 顺序：前端站点类型/表单 → 后端站点配置与严格搜索预检 → 直接下载 → 发布上线 → 生产验收。
 - 前端提交 5fe1657f：MusicDock 站点类型、三语表单/卡片/筛选；站点弹窗、卡片、列表 61 passed，typecheck、eslint、生产 build 通过。
-- 后端提交 595863e80、d6ce9b609、4f59a9d16：MusicDockModule + MusicDockDownloaderModule；严格歌手/标题/版本匹配，只信 /api/tracks/check 的实际音质并降级排序；同步验证后原子落盘并接入下载历史/整理。生产验收发现异步详情页漏加站点，补 _async_indexers 及异步路由回归测试。
+- 后端提交 595863e80、d6ce9b609、4f59a9d16、5f67b9afc：MusicDockModule + MusicDockDownloaderModule；严格歌手/标题/版本匹配，只信 /api/tracks/check 的实际音质并降级排序；同步验证后原子落盘并接入下载历史/整理。生产验收发现异步详情页漏加站点，补 _async_indexers 及异步路由回归测试；补齐连接测试成功/错密码、重复域名验收。
 - 反向验证：去掉 MusicDock 密码必填 → 1 failed；忽略候选歌手身份 → 1 failed；放行短试听片段 → 1 failed；恢复后对应 4 passed。
-- 本地验证：核心 MusicDock/站点测试 104 passed；搜索链 107 passed；架构契约 174 + 65 passed；mypy 1343 files 0 error；pylint 10.00/10；ruff/复杂度 ratchet 通过。任务书指定后端命令 1719 passed / 248 failed，248 个失败与基线工作树完全同一集合（Windows 既有环境失败，无新增）；前端指定 3 个 spec 61 passed。
-- CI：v3.3.6.2 对应 Docker Hub Image、Pylint、Architecture Contract Gate、Architecture Ratchet Gate 成功；Unit Tests 仅 3/6 的既有 test_subscription_air_search 时间相关失败（历史提交 c8133a13c 的 CI 已有同样失败，本地同文件 32 passed）。
-- 上线：备份 /data/movie-pilot/backups/docker-compose.yml.bak-20261218-124823-pre-musicdock（sha256 一致）；回滚 tag thntime/moviepilot-v3:rollback-pre-musicdock-20261218-124823 = 旧 v3.3.4.10 镜像，另存 rollback-before-3362-20261218-130024；生产容器 moviepilot-v3 运行 v3.3.6.2 digest sha256:df9c3476…，healthy、/health/ready 200、启动日志 traceback 0。
+- 本地验证：核心 MusicDock/站点测试 108 passed；搜索链 107 passed；架构契约 174 + 65 passed；mypy 1343 files 0 error；pylint 10.00/10；ruff/复杂度 ratchet 通过。任务书指定后端命令 1720 passed / 248 failed，248 个失败与基线工作树完全同一集合（Windows 既有环境失败，无新增）；前端指定 3 个 spec 61 passed。
+- CI：最终 v3.3.6.3 对应 Docker Hub Image、Pylint、Architecture Contract Gate、Architecture Ratchet Gate 成功；Unit Tests 仅 3/6 的既有 test_subscription_air_search 时间相关失败（历史提交 c8133a13c 的 CI 已有同样失败，本地同文件 32 passed）。
+- 上线：备份 /data/movie-pilot/backups/docker-compose.yml.bak-20261218-124823-pre-musicdock（sha256 一致）；回滚 tag thntime/moviepilot-v3:rollback-pre-musicdock-20261218-124823 = 旧 v3.3.4.10 镜像，另存 rollback-before-3362-20261218-130024、rollback-before-3363-20261218-133216；生产容器 moviepilot-v3 运行最终 v3.3.6.3 digest sha256:f2fbb8bd…，healthy、/health/ready 200、启动日志 traceback 0。v3.3.6.3 重启后站点连接和《夜曲》详情搜索再次验证成功。
 - 生产验收：新增站点 id=3（musicdock、auth、timeout 90），连接测试“MusicDock 连接成功”，/site/media/music 仅含它、movie/tv 不含它。真实 MusicBrainz《夜曲》recording 详情页等价搜索（include_candidates=true）返回 1 个严格候选“周杰伦_ - 夜曲 [320K]”（8,563,065 字节）；真实异歌手《夜曲》目标返回 0，而 MusicDock 原始搜索确有周杰伦同名曲，证明严格过滤生效。
 - 生产下载：download/ 返回 download_id 868fbe…，任务索引 progress 100、state completed；文件先落 /media/downloads/音乐，5 分钟整理线程自动入库 /media/important/周杰伦/范特西 (2005)/夜曲.mp3；ffprobe 214.000000 秒、320000 bps MP3；下载历史 id 398、整理历史 id 2312 成功；MusicDock music 文件 6 个及清单 sha256 前后不变、downloads 行数 2 不变，日志无 /api/downloads 或 /api/library 调用。
 - 无受阻项。
