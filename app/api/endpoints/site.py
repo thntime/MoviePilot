@@ -68,7 +68,7 @@ from app.schemas.types import MediaType, SystemConfigKey
 router = ResponseAPIRouter()
 
 # 网盘站点类型：这些站点没有 PT 的用户数据、图标与分类资源。
-_NETDISK_SITE_KINDS = frozenset({"cd", "ps"})
+_NETDISK_SITE_KINDS = frozenset({"cd", "ps", "musicdock"})
 
 
 def _is_netdisk_site(site: Any) -> bool:
@@ -264,6 +264,11 @@ async def read_sites_by_media_type(
         domain = site_domain(indexer.get("domain"))
         if domain:
             supported_domains.add(domain)
+
+    if target_media_type == MediaType.MUSIC:
+        for site in await query.list():
+            if getattr(site, "kind", None) == "musicdock" and site.id is not None:
+                supported_ids.add(int(site.id))
 
     site_ids = sorted(supported_ids)
     domains = sorted(supported_domains)

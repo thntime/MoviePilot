@@ -88,6 +88,8 @@ BASELINE_ASSESSED_MODULES = frozenset(
         "lrclib",
         "vyo",
         "musicbrainz",
+        "musicdock",
+        "musicdock_downloader",
         "navidrome",
         "plex",
         "postgresql",

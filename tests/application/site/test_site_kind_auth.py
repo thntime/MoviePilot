@@ -424,3 +424,113 @@ async def test_create_ps_site_rejects_auth_without_password():
     assert result.success is False
     assert result.message == "PS 站点使用账号认证时必须填写用户名和密码"
     dependencies["repository"].stage_create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_create_musicdock_site_uses_auth_and_90_second_default_timeout():
+    """
+    MusicDock 站点不依赖官方资源包，只允许账号认证并默认 90 秒超时。
+    """
+    command, dependencies = _command()
+
+    result = await command.create(
+        {
+            "url": "http://musicdock.example:3400/",
+            "kind": "musicdock",
+            "username": "admin",
+            "password": "secret",
+            "timeout": None,
+        }
+    )
+
+    assert result.success is True
+    dependencies["indexer_loader"].assert_not_awaited()
+    mutation = dependencies["repository"].stage_create.await_args.args[0]
+    assert mutation.values["kind"] == "musicdock"
+    assert mutation.values["auth_type"] == "auth"
+    assert mutation.values["timeout"] == 90
+    assert mutation.values["public"] == 0
+    assert mutation.values["name"] == "demo.example"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"username": "", "password": "secret"},
+        {"username": "admin", "password": ""},
+    ],
+)
+async def test_create_musicdock_site_requires_username_and_password(payload):
+    """
+    MusicDock 缺少用户名或密码时在写库前被拒绝。
+    """
+    command, dependencies = _command()
+
+    result = await command.create(
+        {
+            "url": "http://musicdock.example:3400/",
+            "kind": "musicdock",
+            **payload,
+        }
+    )
+
+    assert result.success is False
+    assert "MusicDock" in result.message
+    dependencies["repository"].stage_create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_create_musicdock_site_skips_user_auth_level_gate():
+    """
+    MusicDock 与网盘站点一样走模块校验，不要求站点资源包用户认证等级。
+    """
+    command, dependencies = _command(auth_level_provider=Mock(return_value=1))
+
+    result = await command.create(
+        {
+            "url": "http://musicdock.example:3400/",
+            "kind": "musicdock",
+            "username": "admin",
+            "password": "secret",
+        }
+    )
+
+    assert result.success is True
+    dependencies["repository"].stage_create.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_update_musicdock_site_keeps_existing_password():
+    """
+    编辑 MusicDock 时留空密码不覆盖已保存密码，也不清掉账号认证。
+    """
+    repository = Mock()
+    repository.get_by_id = AsyncMock(
+        return_value=SimpleNamespace(
+            domain="musicdock.example",
+            kind="musicdock",
+            auth_type="auth",
+            username="admin",
+            password="old-secret",
+            timeout=90,
+        )
+    )
+    repository.stage_update = AsyncMock(return_value=True)
+    command, dependencies = _command(repository=repository)
+
+    result = await command.update(
+        {
+            "id": 7,
+            "url": "http://musicdock.example:3400/",
+            "kind": "musicdock",
+            "username": "admin",
+            "password": "",
+        }
+    )
+
+    assert result.success is True
+    mutation = dependencies["repository"].stage_update.await_args.args[1]
+    assert mutation.values["kind"] == "musicdock"
+    assert mutation.values["auth_type"] == "auth"
+    assert "password" not in mutation.values

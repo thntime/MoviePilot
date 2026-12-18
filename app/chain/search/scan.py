@@ -188,6 +188,8 @@ class SearchSources:
         query = self.queries[key]
         if query["site"] == "plugin":
             return False
+        if str(self.sites[query["site"]].get("kind") or "") == "musicdock":
+            return False
         return self.owner.get_search_page_size(site=self.sites[query["site"]], keyword=query["keyword"]) is not None
 
     def fetch(self, key: str, page: int, *, budget: Optional[SubscriptionSiteBudget] = None) -> ScanPage:
@@ -220,6 +222,14 @@ class SearchSources:
                 if _is_netdisk_site(site):
                     items = self.owner.search_netdisk_torrents(site=site, keyword=query["keyword"],
                                                                mtype=media_type, page=page) or []
+                elif str(site.get("kind") or "") == "musicdock":
+                    items = self.owner.search_musicdock_torrents(
+                        site=site,
+                        keyword=query["keyword"],
+                        mtype=media_type,
+                        page=page,
+                        mediainfo=self.media,
+                    ) or []
                 else:
                     items = self.owner.search_site_torrents(site=site, keyword=query["keyword"],
                                                             mtype=media_type, page=page) or []

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import pickle
 import traceback
@@ -905,6 +906,72 @@ class ChainBase(RecognitionMixin, MessageProcessingMixin, NotificationMixin, met
                 "async_search_netdisk_torrents", None, site=site, keyword=keyword, mtype=mtype, page=page
             )
             or []
+        )
+
+    def search_musicdock_torrents(
+        self,
+        site: dict[str, Any],
+        keyword: str,
+        mtype: Optional[MediaType] = None,
+        page: Optional[int] = 0,
+        mediainfo: Optional[MediaInfo] = None,
+    ) -> List[TorrentInfo]:
+        """
+        仅向 MusicDock 模块搜索一个音乐站点；目标媒体用于严格身份匹配。
+
+        :param site: musicdock 站点配置
+        :param keyword: 搜索关键词
+        :param mtype: 媒体类型
+        :param page: 页码
+        :param mediainfo: 目标音乐详情，用于歌手、版本和专辑约束
+        :return: 已通过严格匹配与预检的整曲候选
+        """
+        return (
+            self._module_dispatcher.execute_system_modules(
+                "search_torrents",
+                None,
+                site=site,
+                keyword=keyword,
+                mtype=mtype,
+                page=page,
+                mediainfo=mediainfo,
+                _host_module="MusicDockModule",
+            )
+            or []
+        )
+
+    async def async_search_musicdock_torrents(
+        self,
+        site: dict[str, Any],
+        keyword: str,
+        mtype: Optional[MediaType] = None,
+        page: Optional[int] = 0,
+        mediainfo: Optional[MediaInfo] = None,
+    ) -> List[TorrentInfo]:
+        """
+        在工作线程中执行 MusicDock 同步搜索，避免阻塞异步搜索事件循环。
+        """
+        return await asyncio.to_thread(
+            self.search_musicdock_torrents,
+            site=site,
+            keyword=keyword,
+            mtype=mtype,
+            page=page,
+            mediainfo=mediainfo,
+        )
+
+    def test_musicdock_site(self, site: dict[str, Any]) -> Any:
+        """
+        仅调用 MusicDock 模块做站点登录连接测试。
+
+        :param site: musicdock 站点配置，含 url、username、password、timeout
+        :return: MusicDock 模块返回的 SiteConnectionResult
+        """
+        return self._module_dispatcher.execute_system_modules(
+            "test_site",
+            None,
+            site=site,
+            _host_module="MusicDockModule",
         )
 
     def test_netdisk_site(self, site: dict[str, Any]) -> Optional[Tuple[bool, str]]:

@@ -115,6 +115,8 @@ class SearchPaginationOwner(_SearchOwnerBase):
         """
         判断是否继续抓取下一页；少于站点单页容量时视为当前站点已到末页。
         """
+        if str(site.get("kind") or "") == "musicdock":
+            return False
         page_size = self.get_search_page_size(site=site, keyword=keyword)
         return page_size is not None and len(page_results or []) >= page_size
 

@@ -1384,6 +1384,7 @@ class DownloadSubmissionOwner(_DownloadResourceOwner):
         if torrent is None or media is None or meta is None:
             return None, "下载上下文缺少媒体、元数据或种子信息"
         is_netdisk = str(getattr(torrent, "download_type", "torrent") or "torrent") == "netdisk"
+        is_musicdock = str(getattr(torrent, "download_type", "torrent") or "torrent") == "musicdock"
         rejection = self._netdisk_platform_rejection(torrent)
         if rejection:
             return None, rejection
@@ -1413,7 +1414,7 @@ class DownloadSubmissionOwner(_DownloadResourceOwner):
             nonlocal download_error
             download_error = error_msg
 
-        if is_netdisk:
+        if is_netdisk or is_musicdock:
             # 网盘候选的 enclosure 是分享链接而不是种子，跳过抓取与种子解析。
             torrent_content = torrent.enclosure or ""
             folder_name, file_list = None, []
@@ -1449,7 +1450,7 @@ class DownloadSubmissionOwner(_DownloadResourceOwner):
             media_info=media,
             save_path=save_path,
         )
-        if is_netdisk and storage != "local":
+        if (is_netdisk or is_musicdock) and storage != "local":
             # 网盘模块直接按本地 Path 写入，远程目录（smb:/u115:）会写错位置。
             return None, "网盘下载仅支持本地下载目录"
         if not download_dir or not storage:

@@ -82,6 +82,13 @@ def _is_netdisk_site(site: SiteIndexer) -> bool:
     return str(site.get("kind") or "pt") in _NETDISK_SITE_KINDS
 
 
+def _is_musicdock_site(site: SiteIndexer) -> bool:
+    """
+    判断站点配置是否为 MusicDock 音乐站点。
+    """
+    return str(site.get("kind") or "pt") == "musicdock"
+
+
 def _netdisk_site_payload(snapshot: Any) -> SiteIndexer:
     """
     把网盘站点快照投影为搜索链使用的站点配置字典。
@@ -145,6 +152,28 @@ def _netdisk_indexers(
         _netdisk_site_payload(snapshot)
         for snapshot in snapshots
         if str(getattr(snapshot, "kind", None) or "pt") in _NETDISK_SITE_KINDS
+        and getattr(snapshot, "id", None) not in existing_ids
+        and (not selected_sites or getattr(snapshot, "id", None) in selected_sites)
+    ]
+
+
+def _musicdock_indexers(
+    snapshots: List[Any],
+    selected_sites: List[int],
+    existing_ids: Set[Any],
+) -> List[SiteIndexer]:
+    """
+    把启用中的 MusicDock 站点加入音乐搜索的站点集合。
+
+    :param snapshots: 启用中的站点配置快照
+    :param selected_sites: 本次允许的站点 ID；为空表示不限制
+    :param existing_ids: 已在站点集合中的 ID，避免重复
+    :return: MusicDock 站点配置字典列表
+    """
+    return [
+        _netdisk_site_payload(snapshot)
+        for snapshot in snapshots
+        if str(getattr(snapshot, "kind", None) or "") == "musicdock"
         and getattr(snapshot, "id", None) not in existing_ids
         and (not selected_sites or getattr(snapshot, "id", None) in selected_sites)
     ]
@@ -243,6 +272,7 @@ def _search_site_page(
     keyword: str,
     media_type: Optional[MediaType],
     page: int,
+    mediainfo: Optional[MediaInfo] = None,
 ) -> List[TorrentInfo]:
     """
     通过索引模块执行一页同步搜索；请求流控由模块与适配器负责。
@@ -253,6 +283,14 @@ def _search_site_page(
             keyword=keyword,
             mtype=media_type,
             page=page,
+        )
+    if _is_musicdock_site(site):
+        return owner.search_musicdock_torrents(
+            site=site,
+            keyword=keyword,
+            mtype=media_type,
+            page=page,
+            mediainfo=mediainfo,
         )
     return owner.search_site_torrents(
         site=site,
@@ -269,6 +307,7 @@ def _timed_sync_site_page(
     keyword: str,
     mtype: Optional[MediaType],
     page: int,
+    mediainfo: Optional[MediaInfo] = None,
 ) -> tuple[List[TorrentInfo], float]:
     """
     执行同步站点搜索并返回本页耗时，不包含线程池排队时间。
@@ -279,6 +318,7 @@ def _timed_sync_site_page(
         keyword=keyword,
         mtype=mtype,
         page=page,
+        mediainfo=mediainfo,
     )
     return result, time.perf_counter() - started_at
 
@@ -366,10 +406,16 @@ class _SearchProviderSyncOwner(_SearchOwnerBase):
             return indexers
         snapshots = repository.list_active()
         indexers = _apply_site_kinds(indexers, snapshots)
-        return [
+        indexers = [
             *indexers,
             *_netdisk_indexers(snapshots, selected_sites, {indexer.get("id") for indexer in indexers}),
         ]
+        if media_type == MediaType.MUSIC:
+            indexers = [
+                *indexers,
+                *_musicdock_indexers(snapshots, selected_sites, {indexer.get("id") for indexer in indexers}),
+            ]
+        return indexers
 
     async def _async_indexers(
         self,
@@ -446,6 +492,7 @@ class _SearchProviderSyncOwner(_SearchOwnerBase):
             keyword=_site_keyword(site, search_keyword, mediainfo),
             mtype=media_type,
             page=page_number,
+            mediainfo=mediainfo,
         )
         pending[future] = (site, page_index, page_number)
 
@@ -486,6 +533,7 @@ class _SearchProviderSyncOwner(_SearchOwnerBase):
         keyword: str,
         mtype: Optional[MediaType],
         page: int,
+        mediainfo: Optional[MediaInfo] = None,
     ) -> List[TorrentInfo]:
         """
         在订阅专属站点预算内执行一页同步搜索。
@@ -495,9 +543,13 @@ class _SearchProviderSyncOwner(_SearchOwnerBase):
         site_id = site.get("id")
         if not isinstance(budget, SubscriptionSiteBudget) or not isinstance(site_id, int):
             if activity is None:
-                return _search_site_page(self, site=site, keyword=keyword, media_type=mtype, page=page)
+                return _search_site_page(
+                    self, site=site, keyword=keyword, media_type=mtype, page=page, mediainfo=mediainfo
+                )
             with capture_site_search_observation() as observation:
-                result = _search_site_page(self, site=site, keyword=keyword, media_type=mtype, page=page)
+                result = _search_site_page(
+                    self, site=site, keyword=keyword, media_type=mtype, page=page, mediainfo=mediainfo
+                )
                 if activity and isinstance(site_id, int):
                     activity.site(site_id, name=str(site.get("name") or ""), candidates=len(result or []),
                                   status=observation.outcome if observation.attempted else "received", attempted=observation.attempted)
@@ -531,6 +583,7 @@ class _SearchProviderSyncOwner(_SearchOwnerBase):
                     keyword=keyword,
                     media_type=mtype,
                     page=page,
+                    mediainfo=mediainfo,
                 )
             except Exception as error:
                 if activity:
@@ -1055,6 +1108,14 @@ class SearchProviderOwner(_SearchProviderSyncOwner):
                     keyword=_site_keyword(site, search_keyword, mediainfo),
                     mtype=media_type,
                     page=page_number,
+                )
+            if _is_musicdock_site(site):
+                return await self.async_search_musicdock_torrents(
+                    site=site,
+                    keyword=_site_keyword(site, search_keyword, mediainfo),
+                    mtype=media_type,
+                    page=page_number,
+                    mediainfo=mediainfo,
                 )
             return await self.async_search_site_torrents(
                 site=site,

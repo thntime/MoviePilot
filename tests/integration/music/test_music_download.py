@@ -216,6 +216,94 @@ def test_download_single_prepares_partial_album_for_client_submission():
     chain._record_download_failure.assert_not_called()
 
 
+def test_musicdock_prepare_uses_internal_enclosure_without_torrent_parsing():
+    """
+    MusicDock 的 enclosure 是内部定位符，准备阶段不得抓种子或调用种子解析。
+    """
+    info = _music_info()
+    enclosure = "musicdock://42/netease%3A1?quality=lossless&expected=flac"
+    context = Context(
+        media_info=info,
+        meta_info=MetaMusic.from_music_info(info),
+        torrent_info=TorrentInfo(
+            title="周杰伦 - 晴天 [FLAC]",
+            category=MediaType.MUSIC.value,
+            enclosure=enclosure,
+            download_type="musicdock",
+        ),
+    )
+    chain = DownloadChain()
+    chain._record_download_failure = Mock()
+    chain._resolve_media_download_dir = Mock(return_value=("local", Path("/downloads"), None))
+    media_chain = Mock()
+    media_chain.supplement_tmdb_info.return_value = context.media_info
+    torrent_helper = Mock()
+    torrent_helper.get_fileinfo_from_torrent_content.side_effect = AssertionError("不应解析种子")
+
+    with patch.object(download_submission, "MediaChain", return_value=media_chain), \
+            patch.object(download_submission, "TorrentHelper", return_value=torrent_helper), \
+            patch.object(download_submission.eventmanager, "send_event", return_value=None):
+        prepared, error = chain._prepare_download_single(
+            context=context,
+            torrent_content=None,
+            torrent_file=None,
+            episodes=None,
+            channel=None,
+            source=None,
+            downloader=None,
+            save_path=None,
+            userid=None,
+            username=None,
+        )
+
+    assert prepared is not None
+    assert error is None
+    assert prepared.torrent_content == enclosure
+    assert prepared.folder_name is None
+    assert prepared.file_list == []
+    torrent_helper.get_fileinfo_from_torrent_content.assert_not_called()
+
+
+def test_musicdock_prepare_rejects_non_local_download_storage():
+    """
+    MusicDock 直接写本地 Path，远端存储目录必须在准备阶段拒绝。
+    """
+    info = _music_info()
+    context = Context(
+        media_info=info,
+        meta_info=MetaMusic.from_music_info(info),
+        torrent_info=TorrentInfo(
+            title="周杰伦 - 晴天 [FLAC]",
+            category=MediaType.MUSIC.value,
+            enclosure="musicdock://42/netease%3A1?quality=lossless&expected=flac",
+            download_type="musicdock",
+        ),
+    )
+    chain = DownloadChain()
+    chain._record_download_failure = Mock()
+    chain._resolve_media_download_dir = Mock(return_value=("smb", Path("/downloads"), None))
+    media_chain = Mock()
+    media_chain.supplement_tmdb_info.return_value = context.media_info
+
+    with patch.object(download_submission, "MediaChain", return_value=media_chain), \
+            patch.object(download_submission.eventmanager, "send_event", return_value=None):
+        prepared, error = chain._prepare_download_single(
+            context=context,
+            torrent_content=None,
+            torrent_file=None,
+            episodes=None,
+            channel=None,
+            source=None,
+            downloader=None,
+            save_path=None,
+            userid=None,
+            username=None,
+        )
+
+    assert prepared is None
+    assert error and "本地下载目录" in error
+
+
 def test_download_endpoint_builds_music_context():
     """
     现有添加下载接口应使用 MusicInfo 和 MetaMusic 构造音乐上下文。

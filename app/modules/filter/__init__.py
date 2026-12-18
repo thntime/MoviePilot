@@ -187,7 +187,7 @@ class FilterModule(_ModuleBase):
             ]
             # 网盘候选没有做种与促销语义，Rust 快路径无法区分，混入网盘候选时回退 Python。
             if any(
-                str(getattr(torrent, "download_type", "torrent") or "torrent") == "netdisk"
+                str(getattr(torrent, "download_type", "torrent") or "torrent") in {"netdisk", "musicdock"}
                 for torrent in torrent_list
             ):
                 return self.__filter_torrents_with_python(
@@ -429,7 +429,7 @@ class FilterModule(_ModuleBase):
         downloadvolumefactor = rule.get("downloadvolumefactor")
         pubdate = cast(str, rule.get("publish_time") or "")
         # 网盘候选没有做种与促销语义，PT 专属条件不能参与淘汰。
-        is_netdisk = str(getattr(torrent, "download_type", "torrent") or "torrent") == "netdisk"
+        is_netdisk = str(getattr(torrent, "download_type", "torrent") or "torrent") in {"netdisk", "musicdock"}
         if includes and not any(_regex_search(include, content) for include in includes):
             logger.debug(f"种子 {torrent.site_name} - {torrent.title} 不包含任何项 {includes}")
             return False

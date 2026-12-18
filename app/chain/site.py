@@ -969,7 +969,25 @@ class SiteChain(InteractionChainMixin, ChainBase):
 
         try:
             start_time = datetime.now()
-            if site_info.kind in _NETDISK_SITE_KINDS:
+            if str(site_info.kind) == "musicdock":
+                musicdock_result = self.test_musicdock_site({
+                    "id": site_info.id,
+                    "name": site_info.name,
+                    "domain": site_info.domain,
+                    "url": site_info.url,
+                    "kind": site_info.kind,
+                    "auth_type": site_info.auth_type,
+                    "username": site_info.username,
+                    "password": site_info.password,
+                    "timeout": site_info.timeout,
+                })
+                if musicdock_result is None:
+                    state, message = False, "MusicDock 模块不可用"
+                elif musicdock_result.supported:
+                    state, message = musicdock_result.success, musicdock_result.message
+                else:
+                    state, message = False, "MusicDock 模块未提供连接检测能力"
+            elif site_info.kind in _NETDISK_SITE_KINDS:
                 netdisk_result = self.run_module(
                     "test_netdisk_site",
                     site={

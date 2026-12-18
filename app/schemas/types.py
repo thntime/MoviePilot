@@ -795,6 +795,8 @@ class DownloaderType(Enum):
     Quark = "Quark"
     # 通用网盘下载器（并发 Range 分片，支持多平台）
     Netdisk = "Netdisk"
+    # MusicDock 音乐整曲下载器（直接写入 MoviePilot 下载目录）
+    MusicDock = "MusicDock"
 
 
 # 媒体服务器类型
@@ -918,6 +920,8 @@ class OtherModulesType(Enum):
     CloudSaver = "网盘搜索"
     # PanSou 网盘聚合搜索
     Pansou = "PanSou 网盘搜索"
+    # MusicDock 音乐站点搜索
+    MusicDock = "MusicDock 音乐搜索"
     # PostgreSQL 数据库服务
     PostgreSQL = "PostgreSQL"
     # Redis 缓存服务

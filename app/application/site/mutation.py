@@ -36,18 +36,19 @@ UrlNormalizer = Callable[[str], str]
 
 # tg 为前端 TG 频道沿用的历史类型值，行为与 PT 一致，仅用于保留既有创建流程。
 # ps 表示 PanSou 网盘搜索服务，凭据可以是 Bearer token，也可以是账号密码登录。
-_SITE_KINDS = frozenset({"pt", "cd", "tg", "ps"})
+_SITE_KINDS = frozenset({"pt", "cd", "tg", "ps", "musicdock"})
 _SITE_AUTH_TYPES = frozenset({"cookie", "api", "auth"})
 _SITE_KIND_AUTH_TYPES = {
     "pt": frozenset({"cookie", "api"}),
     "cd": frozenset({"auth"}),
     "tg": frozenset({"cookie", "api"}),
     "ps": frozenset({"api", "auth"}),
+    "musicdock": frozenset({"auth"}),
 }
 # 网盘站点类型：不依赖官方站点资源包，凭据校验走模块自己的站点连接检测。
-_NETDISK_SITE_KINDS = frozenset({"cd", "ps"})
+_NETDISK_SITE_KINDS = frozenset({"cd", "ps", "musicdock"})
 # 未显式声明认证方式时，各网盘站点类型推导出的唯一可用认证方式。
-_NETDISK_KIND_DEFAULT_AUTH = {"cd": "auth", "ps": "api"}
+_NETDISK_KIND_DEFAULT_AUTH = {"cd": "auth", "ps": "api", "musicdock": "auth"}
 
 
 def _has_text(value: JsonData) -> bool:
@@ -88,7 +89,7 @@ def _resolve_site_kind_auth(
     else:
         auth_type = default_auth_type
     if kind not in _SITE_KINDS:
-        return "", "", f"站点类型不支持：{kind}，仅支持 pt/cd/ps"
+        return "", "", f"站点类型不支持：{kind}，仅支持 pt/cd/ps/musicdock"
     if auth_type not in _SITE_AUTH_TYPES:
         return "", "", f"认证方式不支持：{auth_type}，仅支持 cookie/api/auth"
     if auth_type not in _SITE_KIND_AUTH_TYPES[kind]:
@@ -298,6 +299,42 @@ class SiteMutationCommand:
             values["timeout"] = 30
         return None
 
+    async def _prepare_musicdock_site(
+        self,
+        values: dict[str, JsonData],
+        domain: str,
+        raw_url: str,
+    ) -> Optional[SiteMutationResult]:
+        """
+        校验并补齐 MusicDock 站点字段。
+
+        MusicDock 只允许账号密码认证，地址和凭据由站点模块登录验证。
+
+        :param values: 待写入的站点字段，就地补齐
+        :param domain: 已解析出的站点域名
+        :param raw_url: 原始站点地址
+        :return: 校验失败时的结果；通过时返回 None
+        """
+        if not _has_text(values.get("username")):
+            return SiteMutationResult(False, "MusicDock 站点必须填写用户名")
+        if not _has_text(values.get("password")):
+            return SiteMutationResult(False, "MusicDock 站点必须填写密码")
+        if await self._repository.async_get_by_domain(domain):
+            return SiteMutationResult(False, f"{domain} 站点己存在")
+        raw_name = values.get("name")
+        name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else domain
+        values.update(
+            {
+                "domain": domain,
+                "url": self._url_normalizer(raw_url),
+                "name": name,
+                "public": 0,
+            }
+        )
+        if values.get("timeout") is None:
+            values["timeout"] = 90
+        return None
+
     async def create(
         self,
         payload: Mapping[str, JsonData],
@@ -327,6 +364,10 @@ class SiteMutationCommand:
             cd_result = await self._prepare_cd_site(values, domain, raw_url)
             if cd_result is not None:
                 return cd_result
+        elif kind == "musicdock":
+            musicdock_result = await self._prepare_musicdock_site(values, domain, raw_url)
+            if musicdock_result is not None:
+                return musicdock_result
         else:
             site_info = await self._indexer_loader(domain)
             if not site_info:
@@ -377,6 +418,13 @@ class SiteMutationCommand:
             return SiteMutationResult(False, error)
         values["kind"] = kind
         values["auth_type"] = auth_type
+        if kind == "musicdock":
+            if not _has_text(values.get("username", getattr(site_info, "username", None))):
+                return SiteMutationResult(False, "MusicDock 站点必须填写用户名")
+            if not _has_text(values.get("password")) and not _has_text(
+                getattr(site_info, "password", None)
+            ):
+                return SiteMutationResult(False, "MusicDock 站点必须填写密码")
         password = values.get("password")
         if password is None or password == "":
             values.pop("password", None)

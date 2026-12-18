@@ -81,10 +81,11 @@ def test_read_sites_by_media_type_filters_configured_active_sites(monkeypatch, m
         lambda: SimpleNamespace(async_get_indexers=get_indexers),
     )
 
+    list_all = AsyncMock(return_value=sites)
     result = asyncio.run(
         site_endpoint.read_sites_by_media_type(
             media_type,
-            query=SimpleNamespace(list_ordered=list_sites),
+            query=SimpleNamespace(list_ordered=list_sites, list=list_all),
         )
     )
 
@@ -97,6 +98,10 @@ def test_read_sites_by_media_type_filters_configured_active_sites(monkeypatch, m
         count=None,
     )
     get_indexers.assert_awaited_once()
+    if media_type == "music":
+        list_all.assert_awaited_once()
+    else:
+        list_all.assert_not_awaited()
 
 
 def test_read_sites_by_media_type_rejects_unknown_type():
@@ -113,6 +118,57 @@ def test_read_sites_by_media_type_rejects_unknown_type():
 
     assert error.value.status_code == 400
     assert error.value.detail == "不支持的媒体类型"
+
+
+@pytest.mark.parametrize(
+    ("media_type", "expected_ids"),
+    [
+        ("music", [10]),
+        ("movie", []),
+        ("tv", []),
+    ],
+)
+def test_read_sites_by_media_type_includes_musicdock_only_for_music(
+    monkeypatch, media_type, expected_ids
+):
+    """
+    MusicDock 不在官方索引包里，只在音乐站点选择器中按启用状态返回。
+    """
+    sites = [
+        SimpleNamespace(id=10, domain="musicdock.example", kind="musicdock", is_active=True),
+        SimpleNamespace(id=11, domain="off.example", kind="musicdock", is_active=False),
+        SimpleNamespace(id=12, domain="pt.example", kind="pt", is_active=True),
+    ]
+
+    async def list_sites_from_query(**filters):
+        """
+        按站点查询端口语义筛选启用状态与站点 ID。
+        """
+        site_ids = set(filters["site_ids"])
+        domains = set(filters["domains"])
+        return [
+            site
+            for site in sites
+            if site.is_active is filters["is_active"]
+            and (site.id in site_ids or site.domain in domains)
+        ]
+
+    monkeypatch.setattr(
+        site_endpoint,
+        "SitesHelper",
+        lambda: SimpleNamespace(async_get_indexers=AsyncMock(return_value=[])),
+    )
+    result = asyncio.run(
+        site_endpoint.read_sites_by_media_type(
+            media_type,
+            query=SimpleNamespace(
+                list_ordered=AsyncMock(side_effect=list_sites_from_query),
+                list=AsyncMock(return_value=sites),
+            ),
+        )
+    )
+
+    assert [site.id for site in result] == expected_ids
 
 
 def test_site_mapping_uses_async_query_port():

@@ -1,0 +1,15 @@
+schema_version = 1
+id = "MusicDockModule"
+kind = "host_module"
+entrypoint = "app.modules.musicdock:MusicDockModule"
+depends_on = []
+
+[metadata]
+name = "MusicDock"
+type = "indexer"
+subtype = "MusicDock"
+priority = 5
+
+[activation]
+policy = "bootstrap"
+watch = []

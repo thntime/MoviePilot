@@ -1,0 +1,15 @@
+schema_version = 1
+id = "MusicDockDownloaderModule"
+kind = "host_module"
+entrypoint = "app.modules.musicdock_downloader:MusicDockDownloaderModule"
+depends_on = []
+
+[metadata]
+name = "MusicDock"
+type = "downloader"
+subtype = "MusicDock"
+priority = 0
+
+[activation]
+policy = "bootstrap"
+watch = []
