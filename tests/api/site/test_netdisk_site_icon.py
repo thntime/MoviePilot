@@ -201,6 +201,72 @@ def test_icon_data_url_uses_detected_mime() -> None:
     assert _icon_data_url("AAA") == "data:image/ico;base64,AAA"
     assert _icon_data_url("") == ""
 
+
+def test_cache_netdisk_icon_accepts_musicdock_svg_favicon() -> None:
+    """
+    MusicDock 没有官方索引器，页面声明的 SVG favicon 也必须能缓存。
+    """
+    page = '<html><head><link rel="icon" href="/static/favicon.svg" type="image/svg+xml"></head></html>'
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"></svg>'
+    http = _FakeHttpPort(_FakeResponse(text=page), _FakeResponse(content=svg))
+    _configure(http)
+    chain = _chain()
+
+    assert chain.cache_netdisk_icon({
+        "kind": "musicdock",
+        "url": "http://musicdock.example:3400/",
+        "domain": "musicdock.example",
+        "name": "MusicDock",
+    }) is True
+
+    kwargs = chain.site_repository.update_icon.call_args.kwargs
+    assert kwargs["icon_url"] == "http://musicdock.example:3400/static/favicon.svg"
+    assert base64.b64decode(kwargs["icon_base64"]) == svg
+    assert kwargs["name"] == "MusicDock"
+
+
+def test_cache_site_icon_backfills_musicdock_when_indexer_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    MusicDock 站点更新时没有官方索引器，也必须从站点自身页面补抓图标。
+    """
+    chain = _chain()
+    chain.site_repository.get_by_domain.return_value = SimpleNamespace(
+        kind="musicdock",
+        url="http://musicdock.example:3400/",
+        domain="musicdock.example",
+        name="MusicDock",
+        cookie=None,
+        ua=None,
+    )
+    monkeypatch.setattr(
+        "app.chain.site.SitesHelper",
+        lambda: SimpleNamespace(get_indexer=lambda _domain: None),
+    )
+    fetch = Mock(return_value=True)
+    monkeypatch.setattr(chain, "cache_netdisk_icon", fetch)
+
+    chain.cache_site_icon(SimpleNamespace(event_data={"domain": "musicdock.example"}))
+
+    fetch.assert_called_once_with({
+        "kind": "musicdock",
+        "url": "http://musicdock.example:3400/",
+        "domain": "musicdock.example",
+        "name": "MusicDock",
+    })
+
+
+def test_icon_data_url_uses_svg_mime() -> None:
+    """
+    MusicDock 的 SVG favicon 需要返回 svg+xml data URL，不能按 ico 兜底。
+    """
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"></svg>'
+    encoded = base64.b64encode(svg).decode()
+
+    assert _icon_data_url(encoded) == f"data:image/svg+xml;base64,{encoded}"
+
+
 @pytest.mark.asyncio
 async def test_site_icon_backfills_missing_netdisk_icon(monkeypatch: pytest.MonkeyPatch) -> None:
     """
@@ -227,6 +293,35 @@ async def test_site_icon_backfills_missing_netdisk_icon(monkeypatch: pytest.Monk
         "url": SITE_URL,
         "domain": "pansou.example",
         "name": "PanSou",
+    })
+
+
+@pytest.mark.asyncio
+async def test_site_icon_backfills_missing_musicdock_icon(monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    MusicDock 站点图标接口也要在缺失时按站点自身 favicon 补抓一次。
+    """
+    from app.api.endpoints import site as site_endpoint
+    from app.schemas.site import SiteIconData
+
+    site = SimpleNamespace(id=11, kind="musicdock", url=SITE_URL, domain="musicdock.example", name="MusicDock")
+    icons = [None, SiteIconData(icon="data:image/svg+xml;base64,AAA")]
+    query = SimpleNamespace(
+        get=AsyncMock(return_value=site),
+        icon=AsyncMock(side_effect=lambda _domain: icons.pop(0)),
+    )
+    chain = SimpleNamespace(cache_netdisk_icon=Mock(return_value=True))
+    monkeypatch.setattr(site_endpoint, "SiteChain", lambda: chain)
+
+    response = await site_endpoint.site_icon(11, query=query, _=None)
+
+    assert response.success is True
+    assert response.data == {"icon": "data:image/svg+xml;base64,AAA"}
+    chain.cache_netdisk_icon.assert_called_once_with({
+        "kind": "musicdock",
+        "url": SITE_URL,
+        "domain": "musicdock.example",
+        "name": "MusicDock",
     })
 
 

@@ -284,6 +284,9 @@ _netdisk_token_refreshed_at: Dict[int, float] = {}
 # 网盘站点类型：没有网页登录流程，凭据校验走模块的站点连接检测。
 _NETDISK_SITE_KINDS = frozenset({"cd", "ps"})
 
+# 没有官方索引器、只能从站点自身页面补抓 favicon 的站点类型。
+_FAVICON_FETCH_SITE_KINDS = _NETDISK_SITE_KINDS | frozenset({"musicdock"})
+
 # 网盘站点图标单文件上限与允许的图片魔数：站点常把不存在的路径回落到首页，
 # 不校验内容就会把 HTML 错误页当成图标存进库。
 _NETDISK_FAVICON_MAX_BYTES = 256 * 1024
@@ -790,8 +793,8 @@ class SiteChain(InteractionChainMixin, ChainBase):
         cookie = siteinfo.cookie
         indexer = siteshelper.get_indexer(domain)
         if not indexer:
-            # 网盘站点不在官方站点资源包里，没有索引器，图标只能从站点自身抓。
-            if str(getattr(siteinfo, "kind", None) or "") in _NETDISK_SITE_KINDS:
+            # 网盘与 MusicDock 站点不在官方站点资源包里，图标只能从站点自身抓。
+            if str(getattr(siteinfo, "kind", None) or "") in _FAVICON_FETCH_SITE_KINDS:
                 self.cache_netdisk_icon({
                     "kind": siteinfo.kind,
                     "url": siteinfo.url,
@@ -879,13 +882,13 @@ class SiteChain(InteractionChainMixin, ChainBase):
 
     def cache_netdisk_icon(self, site: Mapping[str, Any]) -> bool:
         """
-        抓取并缓存网盘站点的图标。
+        抓取并缓存网盘与 MusicDock 站点的图标。
 
         :param site: 站点配置，需含 kind 与 url，domain 缺省时按地址推导
         :return: 图标已写入时返回 True
         """
         kind = str(site.get("kind") or "")
-        if kind not in _NETDISK_SITE_KINDS:
+        if kind not in _FAVICON_FETCH_SITE_KINDS:
             return False
         url = str(site.get("url") or "").strip()
         domain = str(site.get("domain") or "").strip() or site_domain(url)

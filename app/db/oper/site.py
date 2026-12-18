@@ -25,11 +25,13 @@ from app.schemas.exception import SiteDomainConflictError
 # 图标魔数到 data URL 图片类型的映射；认不出时按 ico 写入，兼容既有数据与调用方。
 _ICON_MIME_SIGNATURES: Tuple[Tuple[bytes, str], ...] = (
     (b"\x00\x00\x01\x00", "ico"),
-    (b"\x89PNG\r\n\x1a\n", "png"),
-    (b"GIF87a", "gif"),
-    (b"GIF89a", "gif"),
+    (b"\x89png", "png"),
+    (b"gif87a", "gif"),
+    (b"gif89a", "gif"),
     (b"\xff\xd8\xff", "jpeg"),
-    (b"RIFF", "webp"),
+    (b"riff", "webp"),
+    (b"<svg", "svg+xml"),
+    (b"<?xml", "svg+xml"),
 )
 
 
@@ -43,7 +45,7 @@ def _icon_data_url(icon_base64: str) -> str:
     if not icon_base64:
         return ""
     try:
-        head = base64.b64decode(icon_base64)[:16]
+        head = base64.b64decode(icon_base64)[:64].lstrip().lower()
     except (binascii.Error, ValueError):
         head = b""
     mime = "ico"

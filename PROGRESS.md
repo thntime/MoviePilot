@@ -103,3 +103,9 @@
 - 未写 MusicDock：订阅前后 /api/library stats count=2、size=63839627，music/ 6 个文件及 sha256 清单完全一致；downloads 表仍 2 行（上本已记录基线 2）。未调用 /api/downloads 或 /api/library。
 - 清理：DELETE /api/v1/subscribe/history/62 → success/deleted；音乐订阅历史 total=0，活动订阅 16 条（原样）、music_active=0、id=55 不存在。下载文件与下载/整理历史保留作验收证据；未做生产专辑批量下载。
 - 无受阻项。
+
+## 2026-12-18 MusicDock 站点图标修复
+- 用户反馈音乐站点图标缺失。生产实测 `GET /api/v1/site/icon/3` 返回 `{"success":false,"message":"站点图标不存在！","data":null}`；MusicDock 页面声明 `<link rel="icon" href="/static/favicon.svg" type="image/svg+xml">`，实测 `/static/favicon.svg` 200、427 字节、内容以 `<svg` 开头。
+- 根因：`app/chain/site.py` 的 favicon 回填补抓白名单只有 CD/PS，漏了 musicdock；`app/db/oper/site.py` 的 `_icon_data_url` 不识别 SVG 魔数，会把已抓到的 SVG 错标为 `data:image/ico`。
+- 修复：新增仅用于 favicon 补抓的 `_FAVICON_FETCH_SITE_KINDS`（CD/PS + musicdock，不改变全局网盘/登录行为）；`_icon_data_url` 按小写魔数识别 SVG/XML，返回 `data:image/svg+xml`。新增 4 条回归测试覆盖 MusicDock 图标抓取、SiteUpdated 回填、SVG data URL 和图标 API 补抓。
+- 验证：`tests/api/site/test_netdisk_site_icon.py` 12 passed；`tests/api/site tests/integration/site tests/application/site` 588 passed；反向去掉 musicdock 图标资格与 SVG 识别 → 3 failed, 9 passed，恢复后 12 passed；ruff、complexity、mypy（1341 files）、pylint 10.00/10 通过。
