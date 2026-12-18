@@ -454,6 +454,30 @@ async def test_create_musicdock_site_uses_auth_and_90_second_default_timeout():
 
 
 @pytest.mark.asyncio
+async def test_create_musicdock_site_rejects_duplicate_domain():
+    """
+    MusicDock 域名已存在时在写库前被拒绝，避免重复站点抢占同一音乐站配置。
+    """
+    repository = Mock()
+    repository.async_get_by_domain = AsyncMock(return_value=SimpleNamespace(id=8))
+    repository.stage_create = AsyncMock()
+    command, dependencies = _command(repository=repository)
+
+    result = await command.create(
+        {
+            "url": "http://musicdock.example:3400/",
+            "kind": "musicdock",
+            "username": "admin",
+            "password": "secret",
+        }
+    )
+
+    assert result.success is False
+    assert "存在" in result.message
+    dependencies["repository"].stage_create.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "payload",
     [

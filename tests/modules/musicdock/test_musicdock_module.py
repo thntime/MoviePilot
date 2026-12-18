@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 import app.modules.musicdock as musicdock_module
+from app.adapters.musicdock.client import MusicDockError
 from app.domain.context import MusicInfo
 from app.modules.musicdock import MusicDockModule
 from app.schemas.types import MediaType
@@ -227,6 +228,50 @@ def test_search_requires_known_music_target(monkeypatch: pytest.MonkeyPatch) -> 
 
     assert MusicDockModule().search_torrents(_site(), "晴天") == []
     assert called is False
+
+
+def test_site_connection_reports_login_success_and_wrong_password(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    连接测试实际调用登录：正确凭据成功，错密码必须返回明确失败。
+    """
+
+    class LoginClient:
+        """
+        仅记录 login 调用的连接测试替身。
+        """
+
+        def __init__(self, error: str | None = None) -> None:
+            """
+            保存登录失败原因。
+            """
+            self.error = error
+            self.calls = 0
+
+        def login(self) -> None:
+            """
+            模拟登录成功或抛出 MusicDock 认证错误。
+            """
+            self.calls += 1
+            if self.error:
+                raise MusicDockError(self.error)
+
+    good = LoginClient()
+    monkeypatch.setattr(musicdock_module, "get_client", lambda site: good)
+    success = MusicDockModule().test_site(_site())
+    assert success.supported is True
+    assert success.success is True
+    assert "连接成功" in (success.message or "")
+    assert good.calls == 1
+
+    bad = LoginClient("用户名或密码错误")
+    monkeypatch.setattr(musicdock_module, "get_client", lambda site: bad)
+    failed = MusicDockModule().test_site(_site(password="wrong"))
+    assert failed.supported is True
+    assert failed.success is False
+    assert "用户名或密码错误" in (failed.message or "")
+    assert bad.calls == 1
 
 
 def test_musicdock_search_and_download_modules_are_registered() -> None:
