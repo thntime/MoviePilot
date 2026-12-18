@@ -58,6 +58,13 @@
         "PansouModule._filter_alive_shares": 1
       },
       "reason": "同上：为并发探测分享存活创建固定大小线程池，属于一次性短生命周期资源。"
+    },
+    {
+      "key": "app/chain/base.py:asyncio.to_thread",
+      "owners": {
+        "ChainBase.async_search_musicdock_torrents": 1
+      },
+      "reason": "MusicDock 搜索复用同步 HTTP 客户端，而异步搜索事件循环不能直接阻塞；只把这一个站点搜索调用移到工作线程。"
     }
   ]
 }

@@ -129,6 +129,109 @@ def _track_matches(music: MusicInfo, track: dict[str, Any]) -> bool:
     return match.status == "exact"
 
 
+def _accepts_music_type(mtype: Any) -> bool:
+    """
+    只接受未限定或音乐媒体类型，避免 MusicDock 被影视搜索调用。
+    """
+    if mtype in (None, MediaType.MUSIC):
+        return True
+    return _as_text(getattr(mtype, "value", mtype)) in {
+        MediaType.MUSIC.value,
+        MediaType.UNKNOWN.value,
+    }
+
+
+def _collect_search_tracks(payload: dict[str, Any]) -> tuple[list[dict[str, Any]], int, int]:
+    """
+    汇总 MusicDock 搜索返回的各源曲目和源级错误计数。
+    """
+    results = payload.get("results")
+    tracks: list[dict[str, Any]] = []
+    source_count = 0
+    source_errors = 0
+    if isinstance(results, dict):
+        for source in results.values():
+            if not isinstance(source, dict):
+                continue
+            source_count += 1
+            if _as_text(source.get("error")):
+                source_errors += 1
+            for track in source.get("tracks") or []:
+                if isinstance(track, dict):
+                    tracks.append(track)
+    return tracks, source_count, source_errors
+
+
+def _unique_uids(tracks: list[dict[str, Any]]) -> list[str]:
+    """
+    按首次出现顺序收集去重后的曲目 UID。
+    """
+    uids: list[str] = []
+    for track in tracks:
+        uid = _as_text(track.get("uid"))
+        if uid and uid not in uids:
+            uids.append(uid)
+    return uids
+
+
+def _checks_by_uid(checks: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """
+    将预检数组索引为 UID 到结果的字典。
+    """
+    return {
+        _as_text(item.get("uid")): item
+        for item in checks
+        if isinstance(item, dict) and _as_text(item.get("uid"))
+    }
+
+
+def _build_candidate(
+    site: dict[str, Any],
+    track: dict[str, Any],
+    checked: Optional[dict[str, Any]],
+    mediainfo: MusicInfo,
+) -> Optional[TorrentInfo]:
+    """
+    将一条严格匹配且预检可用的曲目投影为 MusicDock 整曲候选。
+    """
+    uid = _as_text(track.get("uid"))
+    if not uid or not checked or not checked.get("available"):
+        return None
+    quality_rank = _quality_rank(checked.get("quality"))
+    if quality_rank <= 0:
+        return None
+    title, description, _tag = _candidate_fields(site, track, checked)
+    final_match = match_music_resource(
+        mediainfo,
+        title,
+        description,
+        MediaType.MUSIC.value,
+        meta=MetaMusic.parse_resource(title, description),
+    )
+    if final_match.status != "exact":
+        return None
+    site_id = int(site.get("id") or 0)
+    return TorrentInfo(
+        site=site_id,
+        site_name=_as_text(site.get("name")) or _as_text(site.get("domain")) or "MusicDock",
+        site_order=int(site.get("pri") or 0),
+        site_cookie="",
+        site_ua="",
+        site_proxy=bool(site.get("proxy")),
+        site_downloader="",
+        title=title,
+        description=description,
+        enclosure=_musicdock_enclosure(site_id, uid, _as_text(checked.get("quality")).lower()),
+        category=MediaType.MUSIC.value,
+        size=int(checked.get("size") or 0),
+        seeders=0,
+        downloadvolumefactor=0,
+        uploadvolumefactor=1,
+        pri_order=quality_rank * 100,
+        download_type="musicdock",
+    )
+
+
 class MusicDockModule(_ModuleBase):
     """
     音乐站点搜索模块，由 Site 的 musicdock 类型配置驱动。
@@ -225,10 +328,7 @@ class MusicDockModule(_ModuleBase):
             return None
         if not isinstance(mediainfo, MusicInfo):
             return []
-        if mtype not in (None, MediaType.MUSIC) and _as_text(getattr(mtype, "value", mtype)) not in {
-            MediaType.MUSIC.value,
-            MediaType.UNKNOWN.value,
-        }:
+        if not _accepts_music_type(mtype):
             return []
         if _as_text(getattr(mediainfo, "music_type", "")) == "album":
             return []
@@ -246,20 +346,7 @@ class MusicDockModule(_ModuleBase):
             self._report_error(site, error)
             return []
 
-        results = payload.get("results")
-        tracks: list[dict[str, Any]] = []
-        source_count = 0
-        source_errors = 0
-        if isinstance(results, dict):
-            for source in results.values():
-                if not isinstance(source, dict):
-                    continue
-                source_count += 1
-                if _as_text(source.get("error")):
-                    source_errors += 1
-                for track in source.get("tracks") or []:
-                    if isinstance(track, dict):
-                        tracks.append(track)
+        tracks, source_count, source_errors = _collect_search_tracks(payload)
         if source_count and source_errors == source_count and not tracks:
             self._report_error(site, MusicDockError("MusicDock 所有音源均搜索失败"))
             return []
@@ -270,63 +357,18 @@ class MusicDockModule(_ModuleBase):
             report_site_search_page(raw_count=0, has_more=False)
             return []
 
-        uids: list[str] = []
-        for track in matched:
-            uid = _as_text(track.get("uid"))
-            if uid and uid not in uids:
-                uids.append(uid)
+        uids = _unique_uids(matched)
         try:
             checks = client.check(uids, "lossless")
         except Exception as error:  # noqa: BLE001 - 预检失败不能退回元数据
             self._report_error(site, error)
             return []
-        by_uid = {
-            _as_text(item.get("uid")): item
-            for item in checks
-            if isinstance(item, dict) and _as_text(item.get("uid"))
-        }
-
-        site_id = int(site.get("id") or 0)
-        candidates: list[TorrentInfo] = []
-        for track in matched:
-            uid = _as_text(track.get("uid"))
-            checked = by_uid.get(uid)
-            if not uid or not checked or not checked.get("available"):
-                continue
-            quality_rank = _quality_rank(checked.get("quality"))
-            if quality_rank <= 0:
-                continue
-            title, description, _tag = _candidate_fields(site, track, checked)
-            parsed = MetaMusic.parse_resource(title, description)
-            final_match = match_music_resource(
-                mediainfo,
-                title,
-                description,
-                MediaType.MUSIC.value,
-                meta=parsed,
-            )
-            if final_match.status != "exact":
-                continue
-            candidate = TorrentInfo(
-                site=site_id,
-                site_name=_as_text(site.get("name")) or _as_text(site.get("domain")) or "MusicDock",
-                site_order=int(site.get("pri") or 0),
-                site_cookie="",
-                site_ua="",
-                site_proxy=bool(site.get("proxy")),
-                site_downloader="",
-                title=title,
-                description=description,
-                enclosure=_musicdock_enclosure(site_id, uid, _as_text(checked.get("quality")).lower()),
-                category=MediaType.MUSIC.value,
-                size=int(checked.get("size") or 0),
-                seeders=0,
-                downloadvolumefactor=0,
-                uploadvolumefactor=1,
-                pri_order=quality_rank * 100,
-                download_type="musicdock",
-            )
-            candidates.append(candidate)
+        by_uid = _checks_by_uid(checks)
+        candidates = [
+            candidate
+            for track in matched
+            if (candidate := _build_candidate(site, track, by_uid.get(_as_text(track.get("uid"))), mediainfo))
+        ]
         candidates.sort(key=lambda item: int(item.pri_order or 0), reverse=True)
         report_site_search_outcome(attempted=True, outcome="success")
         report_site_search_page(raw_count=len(candidates), has_more=False)

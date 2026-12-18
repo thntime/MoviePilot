@@ -253,6 +253,163 @@ def _as_hashes(value: Union[str, list[str], None]) -> list[str]:
     return list(value or [])
 
 
+def _to_float(value: Any) -> float:
+    """
+    将接口数值转换为浮点数；无效值回退为零。
+    """
+    try:
+        return float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _to_int(value: Any) -> int:
+    """
+    将接口数值转换为整数；无效值回退为零。
+    """
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _preflight_download(
+    client: Any,
+    site_id: int,
+    uid: str,
+    expected_quality: str,
+    expected_rank: int,
+) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    """
+    在开始写盘前复核曲目详情和当前预检，准备文件名与任务身份。
+    """
+    try:
+        track = client.get_track(uid)
+        checks = client.check([uid], "lossless")
+        checked = next(
+            (item for item in checks if isinstance(item, dict) and _as_text(item.get("uid")) == uid),
+            None,
+        )
+    except MusicDockError as error:
+        return None, str(error)
+    if not checked or not checked.get("available"):
+        reason = _as_text((checked or {}).get("reason")) or "曲目当前不可下载"
+        return None, f"MusicDock 预检未通过：{reason}"
+    current_rank = _quality_rank(checked.get("quality"))
+    if current_rank <= 0:
+        return None, "MusicDock 预检未返回有效音质"
+    if current_rank < expected_rank:
+        return None, "MusicDock 当前音质低于预检，已换下一候选"
+    ext = _as_text(checked.get("ext")).lower()
+    if current_rank == 4 and ext not in _LOSSLESS_EXTS:
+        ext = "flac"
+    if not ext:
+        ext = "mp3"
+    raw_title = _as_text(track.get("title"))
+    raw_artists = track.get("artists")
+    artists: list[Any] = raw_artists if isinstance(raw_artists, list) else []
+    artist_text = _as_text(track.get("artist_text")) or " / ".join(
+        str(item).strip() for item in artists if str(item or "").strip()
+    )
+    quality_tag = _quality_tag(checked.get("quality"), ext)
+    return {
+        "uid": uid,
+        "track": track,
+        "checked": checked,
+        "ext": ext,
+        "filename": _safe_filename(artist_text, raw_title, quality_tag, ext),
+        "display_title": f"{artist_text} - {raw_title}".strip(" -"),
+        "task_hash": _task_hash(site_id, uid, expected_quality),
+        "duration": _to_float(track.get("duration")),
+        "expected_size": _to_int(checked.get("size")),
+        "quality": _as_text(checked.get("quality")),
+    }, None
+
+
+def _stream_to_part(
+    client: Any,
+    uid: str,
+    part_path: Path,
+    task_hash: str,
+    expected_size: int,
+    expected_duration: float,
+    expected_rank: int,
+    ext: str,
+    cancel: threading.Event,
+) -> None:
+    """
+    流式写入 .part 并校验响应长度、音频头、时长、码率与预检音质。
+    """
+    started = time.monotonic()
+    downloaded = 0
+    last_report = started
+    content_length = 0
+    with client.stream_track(uid, "lossless") as response:
+        headers = getattr(response, "headers", {})
+        content_type = _as_text(headers.get("Content-Type")).lower()
+        if content_type and not (
+            content_type.startswith("audio/") or "octet-stream" in content_type
+        ):
+            raise MusicDockError(f"MusicDock 返回的不是音频：{content_type}")
+        try:
+            content_length = int(headers.get("Content-Length") or 0)
+        except (TypeError, ValueError):
+            content_length = 0
+        if content_length > 0 and expected_size > 0 and content_length != expected_size:
+            raise MusicDockError("MusicDock 响应长度与预检不一致")
+        with part_path.open("wb") as handle:
+            for chunk in response.iter_content(chunk_size=_CHUNK_SIZE):
+                if cancel.is_set():
+                    raise MusicDockError("MusicDock 下载已取消")
+                if not chunk:
+                    continue
+                handle.write(chunk)
+                downloaded += len(chunk)
+                now = time.monotonic()
+                if now - last_report >= 0.5:
+                    total = content_length or expected_size or 0
+                    progress = round(downloaded / total * 100, 1) if total else 0.0
+                    speed = downloaded / max(now - started, 0.001)
+                    store.update_task(
+                        task_hash,
+                        bytes_done=downloaded,
+                        progress=min(progress, 99.9),
+                        size=total or downloaded,
+                        dlspeed=f"{speed / 1024 / 1024:.2f} MiB/s",
+                    )
+                    last_report = now
+    actual_size = part_path.stat().st_size if part_path.exists() else 0
+    if content_length > 0 and actual_size != content_length:
+        raise MusicDockError("MusicDock 下载不完整：响应长度与文件大小不一致")
+    error_message = _validate_download(
+        part_path,
+        ext=ext,
+        expected_duration=expected_duration,
+        expected_rank=expected_rank,
+        expected_size=expected_size,
+    )
+    if error_message:
+        raise MusicDockError(error_message)
+
+
+def _record_download_failure(
+    task_hash: str,
+    part_path: Path,
+    message: str,
+    display_title: str,
+) -> None:
+    """
+    清理未完成的音频并记录失败任务，供下载链继续尝试下一候选。
+    """
+    try:
+        part_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    store.update_task(task_hash, state="error", error=message, progress=0.0, bytes_done=0)
+    _CANCEL_EVENTS.pop(task_hash, None)
+    logger.warning(f"MusicDock 下载失败 [{display_title}]：{message}")
+
+
 class MusicDockDownloaderModule(_ModuleBase):
     """
     MusicDock 的本地文件下载器与任务查询提供者。
@@ -352,44 +509,16 @@ class MusicDockDownloaderModule(_ModuleBase):
         client = get_cached_client(site_id)
         if client is None:
             return NAME, None, None, "MusicDock 站点会话已失效，请重新搜索后再试"
-        try:
-            track = client.get_track(uid)
-            checks = client.check([uid], "lossless")
-            checked = next(
-                (item for item in checks if isinstance(item, dict) and _as_text(item.get("uid")) == uid),
-                None,
-            )
-        except MusicDockError as error:
-            return NAME, None, None, str(error)
-        if not checked or not checked.get("available"):
-            reason = _as_text((checked or {}).get("reason")) or "曲目当前不可下载"
-            return NAME, None, None, f"MusicDock 预检未通过：{reason}"
-        current_rank = _quality_rank(checked.get("quality"))
-        if current_rank <= 0:
-            return NAME, None, None, "MusicDock 预检未返回有效音质"
-        if current_rank < expected_rank:
-            return NAME, None, None, "MusicDock 当前音质低于预检，已换下一候选"
-        ext = _as_text(checked.get("ext")).lower() or "flac"
-        if not _LOSSLESS_EXTS.intersection({ext}) and current_rank == 4:
-            ext = "flac"
-        raw_title = _as_text(track.get("title"))
-        raw_artists = track.get("artists")
-        artists: list[Any] = raw_artists if isinstance(raw_artists, list) else []
-        artist_text = _as_text(track.get("artist_text")) or " / ".join(
-            str(item).strip() for item in artists if str(item or "").strip()
-        )
-        quality_tag = _quality_tag(checked.get("quality"), ext)
-        filename = _safe_filename(artist_text, raw_title, quality_tag, ext)
-        display_title = f"{artist_text} - {raw_title}".strip(" -")
-        task_hash = _task_hash(site_id, uid, expected_quality)
-        try:
-            duration = float(track.get("duration") or 0)
-        except (TypeError, ValueError):
-            duration = 0.0
-        try:
-            expected_size = int(checked.get("size") or 0)
-        except (TypeError, ValueError):
-            expected_size = 0
+        prepared, error = _preflight_download(client, site_id, uid, expected_quality, expected_rank)
+        if prepared is None:
+            return NAME, None, None, error or "MusicDock 预检失败"
+        checked = prepared["checked"]
+        ext = prepared["ext"]
+        filename = prepared["filename"]
+        display_title = prepared["display_title"]
+        task_hash = prepared["task_hash"]
+        duration = prepared["duration"]
+        expected_size = prepared["expected_size"]
 
         target_dir = Path(download_dir)
         target_dir.mkdir(parents=True, exist_ok=True)
@@ -404,7 +533,7 @@ class MusicDockDownloaderModule(_ModuleBase):
                 "downloader": NAME,
                 "site_id": site_id,
                 "uid": uid,
-                "title": display_title or raw_title,
+                "title": display_title,
                 "name": final_path.name,
                 "path": str(final_path),
                 "save_path": str(target_dir),
@@ -426,68 +555,22 @@ class MusicDockDownloaderModule(_ModuleBase):
             cancel = threading.Event()
             _CANCEL_EVENTS[task_hash] = cancel
 
-        started = time.monotonic()
-        downloaded = 0
-        last_report = started
-        content_length = 0
-        error_message: Optional[str] = None
         try:
-            with client.stream_track(uid, "lossless") as response:
-                headers = getattr(response, "headers", {})
-                content_type = _as_text(headers.get("Content-Type")).lower()
-                if content_type and not (
-                    content_type.startswith("audio/") or "octet-stream" in content_type
-                ):
-                    raise MusicDockError(f"MusicDock 返回的不是音频：{content_type}")
-                try:
-                    content_length = int(headers.get("Content-Length") or 0)
-                except (TypeError, ValueError):
-                    content_length = 0
-                if content_length > 0 and expected_size > 0 and content_length != expected_size:
-                    raise MusicDockError("MusicDock 响应长度与预检不一致")
-                with part_path.open("wb") as handle:
-                    for chunk in response.iter_content(chunk_size=_CHUNK_SIZE):
-                        if cancel.is_set():
-                            raise MusicDockError("MusicDock 下载已取消")
-                        if not chunk:
-                            continue
-                        handle.write(chunk)
-                        downloaded += len(chunk)
-                        now = time.monotonic()
-                        if now - last_report >= 0.5:
-                            total = content_length or expected_size or 0
-                            progress = round(downloaded / total * 100, 1) if total else 0.0
-                            speed = downloaded / max(now - started, 0.001)
-                            store.update_task(
-                                task_hash,
-                                bytes_done=downloaded,
-                                progress=min(progress, 99.9),
-                                size=total or downloaded,
-                                dlspeed=f"{speed / 1024 / 1024:.2f} MiB/s",
-                            )
-                            last_report = now
-            actual_size = part_path.stat().st_size if part_path.exists() else 0
-            if content_length > 0 and actual_size != content_length:
-                raise MusicDockError("MusicDock 下载不完整：响应长度与文件大小不一致")
-            error_message = _validate_download(
+            _stream_to_part(
+                client,
+                uid,
                 part_path,
-                ext=ext,
-                expected_duration=duration,
-                expected_rank=expected_rank,
-                expected_size=expected_size,
+                task_hash,
+                expected_size,
+                duration,
+                expected_rank,
+                ext,
+                cancel,
             )
-            if error_message:
-                raise MusicDockError(error_message)
             part_path.replace(final_path)
         except Exception as error:  # noqa: BLE001 - 失败要转成下载链可继续换源的结果
             error_message = str(error) or "MusicDock 下载失败"
-            try:
-                part_path.unlink(missing_ok=True)
-            except OSError:
-                pass
-            store.update_task(task_hash, state="error", error=error_message, progress=0.0, bytes_done=0)
-            _CANCEL_EVENTS.pop(task_hash, None)
-            logger.warning(f"MusicDock 下载失败 [{display_title}]：{error_message}")
+            _record_download_failure(task_hash, part_path, error_message, display_title)
             return NAME, None, None, error_message
         _CANCEL_EVENTS.pop(task_hash, None)
         final_size = final_path.stat().st_size
