@@ -19,6 +19,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from app.adapters.musicdock import store
 from app.adapters.musicdock.client import MusicDockError, get_cached_client
 from app.application.audio import AudioMetadataHelper
+from app.domain.context import MusicInfo
 from app.foundation.text import sanitize_filename
 from app.modules import _ModuleBase
 from app.runtime.log import logger
@@ -34,6 +35,7 @@ _CANCEL_EVENTS: dict[str, threading.Event] = {}
 _CHUNK_SIZE = 256 * 1024
 _TASK_STATES_ACTIVE = {"downloading"}
 _TASK_STATES_DONE = {"completed", "transferred"}
+_COVER_MIMES = {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}
 
 
 def _as_text(value: Any) -> str:
@@ -41,6 +43,79 @@ def _as_text(value: Any) -> str:
     把配置或记录字段转为去空白的字符串。
     """
     return str(value or "").strip()
+
+
+def _cover_extension(data: bytes) -> str:
+    """
+    根据图片魔数识别 MusicDock 同目录封面扩展名。
+    """
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return ""
+
+
+def _write_music_download_extras(
+    client: Any,
+    uid: str,
+    track: dict[str, Any],
+    final_path: Path,
+) -> None:
+    """
+    把 MusicDock 的歌词、封面及基础标签随整曲一起落盘。
+
+    歌词写同名 LRC，封面写同主名图片并内嵌到音频；下载器只读 MusicDock
+    的歌词/封面接口，不调用会写入对方曲库的完整下载队列。
+    """
+    lyrics = ""
+    try:
+        lyrics = str(client.get_lyrics(uid) or "")
+    except Exception as error:  # noqa: BLE001 - 可选歌词不能影响已完成的音频下载
+        logger.warning(f"MusicDock 获取歌词失败：{uid} - {error}")
+    cover_data = b""
+    cover_url = _as_text(track.get("cover_url"))
+    if cover_url:
+        try:
+            cover_data = bytes(client.fetch_cover(cover_url) or b"")
+        except Exception as error:  # noqa: BLE001 - 可选封面不能影响已完成的音频下载
+            logger.warning(f"MusicDock 获取封面失败：{cover_url} - {error}")
+    cover_ext = _cover_extension(cover_data)
+    if lyrics.strip():
+        try:
+            final_path.with_suffix(".lrc").write_text(lyrics, encoding="utf-8")
+        except OSError as error:
+            logger.warning(f"MusicDock 保存歌词失败：{final_path} - {error}")
+    if cover_ext:
+        try:
+            final_path.with_suffix(f".{cover_ext}").write_bytes(cover_data)
+        except OSError as error:
+            logger.warning(f"MusicDock 保存封面失败：{final_path} - {error}")
+    title = _as_text(track.get("title"))
+    if not title:
+        return
+    artists = [
+        str(artist).strip()
+        for artist in (track.get("artists") or [])
+        if str(artist).strip()
+    ]
+    info = MusicInfo(
+        title=title,
+        artists=artists,
+        album=_as_text(track.get("album")) or None,
+    )
+    if not AudioMetadataHelper.write(
+        final_path,
+        info,
+        cover_data=cover_data if cover_ext else None,
+        cover_mime=_COVER_MIMES.get(cover_ext, "image/jpeg"),
+        overwrite=False,
+        write_tags=True,
+        cover_overwrite=True,
+    ):
+        logger.warning(f"MusicDock 写入音频标签或封面失败：{final_path}")
 
 
 def _quality_rank(value: Any) -> int:
@@ -573,6 +648,10 @@ class MusicDockDownloaderModule(_ModuleBase):
             _record_download_failure(task_hash, part_path, error_message, display_title)
             return NAME, None, None, error_message
         _CANCEL_EVENTS.pop(task_hash, None)
+        try:
+            _write_music_download_extras(client, uid, prepared["track"], final_path)
+        except Exception as error:  # noqa: BLE001 - 元数据写入失败不能把已校验音频判为下载失败
+            logger.warning(f"MusicDock 写入歌曲附带信息失败：{final_path} - {error}")
         final_size = final_path.stat().st_size
         store.update_task(
             task_hash,

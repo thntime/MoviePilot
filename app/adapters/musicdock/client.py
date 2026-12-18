@@ -13,6 +13,19 @@ from urllib.parse import quote
 
 from app.adapters.network.http import RequestUtils
 
+_COVER_MAX_BYTES = 6 * 1024 * 1024
+
+
+def _is_cover_image(data: bytes) -> bool:
+    """
+    按图片魔数确认响应确实是封面，拒绝 HTML 或错误页。
+    """
+    return (
+        data.startswith(b"\xff\xd8\xff")
+        or data.startswith(b"\x89PNG\r\n\x1a\n")
+        or (data[:4] == b"RIFF" and data[8:12] == b"WEBP")
+    )
+
 
 class MusicDockError(Exception):
     """
@@ -194,6 +207,47 @@ class MusicDockClient:
         if not isinstance(track, dict):
             raise MusicDockError("MusicDock 曲目信息不完整")
         return track
+
+    def get_lyrics(self, uid: str) -> str:
+        """
+        读取 MusicDock 当前搜索缓存中曲目的歌词正文。
+
+        :param uid: MusicDock 曲目定位符
+        :return: LRC 文本；曲目没有歌词时为空字符串
+        """
+        payload = self._request_json(
+            "GET",
+            f"/api/lyrics/{quote(str(uid), safe='')}",
+        )
+        lyrics = payload.get("lyrics")
+        if not isinstance(lyrics, dict):
+            return ""
+        return str(lyrics.get("lrc") or "")
+
+    def fetch_cover(self, url: str) -> bytes:
+        """
+        下载封面图片，限制体积并拒绝空响应或错误页。
+
+        :param url: 曲目信息中的封面地址
+        :return: 图片字节；无法取得封面时返回空字节
+        """
+        if not url.startswith(("http://", "https://")):
+            return b""
+        try:
+            with RequestUtils(timeout=15, accept_type="image/*").get_stream(url) as response:
+                if response is None or int(getattr(response, "status_code", 0) or 0) >= 400:
+                    return b""
+                data = bytearray()
+                for chunk in response.iter_content(chunk_size=32 * 1024):
+                    if not chunk:
+                        continue
+                    data.extend(chunk)
+                    if len(data) > _COVER_MAX_BYTES:
+                        return b""
+                content = bytes(data)
+                return content if _is_cover_image(content) else b""
+        except Exception:  # noqa: BLE001 - 封面是可选增强，失败不能影响已完成的音频下载
+            return b""
 
     @contextmanager
     def stream_track(

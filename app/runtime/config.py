@@ -439,7 +439,7 @@ class ConfigModel(BaseModel):
     )
     MUSIC_LOCAL_COVER_ENABLE: bool = Field(default=True, description='是否同步整理同目录音乐封面，并在在线封面不可用时用于内嵌回退')
     MUSIC_COVER_FILE_PATTERNS: str = Field(
-        default="cover.jpg,cover.jpeg,cover.png,folder.jpg,folder.jpeg,folder.png,front.jpg,front.jpeg,front.png,*.png",
+        default="cover.jpg,cover.jpeg,cover.png,folder.jpg,folder.jpeg,folder.png,front.jpg,front.jpeg,front.png,*.png,*.jpg,*.jpeg,*.webp",
         description='同目录音乐封面匹配规则，按顺序选择，逗号分隔、大小写不敏感；留空禁用本地封面',
     )
     ACOUSTID_API_KEY: str = Field(default="b1auxfOzAg", description='AcoustID 应用 API Key，用于查询本地音频的 Chromaprint 指纹')

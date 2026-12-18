@@ -9,8 +9,11 @@ import wave
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
+from unittest.mock import Mock
 
 import pytest
+from mutagen.flac import FLAC
+from PIL import Image
 
 import app.modules.musicdock_downloader as downloader_module
 from app.adapters.musicdock import store as store_module
@@ -64,6 +67,9 @@ class FakeDownloadClient:
         check_ext: str = "wav",
         data: bytes | None = None,
         expected_size: int | None = None,
+        lyrics: str = "",
+        cover_data: bytes = b"",
+        cover_url: str = "",
     ) -> None:
         self.track = {
             "uid": "netease:good",
@@ -72,7 +78,11 @@ class FakeDownloadClient:
             "artist_text": "周杰伦",
             "album": "叶惠美",
             "duration": duration,
+            "cover_url": cover_url,
         }
+        self.lyrics = lyrics
+        self.cover_data = cover_data
+        self.cover_urls: list[str] = []
         self.data = data if data is not None else _wav_bytes(duration)
         self.check_result = {
             "uid": "netease:good",
@@ -98,6 +108,20 @@ class FakeDownloadClient:
         """
         assert uids == ["netease:good"]
         return [self.check_result]
+
+    def get_lyrics(self, uid: str) -> str:
+        """
+        返回预设歌词正文。
+        """
+        assert uid == "netease:good"
+        return self.lyrics
+
+    def fetch_cover(self, url: str) -> bytes:
+        """
+        返回预设封面字节并记录请求地址。
+        """
+        self.cover_urls.append(url)
+        return self.cover_data
 
     @contextmanager
     def stream_track(self, uid: str, quality: str = "lossless") -> Iterator[FakeStreamResponse]:
@@ -152,7 +176,7 @@ def test_download_valid_audio_writes_download_dir_and_marks_transferable(
     assert name == "MusicDock" and task_hash and layout is None and message == ""
     files = list(tmp_path.glob("*.wav"))
     assert len(files) == 1
-    assert files[0].stat().st_size == len(client.data)
+    assert files[0].stat().st_size >= len(client.data)
     assert not list(tmp_path.glob("*.part.wav"))
 
     transferable = module.list_torrents(status=TorrentStatus.TRANSFER)
@@ -166,6 +190,70 @@ def test_download_valid_audio_writes_download_dir_and_marks_transferable(
     module.transfer_completed(task_hash)
     assert module.list_torrents(status=TorrentStatus.TRANSFER) == []
     assert module.list_torrents(hashs=task_hash)[0].state == "transferred"
+
+
+def test_download_writes_musicdock_lyrics_cover_and_tags(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """
+    下载成功后应落盘 MusicDock 返回的歌词、封面并写入基础标签。
+    """
+    cover_buffer = io.BytesIO()
+    Image.new("RGB", (4, 4), (120, 80, 40)).save(cover_buffer, format="JPEG")
+    cover = cover_buffer.getvalue()
+    lyrics = "[00:00.00]晴天 - 周杰伦\n[00:01.00]故事的小黄花"
+    data = (Path(__file__).parents[2] / "fixtures/audio/silence.flac").read_bytes()
+    client = FakeDownloadClient(
+        duration=3,
+        check_quality="flac",
+        check_ext="flac",
+        data=data,
+        lyrics=lyrics,
+        cover_data=cover,
+        cover_url="https://img.example/cover.jpg",
+    )
+    _install_client(monkeypatch, client)
+    module = MusicDockDownloaderModule()
+
+    result = module.download(
+        _enclosure(expected_quality="flac"), download_dir=tmp_path, cookie="", download_type="musicdock"
+    )
+
+    assert result is not None and result[1]
+    audio = next(tmp_path.glob("*.flac"))
+    assert audio.with_suffix(".lrc").read_text(encoding="utf-8") == lyrics
+    assert audio.with_suffix(".jpg").read_bytes() == cover
+    assert client.cover_urls == ["https://img.example/cover.jpg"]
+    tagged = FLAC(audio)
+    assert tagged["title"] == ["晴天"]
+    assert tagged["artist"] == ["周杰伦"]
+    assert tagged["album"] == ["叶惠美"]
+    assert tagged.pictures and bytes(tagged.pictures[0].data) == cover
+
+
+def test_download_keeps_audio_when_lyrics_and_cover_fail(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """
+    歌词或封面获取失败只记录警告，不能把已经校验通过的音频判为下载失败。
+    """
+    client = FakeDownloadClient()
+    client.track["cover_url"] = "https://img.example/cover.jpg"
+    client.get_lyrics = Mock(side_effect=RuntimeError("lyrics unavailable"))  # type: ignore[method-assign]
+    client.fetch_cover = Mock(side_effect=RuntimeError("cover unavailable"))  # type: ignore[method-assign]
+    _install_client(monkeypatch, client)
+    module = MusicDockDownloaderModule()
+
+    result = module.download(
+        _enclosure(), download_dir=tmp_path, cookie="", download_type="musicdock"
+    )
+
+    assert result is not None and result[1] and result[3] == ""
+    assert len(list(tmp_path.glob("*.wav"))) == 1
+    assert not list(tmp_path.glob("*.lrc"))
+    assert not list(tmp_path.glob("*.jpg"))
 
 
 def test_download_rejects_quality_below_preflight_before_stream(
