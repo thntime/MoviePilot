@@ -1,9 +1,10 @@
 {
   "source": "https://github.com/jxxghp/MoviePilot/actions/runs/36409216765",
-  "description": "Ubuntu/Python 3.14 coverage 日志中逐文件进度时间戳的耗时估算，含续行；仅记录至少 3 秒的文件并向上取整，其余文件使用 1 秒权重。不含架构门禁 job 运行的文件；用于分片均衡，不是性能或覆盖率基线。",
+  "description": "Ubuntu/Python 3.14 coverage 日志中逐文件进度时间戳的耗时估算，含续行；仅记录至少 3 秒的文件并向上取整，其余文件使用 1 秒权重。不含架构门禁 job 运行的文件；用于分片均衡，不是性能或覆盖率基线。integration/music/test_musicdock_subscription.py 的 30 秒来自 thntime/MoviePilot run 50240252777 的逐文件时间戳。",
   "files": {
     "integration/modules/test_module_manager_capability_adapter.py": 38,
     "agent/evaluation/test_agent_evaluation_runtime.py": 37,
+    "integration/music/test_musicdock_subscription.py": 30,
     "api/response/test_api_response.py": 22,
     "startup/routers/test_router_aggregation.py": 20,
     "agent/api/test_agent_api_lazy_imports.py": 16,
