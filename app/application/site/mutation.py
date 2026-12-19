@@ -423,9 +423,14 @@ class SiteMutationCommand:
         )
         if error:
             return SiteMutationResult(False, error)
-        # 局部更新（如只改备注）不应把解析出的默认值写回；显式改类型或认证方式时
-        # 才一起落库，保证两者始终匹配。
-        if "kind" in values or "auth_type" in values:
+        # 已有站点显式记录过类型或认证方式时沿用并规范化两者；对没有这两个字段的
+        # 旧快照/局部更新请求不凭空补默认值。
+        if (
+            "kind" in values
+            or "auth_type" in values
+            or getattr(site_info, "kind", None)
+            or getattr(site_info, "auth_type", None)
+        ):
             values["kind"] = kind
             values["auth_type"] = auth_type
         if kind == "musicdock":
