@@ -2,7 +2,7 @@
 内置渠道投递目的地、旧配置迁移及主动事件匹配。
 """
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 
 import app.application.messaging.channel as channel_platform
 from app.application.messaging.delivery import (
@@ -88,10 +88,14 @@ def matches_notification_rule(message: Message, rule: NotificationRule, *, check
     """
     仅对启用的规则检查事件条件及宿主已确认的通知范围。
     """
+    audiences = rule.matched_audiences
     return (
         rule.enabled and (not check_time or notification_rule_time_allows(rule))
         and message.mtype is not None and message.mtype.value in rule.message_types
-        and (not rule.matched_audiences or message.notification_route_scope in rule.matched_audiences)
+        and (
+            not audiences or message.notification_route_scope in audiences
+            or (message.notification_includes_user and "user" in audiences)
+        )
         and (not rule.legacy_usernames or message.username in rule.legacy_usernames)
         and (not rule.owner_identity or rule.owner_identity == message.notification_owner_identity)
     )
@@ -139,7 +143,7 @@ def routed_notification_messages(
             key = (None, None, None)
             routed = message
             if rule.kind == "bound":
-                bound = _bound_address(message, config.type or "")
+                bound = _bound_address(message, config.type or "", config.config)
                 if bound is not None:
                     addressed = _addressed_message(message, config, bound)
                     key = (str(addressed.userid or ""), addressed.original_chat_id, addressed.thread_id)
@@ -155,12 +159,22 @@ def routed_notification_messages(
             yield routed
 
 
-def _bound_address(message: Message, provider: str) -> NotificationRule | None:
+def _bound_address(
+    message: Message,
+    provider: str,
+    config: Mapping[str, object] | None = None,
+) -> NotificationRule | None:
     """
     按适配器的绑定目标优先级合并相同收件人的窗口，群组与私聊保持隔离。
     """
     platform = channel_platform.platform_catalog().get(provider)
-    return platform.bound_address(message) if platform else None
+    if platform is None:
+        return None
+    resolve_for_config = getattr(platform, "bound_address_for_config", None)
+    if callable(resolve_for_config):
+        resolved = resolve_for_config(message, config)
+        return resolved if isinstance(resolved, NotificationRule) else None
+    return platform.bound_address(message)
 
 
 def _account_messages(

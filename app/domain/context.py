@@ -1963,6 +1963,7 @@ class MediaInfo:
     :param created_by: 创建人
     :param episode_run_time: 来源提供的单集时长列表，单位为分钟
     :param genres: 风格
+    :param keywords: 数据源提供的影视关键词或标签
     :param first_air_date: 首播日期
     :param homepage: 首页
     :param languages: 语种
@@ -2039,6 +2040,7 @@ class MediaInfo:
     created_by: list[dict[str, Any]] = field(default_factory=list)
     episode_run_time: list[int] = field(default_factory=list)
     genres: List[dict[str, Any]] = field(default_factory=list)
+    keywords: list[str] = field(default_factory=list)
     first_air_date: Optional[str] = None
     homepage: Optional[str] = None
     languages: list[str] = field(default_factory=list)
@@ -2394,6 +2396,7 @@ class MediaInfo:
         self.anilist_info = {}
         self.seasons = {}
         self.genres = []
+        self.keywords = []
         self.season_info = []
         self.names = []
         self.actors = []

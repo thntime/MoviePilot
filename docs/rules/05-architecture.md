@@ -148,8 +148,14 @@ not read it or infer persistent owners from it.
   templates typed by `TService`, never per-provider business logic.
 - Notification content templates belong to `application/messaging/template/`:
   field source selection, rendering, defaults and preview use cases share one
-  content path. `context.py` projects approved business fields into independent
-  display snapshots; `sandbox.py` owns the shared Jinja safety and execution
+  content path. `NotificationContextBuilder` in `context.py` derives scene variables
+  for delivery, preview and test sends before calling the general `TemplateContextBuilder`.
+  Preview and test sends populate `TorrentInfo` and `TransferInfo` from history and
+  use the models' defaults for missing data. Typed scene inputs stay
+  separate from plugin display variables. Projection limits apply independently to
+  each rendered field and the preview catalog, which omits whole over-budget roots.
+  Both reserve space for ordinary fields first and prune provider metadata by node.
+  `sandbox.py` owns the shared Jinja safety and execution
   budgets, without starting threads or processes. `contract.py` owns
   `TemplateChannelFormatPort`; the concrete
   Telegram formatting and encoding implementation lives in
@@ -157,8 +163,11 @@ not read it or infer persistent owners from it.
   share source and format selection. Delivery computes a plain fallback for
   eligible plans or a confirmed rejection. Pure HTML rules and token budgets
   belong to `domain/html.py`, while Telegram splitting of the validated tokens
-  belongs to `adapters/external/html.py`. Preview never
-  imports a module client or sends a platform request. Default selection takes
+  belongs to `adapters/external/html.py`. Preview uses startup-injected media
+  recognition for the selected record and episode lookup for selected TV transfers,
+  with the original summary as fallback. Subscription and download usernames are
+  display values only. Preview never imports a module
+  client or sends a notification platform request. Default selection takes
   the first record in the same stable order as the options query. Only the
   paginated options group by media identity and count groups. Frozen `Message` content is reused on retries. Custom
   template fields use HTML and retain a title or ordinary body source; inherited
@@ -193,6 +202,11 @@ not read it or infer persistent owners from it.
   temporary content. Summarization inputs and state commands redact it at their
   producer boundary, while history and recovery remove local references.
   Evidence never grants tool authority or becomes a cross-turn result cache.
+- Authenticated QQ group mentions can carry an opt-in in-memory transcript
+  snapshot for the same connection and group. Ordinary messages update the
+  QQ client's bounded cache. The message chain uses the mention to determine
+  identity, authorization and routing. The Agent's final model request
+  projects the transcript as untrusted reference after history compaction.
 - `app/application/knowledge.py` owns the locally switchable read-only knowledge use
   case and technical Port. `app/adapters/external/knowledge.py` implements the
   protocol through the host HTTP layer; shared configuration and response DTOs

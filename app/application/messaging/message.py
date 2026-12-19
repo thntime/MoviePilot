@@ -33,16 +33,22 @@ from typing import (
     overload,
 )
 
-from jinja2 import Template
-
 from app.application.configuration import get_chain_runtime_config_snapshot, get_configured_system_config
-from app.application.messaging.template.render import TemplateRenderError, render_content
+from app.application.messaging.template.context import (
+    NotificationContextBuilder,
+    NotificationFacts,
+    check_episode_range,
+    media_display_ids,
+)
+from app.application.messaging.template.plugin import plugin_notice_variables
+from app.application.messaging.template.render import TemplateRenderError, render_content, select_template
 from app.domain.context import MediaInfo, MusicInfo, TorrentInfo
 from app.domain.meta.metabase import MetaBase
 from app.domain.meta.metamusic import MetaMusic
 from app.foundation import size as size_tools
 from app.foundation.crypto import HashUtils
 from app.foundation.singleton import Singleton, SingletonClass
+from app.foundation.template import render_sandboxed_template
 from app.foundation.text import convert as zhconv_convert
 from app.runtime.cache import TTLCache, cache_mutation
 from app.runtime.log import logger
@@ -52,7 +58,7 @@ from app.schemas.message import Message
 from app.schemas.notification import NotificationTemplate
 from app.schemas.tmdb import TmdbEpisode
 from app.schemas.transfer import TransferInfo
-from app.schemas.types import MUSIC_ENTITY_ALBUM, MessageType, SystemConfigKey
+from app.schemas.types import MUSIC_ENTITY_ALBUM, ContentType, MediaSource, MediaType, MessageType, SystemConfigKey
 
 # 专辑名尾部的括号年份标记；重命名模板会独立追加 `({{year}})`，
 # 标签或目录名中自带的尾部年份若不剥离，会生成重复年份的目录名（issue #6355）
@@ -354,8 +360,12 @@ class TemplateContextBuilder:
         :return: 渲染上下文字典
         """
         context: Dict[str, Any] = {}
+        if aggregate_music_album and isinstance(meta, MetaBase):
+            check_episode_range(meta)
         self._add_episode_details(context, meta, episodes_info)
         self._add_media_info(context, mediainfo, aggregate_music_album)
+        if aggregate_music_album and mediainfo:
+            self._add_notification_media(context, mediainfo)
         self._add_transfer_info(context, transferinfo)
         self._add_torrent_info(context, torrentinfo)
         self._add_file_info(context, file_extension)
@@ -367,6 +377,22 @@ class TemplateContextBuilder:
             self._add_raw_objects(context, meta, mediainfo, torrentinfo, transferinfo, episodes_info)
 
         return {k: v for k, v in context.items() if v is not None}
+
+    @staticmethod
+    def _add_notification_media(context: dict[str, Any], media: Union[MediaInfo, MusicInfo]) -> None:
+        """
+        通知与记录预览共享详情页和主来源展示标识，不改变重命名模板的取值。
+
+        :param context: 本次通知上下文，就地补充缺失的展示字段
+        :param media: 已识别或由历史摘要恢复的媒体信息
+        """
+        if link := media.detail_link:
+            context["detail_link"] = link
+        if isinstance(media, MediaInfo):
+            for name, identifier in media_display_ids(media).items():
+                key = name.replace("_", "")
+                if key in context and context[key] is None:
+                    context[key] = identifier
 
     @staticmethod
     def _simplify_music_context(context: Dict[str, Any]) -> None:
@@ -395,6 +421,240 @@ class TemplateContextBuilder:
             cls._simplify_music_context(label)
             return label["title_year"]
         return media.title_year
+
+    @staticmethod
+    def format_actors(actors: Any) -> str:
+        """
+        格式化演员列表为前 5 位顿号空格拼接文本，与 ``actors`` 变量格式一致。
+
+        :param actors: 演员条目序列（元素可为含 ``name`` 字段的字典或姓名字符串）
+        :return: 前 5 位有效演员姓名的拼接文本；无有效演员时返回空字符串
+        """
+        if not isinstance(actors, (list, tuple)):
+            return ""
+        names: list[str] = []
+        for actor in actors:
+            name = actor.get("name") if isinstance(actor, dict) else actor
+            if isinstance(name, str) and name:
+                names.append(name)
+                if len(names) >= 5:
+                    break
+        return "、 ".join(names)
+
+    @staticmethod
+    def extract_season_cast(season_detail: Any) -> list[dict[str, Any]]:
+        """
+        从季详情字典中提取演员列表，兼容 ``actors`` 与 TMDB ``credits.cast`` 结构。
+
+        :param season_detail: 单季详情字典（如 TMDB 季详情响应）
+        :return: 演员条目列表；结构缺失或无演员时返回空列表
+        """
+        if not isinstance(season_detail, dict):
+            return []
+        raw_actors = season_detail.get("actors")
+        if isinstance(raw_actors, list) and raw_actors:
+            return raw_actors
+        credits_info = season_detail.get("credits")
+        if isinstance(credits_info, dict):
+            cast_list = credits_info.get("cast")
+            if isinstance(cast_list, list) and cast_list:
+                return cast_list
+        return []
+
+    @staticmethod
+    def _resolve_season_number(
+        context_season: Any,
+        media_season: Optional[int],
+    ) -> Optional[int]:
+        """
+        从上下文或媒体信息中解析单个整数季号，保留第 0 季特别篇并忽略多季区间文本。
+
+        :param context_season: 元数据已写入的季号值（如 ``"02"``、``"0"``、``2`` 或空字符串）
+        :param media_season: 媒体信息携带的整数季号
+        :return: 可用于索引季详情的整数季号；无法确定单个季号时返回 None
+        """
+        if isinstance(context_season, int) and not isinstance(context_season, bool):
+            return context_season
+        if isinstance(context_season, str):
+            stripped = context_season.strip()
+            if stripped.isdecimal():
+                return int(stripped)
+        if isinstance(media_season, int) and not isinstance(media_season, bool):
+            return media_season
+        return None
+
+    @staticmethod
+    def _format_season_poster_url(poster_path: str) -> str:
+        """
+        将季度海报原始路径或完整地址规范化为 ``w500`` 规格 URL。
+
+        :param poster_path: 非空的季度海报相对路径或完整 URL
+        :return: 可用于通知展示的 ``w500`` 海报 URL
+        """
+        if poster_path.startswith(("http://", "https://")):
+            scaled = poster_path.replace("original", "w500")
+            try:
+                return get_chain_runtime_config_snapshot().normalize_tmdb_image_url(scaled)
+            except RuntimeError:
+                return scaled
+        try:
+            resolved = get_chain_runtime_config_snapshot().tmdb_image_url(
+                poster_path,
+                file_size="w500",
+            )
+        except RuntimeError:
+            return f"https://image.tmdb.org/t/p/w500/{poster_path.removeprefix('/')}"
+        return resolved or f"https://image.tmdb.org/t/p/w500/{poster_path.removeprefix('/')}"
+
+    @classmethod
+    def _resolve_season_poster(
+        cls,
+        mediainfo: MediaInfo,
+        season_number: Optional[int],
+    ) -> str:
+        """
+        解析当前电视剧季度的 ``w500`` 海报地址，缺失或电影场景回退到整体海报。
+
+        优先从 ``mediainfo.season_info`` 匹配目标季号的 ``poster_path``；相对路径按当前实例
+        配置的 TMDB 图片域名拼接 ``w500`` 规格，完整地址统一缩放为 ``w500``。
+
+        :param mediainfo: 当前媒体信息
+        :param season_number: 当前季号；为空或非电视剧时直接回退到整体海报
+        :return: 季度海报完整 URL；不可用时回退到 ``mediainfo.get_poster_image()``
+        """
+        fallback = mediainfo.get_poster_image()
+        if mediainfo.type != MediaType.TV or season_number is None or not mediainfo.season_info:
+            return fallback
+        for item in mediainfo.season_info:
+            if not isinstance(item, dict):
+                continue
+            item_season = item.get("season_number")
+            if not isinstance(item_season, int) or isinstance(item_season, bool):
+                continue
+            if item_season != season_number:
+                continue
+            raw_poster = item.get("poster_path")
+            if isinstance(raw_poster, str) and (poster_path := raw_poster.strip()):
+                return cls._format_season_poster_url(poster_path)
+        return fallback
+
+    @classmethod
+    def _find_season_cast_in_media(
+        cls,
+        mediainfo: MediaInfo,
+        season_number: Optional[int],
+    ) -> list[dict[str, Any]]:
+        """
+        在 ``mediainfo.season_info`` 中查找指定季已携带的演员列表。
+
+        :param mediainfo: 当前媒体信息
+        :param season_number: 目标季号，包含第 0 季特别篇
+        :return: 该季已携带的演员列表；未收录或未含演员时返回空列表
+        """
+        if season_number is None or not mediainfo.season_info:
+            return []
+        for item in mediainfo.season_info:
+            if not isinstance(item, dict):
+                continue
+            item_season = item.get("season_number")
+            if not isinstance(item_season, int) or isinstance(item_season, bool):
+                continue
+            if item_season != season_number:
+                continue
+            season_cast = cls.extract_season_cast(item)
+            if season_cast:
+                return season_cast
+        return []
+
+    @classmethod
+    def _resolve_season_actors(
+        cls,
+        mediainfo: MediaInfo,
+        season_number: Optional[int],
+        fallback_actors: str,
+    ) -> str:
+        """
+        解析当前电视剧季度的前 5 位演员文本，缺失或电影场景回退到 ``actors``。
+
+        :param mediainfo: 当前媒体信息
+        :param season_number: 当前季号；为空或非电视剧时直接回退到整体演员
+        :param fallback_actors: 已格式化的整体演员文本（豆瓣按季条目本身即当前季演员）
+        :return: 按顿号空格拼接的当季演员文本；不可用时返回 ``fallback_actors``
+        """
+        if mediainfo.type != MediaType.TV:
+            return fallback_actors
+        season_cast = cls._find_season_cast_in_media(mediainfo, season_number)
+        formatted = cls.format_actors(season_cast)
+        return formatted or fallback_actors
+
+    @classmethod
+    def resolve_tv_season_target(
+        cls,
+        meta: Optional[MetaBase],
+        mediainfo: Optional[Union[MediaInfo, MusicInfo]],
+        *,
+        default_season: Optional[int] = None,
+    ) -> Optional[tuple[int, int]]:
+        """
+        判断是否需要向 TMDB 按季补查演员名单，并返回 ``(tmdb_id, season_number)``。
+
+        电影、音乐、多季范围、缺少 TMDB ID、豆瓣已自带当季演员，或 ``season_info`` 已含当季演员时返回 None。
+
+        :param meta: 当前业务元数据
+        :param mediainfo: 当前媒体信息
+        :param default_season: 季号未知时的可选默认季号（仅用于整理历史预览）
+        :return: 需要查询 TMDB 季详情时的 ``(tmdb_id, season_number)``，否则返回 None
+        """
+        if not isinstance(mediainfo, MediaInfo) or mediainfo.type != MediaType.TV:
+            return None
+        if mediainfo.media_source == MediaSource.Douban and mediainfo.actors:
+            return None
+        tmdb_id = media_display_ids(mediainfo).get("tmdb_id")
+        if not isinstance(tmdb_id, int) or isinstance(tmdb_id, bool) or tmdb_id <= 0:
+            return None
+        if "-" in (getattr(meta, "season", None) or ""):
+            return None
+        meta_season = getattr(meta, "season_seq", None)
+        season_number = cls._resolve_season_number(meta_season, mediainfo.season)
+        if season_number is None:
+            season_number = default_season
+        if season_number is None:
+            return None
+        if cls.format_actors(cls._find_season_cast_in_media(mediainfo, season_number)):
+            return None
+        return tmdb_id, season_number
+
+    @classmethod
+    def _sanitize_music_release_type(cls, value: Optional[str]) -> Optional[str]:
+        """
+        清理音乐发行主类型文本中的空白与非法路径字符，保持规范英文枚举语义。
+
+        :param value: 原始发行主类型（如 ``"Album"``、``"Single"``、``"EP"``）
+        :return: 可安全用于重命名路径与通知模板的类型字符串；缺失或空白时返回 None
+        """
+        if not isinstance(value, str):
+            return None
+        stripped = value.strip()
+        if not stripped:
+            return None
+        return cls.__convert_invalid_characters(stripped)
+
+    @classmethod
+    def _sanitize_music_secondary_types(cls, values: Any) -> list[str]:
+        """
+        清理音乐发行副类型列表并按原有顺序去重，避免非法字符污染路径模板。
+
+        :param values: 原始发行副类型序列（如 ``["Compilation", "Live"]``）
+        :return: 清洗且去重后的副类型列表
+        """
+        if not isinstance(values, (list, tuple)):
+            return []
+        sanitized: list[str] = []
+        for item in values:
+            cleaned = cls._sanitize_music_release_type(item)
+            if cleaned and cleaned not in sanitized:
+                sanitized.append(cleaned)
+        return sanitized
 
     @classmethod
     def _add_media_info(
@@ -452,6 +712,14 @@ class TemplateContextBuilder:
                 if is_album_context
                 else (context.get("track_number") or mediainfo.track_number)
             )
+            album_type = (
+                cls._sanitize_music_release_type(mediainfo.album_type)
+                or cls._sanitize_music_release_type(context.get("album_type"))
+            )
+            secondary_types = (
+                cls._sanitize_music_secondary_types(mediainfo.secondary_types)
+                or cls._sanitize_music_secondary_types(context.get("secondary_types"))
+            )
             context.update({
                 "type": (mediainfo.type.value if mediainfo.type else ""),
                 "title": title,
@@ -460,6 +728,8 @@ class TemplateContextBuilder:
                 "artist": artist,
                 "album": album,
                 "album_artist": album_artist,
+                "album_type": album_type,
+                "secondary_types": secondary_types,
                 "year": year,
                 "title_year": f"{title} ({year})" if title and year else title,
                 "disc_number": disc_number,
@@ -509,6 +779,8 @@ class TemplateContextBuilder:
         }
 
         _meta_season = context.get("season")
+        season_number = cls._resolve_season_number(_meta_season, mediainfo.season)
+        actors = cls.format_actors(mediainfo.actors)
         media_info = {
             # 类型
             "type": (mediainfo.type.value if mediainfo.type else ""),
@@ -518,6 +790,8 @@ class TemplateContextBuilder:
             "vote_average": mediainfo.vote_average,
             # 海报
             "poster": mediainfo.get_poster_image(),
+            # 当前季海报（缺失或电影场景回退到整体海报）
+            "season_poster": cls._resolve_season_poster(mediainfo, season_number),
             # 背景图
             "backdrop": mediainfo.get_backdrop_image(),
             # 季年份根据season值获取
@@ -525,7 +799,10 @@ class TemplateContextBuilder:
                 int(_meta_season),
                 None) if (mediainfo.season_years and _meta_season) else None,
             # 演员
-            "actors": '、 '.join(name for actor in mediainfo.actors[:5] if isinstance(name := actor.get("name"), str)),
+            "actors": actors,
+            # 当前季演员（缺失或电影场景回退到整体演员）
+            "season_actors": actors if "-" in (context.get("season_fmt") or "") else
+            cls._resolve_season_actors(mediainfo, season_number, actors),
             # 简介
             "overview": mediainfo.overview,
             # TMDB 媒体标识
@@ -570,6 +847,8 @@ class TemplateContextBuilder:
                     cls.__convert_invalid_characters(meta.album or ""), meta.year
                 ),
                 "album_artist": cls.__convert_invalid_characters(meta.album_artist or ""),
+                "album_type": cls._sanitize_music_release_type(meta.album_type),
+                "secondary_types": cls._sanitize_music_secondary_types(meta.secondary_types),
                 "year": meta.year,
                 "disc_number": meta.disc_number,
                 "track_number": meta.track_number,
@@ -678,41 +957,27 @@ class TemplateContextBuilder:
         """
         if not torrentinfo:
             return
-        size: Union[str, int] = 0
-        if torrentinfo.size:
-            if str(torrentinfo.size).replace(".", "").isdigit():
-                size = size_tools.format_compact_size(torrentinfo.size)
-            else:
-                size = str(torrentinfo.size)
-        else:
-            size = 0
-
         if torrentinfo.description:
             torrentinfo.description = TemplateContextBuilder.torrent_description(torrentinfo.description)
-
-        torrent_info = {
-            # 种子标题
-            "torrent_title": torrentinfo.title,
-            # 发布时间
-            "pubdate": torrentinfo.pubdate,
-            # 免费剩余时间
-            "freedate": torrentinfo.freedate_diff,
-            # 做种数
-            "seeders": torrentinfo.seeders,
-            # 促销信息
-            "volume_factor": torrentinfo.volume_factor,
-            # 是否受下载后必须做种的 Hit&Run 规则约束
-            "hit_and_run": "是" if torrentinfo.hit_and_run else "否",
-            # 种子标签
-            "labels": ' '.join(torrentinfo.labels),
-            # 描述
-            "description": torrentinfo.description,
-            # 站点名称
-            "site_name": torrentinfo.site_name,
-            # 种子大小
-            "size": size,
-        }
-        context.update(torrent_info)
+        size: Optional[Union[str, int]] = None
+        if torrentinfo.size:
+            text = str(torrentinfo.size)
+            size = size_tools.format_compact_size(torrentinfo.size) if text.replace(".", "").isdigit() else text
+        elif torrentinfo.size is not None:
+            size = 0
+        context.update(
+            torrent_title=torrentinfo.title,
+            description=torrentinfo.description,
+            site_name=torrentinfo.site_name,
+            torrent_page_url=torrentinfo.page_url,
+            pubdate=torrentinfo.pubdate,
+            freedate=torrentinfo.freedate_diff,
+            seeders=torrentinfo.seeders,
+            volume_factor=torrentinfo.volume_factor,
+            hit_and_run=None if torrentinfo.hit_and_run is None else ("是" if torrentinfo.hit_and_run else "否"),
+            labels=" ".join(torrentinfo.labels) if torrentinfo.labels is not None else None,
+            size=size,
+        )
 
     @staticmethod
     def _add_transfer_info(context: Dict[str, Any], transferinfo: Optional[TransferInfo]) -> None:
@@ -721,13 +986,12 @@ class TemplateContextBuilder:
         """
         if not transferinfo:
             return
-        ctx = {
-            "transfer_type": transferinfo.transfer_type,
-            "file_count": transferinfo.file_count,
-            "total_size": size_tools.format_compact_size(transferinfo.total_size or 0),
-            "err_msg": transferinfo.message,
-        }
-        context.update(ctx)
+        context.update(
+            transfer_type=transferinfo.transfer_type,
+            file_count=transferinfo.file_count,
+            total_size=size_tools.format_compact_size(transferinfo.total_size or 0),
+            err_msg=transferinfo.message,
+        )
 
     @staticmethod
     def _add_file_info(context: Dict[str, Any], file_extension: Optional[str]) -> None:
@@ -827,6 +1091,7 @@ class TemplateHelper(metaclass=SingletonClass):
         初始化模板上下文构建器和短期渲染缓存。
         """
         self.builder = TemplateContextBuilder()
+        self.notification_builder = NotificationContextBuilder(self.builder)
         self.cache = TTLCache(region="notification", maxsize=100, ttl=600)
 
     @staticmethod
@@ -905,12 +1170,16 @@ class TemplateHelper(metaclass=SingletonClass):
     @staticmethod
     def render_with_context(template_content: str, context: Dict[str, Any]) -> str:
         """
-        使用指定上下文渲染 Jinja2 模板字符串
-        template_content: Jinja2 模板字符串
-        context: 渲染用的上下文数据
+        使用指定上下文在沙箱中渲染 Jinja2 模板字符串。
+
+        允许访问上下文变量的公开属性与安全调用，拒绝内部或私有属性访问。
+
+        :param template_content: Jinja2 模板字符串
+        :param context: 渲染用的上下文数据
+        :return: 渲染后的文本结果
+        :raises SecurityError: 模板访问了不安全属性或触发了不安全调用
         """
-        template = Template(template_content)
-        return template.render(context)
+        return render_sandboxed_template(template_content, context)
 
     @staticmethod
     def parse_template_content(template_content: Union[str, Dict[str, Any]],
@@ -1029,6 +1298,8 @@ class MessageTemplateHelper:
         if isinstance(message, Message) and not message.poster and isinstance(mediainfo, (MediaInfo, MusicInfo)):
             message.poster = mediainfo.get_poster_image() or None
         if MessageTemplateHelper.meets_update_conditions(message, *args, **kwargs):
+            if message.ctype == ContentType.PluginMessage:
+                return MessageTemplateHelper._apply_plugin_template(message, *args, **kwargs)
             return MessageTemplateHelper._apply_template_data(message, *args, **kwargs)
         return message
 
@@ -1078,7 +1349,8 @@ class MessageTemplateHelper:
         scene = message.ctype.value if message.ctype else "unknown"
         try:
             helper = TemplateHelper()
-            context = helper.builder.build(aggregate_music_album=True, **kwargs)
+            facts = args[0] if args and isinstance(args[0], NotificationFacts) else None
+            context = helper.notification_builder.build(message.ctype, facts, **kwargs)
             rendered = MessageTemplateHelper._render_scene(message, context, scene)
         except Exception:
             # 通知在业务提交前冻结，上游展示数据异常不能中断下载历史或订阅写入。
@@ -1091,6 +1363,45 @@ class MessageTemplateHelper:
             helper.set_cache_context({"title": rendered.title, "text": rendered.text}, context)
         except Exception:
             logger.warning(f"通知 {scene} 已生成，插件上下文缓存写入失败")
+        return rendered
+
+    @staticmethod
+    def _apply_plugin_template(message: Message, *args: Any, **kwargs: Any) -> Message:
+        """
+        按通用插件模板及插件覆盖生成文字，未配置或任一步骤失败时保留插件原消息。
+
+        插件已提供的文字和结构化内容就是默认内容，不改写为场景提示，也不清空结构化内容。
+
+        :param message: 带插件通知身份的消息
+        :param args: 首项可为宿主内部的通知事实
+        :param kwargs: 插件传入的媒体对象和模板变量
+        :return: 渲染后的冻结消息，或未修改的插件原消息
+        """
+        ref = message.plugin_notice
+        source = f"{ref.plugin_id}.{ref.type}" if ref else ContentType.PluginMessage.value
+        try:
+            template = MessageTemplateHelper._get_template(message)
+        except Exception:
+            logger.warning(f"插件通知模板 {source} 的配置处理失败，按插件原内容发送")
+            return message
+        if not template.model_fields_set & {"title", "text", "rich_message"}:
+            return message
+        try:
+            helper = TemplateHelper()
+            facts = args[0] if args and isinstance(args[0], NotificationFacts) else None
+            context = helper.notification_builder.build(
+                message.ctype, facts, **{**kwargs, "notice": plugin_notice_variables(message)},
+            )
+            rendered = render_content(message, template, context)
+        except Exception as error:
+            # 插件业务已完成，模板或展示数据异常只影响排版，不能丢失插件原有内容。
+            field = error.diagnostic.field if isinstance(error, TemplateRenderError) else "context"
+            logger.warning(f"插件通知模板 {source} 的 {field} 处理失败，按插件原内容发送")
+            return message
+        try:
+            helper.set_cache_context({"title": rendered.title, "text": rendered.text}, context)
+        except Exception:
+            logger.warning(f"插件通知 {source} 已生成，插件上下文缓存写入失败")
         return rendered
 
     @staticmethod
@@ -1117,21 +1428,137 @@ class MessageTemplateHelper:
         return render_content(message, NotificationTemplate(), context)
 
     @staticmethod
+    def template_uses_variable(message: Message, variable_name: str) -> bool:
+        """
+        检查当前场景已保存的通知模板是否引用指定变量，避免未启用时发起额外外部查询。
+
+        :param message: 待渲染的业务通知消息
+        :param variable_name: 目标模板变量名（如 ``"season_actors"``）
+        :return: 场景模板任意正文或标题字段包含该变量名时返回 True，否则返回 False
+        """
+        if not isinstance(message, Message) or not message.ctype or not variable_name:
+            return False
+        try:
+            template = MessageTemplateHelper._get_template(message)
+        except Exception:
+            return False
+        return any(
+            isinstance(field_value, str) and variable_name in field_value
+            for field_value in (template.title, template.text, template.rich_message)
+        )
+
+    @staticmethod
+    def build_season_actors_facts(
+        season_actors: Optional[list[dict[str, Any]]],
+    ) -> Optional[NotificationFacts]:
+        """
+        将已解析的当季演员列表封装为通知内部事实，避免调用方跨模块导入 ``NotificationFacts``。
+
+        :param season_actors: 当季演职人员名单
+        :return: 非空时返回 ``NotificationFacts``，否则返回 None
+        """
+        return NotificationFacts(season_actors=season_actors) if season_actors else None
+
+    @staticmethod
+    def resolve_season_actors(
+        owner: Any,
+        message: Optional[Message],
+        *,
+        meta: Optional[MetaBase],
+        mediainfo: Optional[Union[MediaInfo, MusicInfo]],
+        kwargs: Optional[Dict[str, Any]] = None,
+    ) -> Optional[list[dict[str, Any]]]:
+        """
+        同步按需补查 TMDB 当季演员名单，仅在模板引用 ``season_actors`` 时触发且不阻断通知发送。
+
+        :param owner: 提供 ``run_module`` 的处理链宿主，独立测试桩未绑定时直接跳过补查
+        :param message: 待渲染的通知消息
+        :param meta: 当前元数据
+        :param mediainfo: 当前媒体信息
+        :param kwargs: 调用方补充展示变量，已显式指定 ``season_actors`` 时跳过补查
+        :return: TMDB 当季演职人员列表；无需查询或查询失败时返回 None
+        """
+        if message is None or (kwargs and "season_actors" in kwargs):
+            return None
+        if not MessageTemplateHelper.template_uses_variable(message, "season_actors"):
+            return None
+        run_module = getattr(owner, "run_module", None)
+        if not callable(run_module):
+            return None
+        target = TemplateContextBuilder.resolve_tv_season_target(meta, mediainfo)
+        if target is None:
+            return None
+        tmdb_id, season_number = target
+        try:
+            detail = run_module(
+                "tmdb_info",
+                tmdbid=tmdb_id,
+                mtype=MediaType.TV,
+                season=season_number,
+            )
+        except Exception as err:
+            logger.debug(f"补查 TMDB 第 {season_number} 季演员名单失败，回退整体演员：{err}")
+            return None
+        return TemplateContextBuilder.extract_season_cast(detail) or None
+
+    @staticmethod
+    async def async_resolve_season_actors(
+        owner: Any,
+        message: Optional[Message],
+        *,
+        meta: Optional[MetaBase],
+        mediainfo: Optional[Union[MediaInfo, MusicInfo]],
+        kwargs: Optional[Dict[str, Any]] = None,
+    ) -> Optional[list[dict[str, Any]]]:
+        """
+        异步按需补查 TMDB 当季演员名单，仅在模板引用 ``season_actors`` 时触发且不阻断通知发送。
+
+        :param owner: 提供 ``async_run_module`` 的处理链宿主，独立测试桩未绑定时直接跳过补查
+        :param message: 待渲染的通知消息
+        :param meta: 当前元数据
+        :param mediainfo: 当前媒体信息
+        :param kwargs: 调用方补充展示变量，已显式指定 ``season_actors`` 时跳过补查
+        :return: TMDB 当季演职人员列表；无需查询或查询失败时返回 None
+        """
+        if message is None or (kwargs and "season_actors" in kwargs):
+            return None
+        if not MessageTemplateHelper.template_uses_variable(message, "season_actors"):
+            return None
+        async_run_module = getattr(owner, "async_run_module", None)
+        if not callable(async_run_module):
+            return None
+        target = TemplateContextBuilder.resolve_tv_season_target(meta, mediainfo)
+        if target is None:
+            return None
+        tmdb_id, season_number = target
+        try:
+            detail = await async_run_module(
+                "async_tmdb_info",
+                tmdbid=tmdb_id,
+                mtype=MediaType.TV,
+                season=season_number,
+            )
+        except Exception as err:
+            logger.debug(f"异步补查 TMDB 第 {season_number} 季演员名单失败，回退整体演员：{err}")
+            return None
+        return TemplateContextBuilder.extract_season_cast(detail) or None
+
+    @staticmethod
     def _get_template(message: Message) -> NotificationTemplate:
         """
-        读取当前场景的结构化文字定制。
+        读取当前场景的结构化文字定制，插件通知合并通用模板和源插件的覆盖。
 
         :param message: 用于选择通知场景的业务消息
         :return: 已校验的显式定制字段；未配置返回默认选择
         :raises ValueError: 持久化内容不符合新模型
         """
         templates = get_configured_system_config().get(SystemConfigKey.NotificationTemplates)
-        if templates is None:
+        if templates is None or not message.ctype:
             return NotificationTemplate()
         if not isinstance(templates, dict):
             raise ValueError("通知模板配置必须为对象")
-        scene = message.ctype.value if message.ctype else "unknown"
-        return NotificationTemplate.model_validate(templates.get(scene, {}))
+        plugin_id = message.plugin_notice.plugin_id if message.plugin_notice else None
+        return select_template(templates, message.ctype, plugin_id)
 
 
 class MessageQueueClient:

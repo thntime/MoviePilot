@@ -3,6 +3,7 @@
 """
 
 import copy
+import functools
 import json
 import os
 import platform
@@ -64,6 +65,68 @@ SettingConverter = Callable[[Any, Any], Tuple[Any, bool]]
 SettingMigration = Callable[[Dict[str, Any]], Dict[str, Tuple[Any, Any]]]
 SettingValidator = Callable[[Any], Optional[str]]
 SettingSerializer = Callable[[Any], str]
+
+_BIG_MEMORY_MODE_MIN_BYTES = 4 * 1024**3
+_CGROUP_MEMORY_LIMIT_PATHS = (
+    Path("/sys/fs/cgroup/memory.max"),
+    Path("/sys/fs/cgroup/memory/memory.limit_in_bytes"),
+)
+
+
+@functools.cache
+def _cgroup_memory_limit_bytes() -> Optional[int]:
+    """
+    读取当前进程可用的 cgroup 或虚拟机物理内存上限。
+
+    Docker Desktop、Colima 等运行时可能只限制虚拟机内存，不为容器写入
+    ``memory.max``。此时回退到当前环境可见的物理内存，避免大内存配置在小型
+    虚拟机中失去保护。
+
+    :return: 内存上限，无法读取时返回 None
+    """
+    for path in _CGROUP_MEMORY_LIMIT_PATHS:
+        try:
+            raw_value = path.read_text(encoding="ascii").strip()
+        except (OSError, UnicodeError):
+            continue
+        if not raw_value or raw_value == "max":
+            continue
+        try:
+            limit = int(raw_value)
+        except ValueError:
+            continue
+        if 0 < limit < 1 << 60:
+            return limit
+    try:
+        page_size = int(os.sysconf("SC_PAGE_SIZE"))
+        page_count = int(os.sysconf("SC_PHYS_PAGES"))
+    except (OSError, ValueError, TypeError):
+        return None
+    physical_memory = page_size * page_count
+    return physical_memory if 0 < physical_memory < 1 << 60 else None
+
+
+@functools.cache
+def _allow_big_memory_mode(configured: bool) -> bool:
+    """
+    判断大内存模式是否适合当前进程的资源上限。
+
+    受限容器仍保留大内存模式配置项和业务开关，但使用标准缓存与线程池额度，
+    避免显式配置沿用到小于 4 GiB 的容器后把内存预算耗尽。
+
+    :param configured: 部署是否显式开启大内存模式
+    :return: 是否采用大内存资源配置
+    """
+    if not configured:
+        return False
+    limit = _cgroup_memory_limit_bytes()
+    if limit is not None and limit < _BIG_MEMORY_MODE_MIN_BYTES:
+        logger.warning(
+            "检测到 cgroup 内存上限为 %.2f GiB，自动使用标准内存配置以避免大内存模式耗尽容器预算",
+            limit / 1024**3,
+        )
+        return False
+    return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -281,6 +344,14 @@ class ConfigModel(BaseModel):
         Optional[str],
         SettingPolicy(converter=_normalize_api_token, sensitive=True),
     ] = Field(default=None, description='API密钥，需要更换')
+    API_TOKEN_LABEL: str = Field(
+        default="",
+        description='全局 API_TOKEN 的可选命名标签，用于 MCP 调用方归因与审计日志',
+    )
+    MCP_API_TOKEN_WRITE_ENABLE: bool = Field(
+        default=True,
+        description='是否允许全局 API_TOKEN 通过 MCP 入口执行写操作和敏感读取；关闭后全局令牌在 MCP 侧仅允许安全只读',
+    )
     AUTH_SITE: str = Field(default="", description='用户认证站点')
 
     # 数据库配置
@@ -348,6 +419,8 @@ class ConfigModel(BaseModel):
     DATA_CLEANUP_SITE_USERDATA_DAYS: int = Field(default=180, description='站点用户数据表保留天数，0为不清理')
     DATA_CLEANUP_TRANSFER_HISTORY_DAYS: int = Field(default=365 * 3, description='整理历史表保留天数，0为不清理')
     DATA_CLEANUP_DOWNLOAD_FAILURE_DAYS: int = Field(default=7, description='下载失败冷却记录保留天数，0为不清理')
+    DATA_CLEANUP_SUBSCRIBE_ACTIVITY_EMPTY_DAYS: int = Field(default=14, description='空跑订阅轮次保留天数，0为不清理')
+    DATA_CLEANUP_SUBSCRIBE_ACTIVITY_DAYS: int = Field(default=90, description='其他终态订阅轮次保留天数，0为不清理')
     DATA_CLEANUP_SUBSCRIBE_HISTORY_DAYS: int = Field(default=365 * 3, description='订阅完成历史保留天数，0为不清理')
     DATA_CLEANUP_AGENT_CHAT_DAYS: int = Field(default=180, description='Agent 会话历史保留天数，0为不清理')
     DATA_CLEANUP_AGENT_TASK_RUN_DAYS: int = Field(default=180, description='Agent 定时任务运行历史保留天数，0为不清理')
@@ -784,7 +857,7 @@ class ConfigModel(BaseModel):
     FEISHU_ENCRYPT_KEY: Optional[str] = Field(default=None, description='飞书事件加密 Key')
 
     # 性能配置
-    BIG_MEMORY_MODE: bool = Field(default=False, description='大内存模式')
+    BIG_MEMORY_MODE: bool = Field(default=False, description='大内存模式（受限容器内自动使用标准内存配置）')
     RUST_ACCEL: Annotated[bool, SettingPolicy(validate=_validate_rust_accel)] = Field(
         default=True,
         description='Rust 加速总开关，free-threaded 运行时固定启用',
@@ -1460,7 +1533,7 @@ class Settings(BaseSettings, ConfigModel, LogConfigModel):
         """
         根据内存模式返回系统配置。
         """
-        if self.BIG_MEMORY_MODE:
+        if _allow_big_memory_mode(self.BIG_MEMORY_MODE):
             return SystemConfModel(
                 torrents=200,
                 refresh=100,
@@ -1546,6 +1619,13 @@ class Settings(BaseSettings, ConfigModel, LogConfigModel):
             return f"{self.DB_POSTGRESQL_HOST}:{self.DB_POSTGRESQL_PORT}"
         return self.DB_POSTGRESQL_HOST
 
+    @property
+    def DB_SQLITE_PATH(self) -> Path:
+        """
+        返回运行时和离线维护共用的主 SQLite 数据库文件路径。
+        """
+        return self.CONFIG_PATH / "user.db"
+
     def DB_SQLITE_URL(self, driver: Optional[str] = None) -> str:
         """
         SQLite 连接串。与 DB_POSTGRESQL_URL 对称，避免各调用点各自拼接后悄悄漂移
@@ -1554,7 +1634,7 @@ class Settings(BaseSettings, ConfigModel, LogConfigModel):
         :param driver: 驱动名，如 aiosqlite；留空为同步驱动
         """
         scheme = "sqlite" if not driver else f"sqlite+{driver}"
-        return f"{scheme}:///{self.CONFIG_PATH}/user.db"
+        return f"{scheme}:///{self.DB_SQLITE_PATH}"
 
     def DB_POSTGRESQL_URL(self, driver: Optional[str] = None) -> str:
         """

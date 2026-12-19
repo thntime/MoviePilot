@@ -379,7 +379,7 @@ class MessageChain(ChainBase):
         self, info: IncomingMessage, fallback_source: Optional[str] = None, *, verified_event_claimed: bool = False,
     ) -> None:
         """
-        处理适配器解析结果，兼容 HTTP 入口及进程内受验证的 SDK 入口。
+        处理适配器解析结果，仅受验证的 SDK 入口传递当前会话的参考文本。
         """
         source = str(info.source or fallback_source or "")
         channel = info.channel
@@ -416,6 +416,7 @@ class MessageChain(ChainBase):
         proof = getattr(info, "_admission_proof", None)
         if isinstance(proof, AdmissionProof) and not verified_event_claimed and not claim_verified_event(proof, original_message_id):
             return
+        conversation_context = info._conversation_context if verified_event_claimed else ()
         with scoped_admission(proof if isinstance(proof, AdmissionProof) else None):
             self.handle_message(
                 channel=channel,
@@ -432,6 +433,7 @@ class MessageChain(ChainBase):
                 files=files,
                 callback_data=callback_data,
                 conversation_type=getattr(info, "conversation_type", "unknown"),
+                conversation_context=conversation_context,
                 **({"thread_id": info.thread_id} if getattr(info, "thread_id", None) else {}),
             )
 
@@ -454,12 +456,15 @@ class MessageChain(ChainBase):
             callback_data: Optional[str] = None,
             conversation_type: str = "unknown",
             thread_id: Optional[str] = None,
+            conversation_context: tuple[str, ...] = (),
     ) -> None:
         """
         识别消息内容并执行对应操作。
 
-        外部渠道中以标点或符号开头的纯文本优先交给插件，避免验证码等插件输入被
+        外部渠道中以 ASCII 标点或符号开头的纯文本优先交给插件，避免验证码等插件输入被
         智能体拦截或写入普通消息历史；斜杠命令和 Web 聊天仍按原路由处理。
+
+        :param conversation_context: 认证 SDK 消息的会话前文，只传给 Agent 路由
         """
         if not channel_interaction_is_enabled(channel, source):
             return
@@ -537,6 +542,7 @@ class MessageChain(ChainBase):
                 original_message_id=original_message_id,
                 original_chat_id=original_chat_id,
                 is_channel_admin=is_channel_admin,
+                conversation_context=conversation_context,
             )
 
             is_non_admin_web = (
@@ -612,6 +618,7 @@ class MessageChain(ChainBase):
                 has_audio_input=has_audio_input,
                 processing_status=processing_status,
                 callback_data=normalized_callback,
+                conversation_context=conversation_context,
                 **({"thread_id": thread_id} if thread_id else {}),
             ) is True
         finally:
@@ -632,7 +639,7 @@ class MessageChain(ChainBase):
         将插件专用文本优先投递给活动输入会话，无会话时广播原有用户消息事件。
 
         :param context: 本次消息的渠道、发送者及会话信息
-        :param text: 已确认以标点或符号开头的原始纯文本
+        :param text: 已确认以 ASCII 标点或符号开头的原始纯文本
         :param reply_to_message_id: 回复目标，用于匹配插件输入会话
         """
         if self._plugin_input_interaction_handler().handle_text(
@@ -798,6 +805,7 @@ class MessageChain(ChainBase):
                 username=context.username or "", is_channel_admin=False,
                 original_message_id=context.original_message_id, original_chat_id=context.original_chat_id,
                 images=images, files=files, has_audio_input=has_audio_input,
+                conversation_context=context.conversation_context,
             )
 
         media_attempted = False
@@ -816,6 +824,7 @@ class MessageChain(ChainBase):
                 username=context.username or "", is_channel_admin=False,
                 original_message_id=context.original_message_id, original_chat_id=context.original_chat_id,
                 images=images, files=files, has_audio_input=has_audio_input,
+                conversation_context=context.conversation_context,
             )
 
         if text and not media_attempted and self._dispatch_member_media_text(context, text, principal):
@@ -886,6 +895,7 @@ class MessageChain(ChainBase):
             text=text, channel=context.channel, source=context.source or "", userid=context.user_id,
             username=context.username or "", is_channel_admin=False, original_message_id=context.original_message_id,
             original_chat_id=context.original_chat_id, images=images, files=files, has_audio_input=has_audio_input,
+            conversation_context=context.conversation_context,
         )
 
     def _handle_channel_authorization(
@@ -898,7 +908,7 @@ class MessageChain(ChainBase):
         """
         在语音、传统交互和 Agent 执行前处理申请并统一检查渠道成员状态。
 
-        缺失或待审批成员的标点/符号开头纯文本可继续交给插件消息入口；其它未授权消息
+        缺失或待审批成员的 ASCII 标点/符号开头纯文本可继续交给插件消息入口；其它未授权消息
         仍只收到申请入口。已授权普通成员不能执行传统管理命令。
 
         :param allow_plugin_input: 调用方已排除回调、附件及 Web 聊天的插件专用纯文本标记
@@ -1005,23 +1015,26 @@ class MessageChain(ChainBase):
         original_chat_id: Optional[str], *, pending: bool, admission: str,
     ) -> bool:
         """
-        为尚未批准的成员执行规则或开放准入，拒绝与停用状态仍不获得临时权限。
+        为尚未批准的成员执行规则或开放准入。
+
+        开放准入允许公共 Agent 对话。已具备定时任务权限的规则继续提供 Agent 入口。
         """
         config = service.notification(channel.value, source)
         if pending:
+            can_use_agent = self._can_offer_public_agent_reply(text, callback_data) and bool(
+                service.context_scopes(config, str(userid)) & {"agent_chat", "schedule"}
+            )
             if self._handle_contextual_media(
                 service, channel, source, userid, username, text, value, bool(callback_data), original_chat_id,
+                allow_implicit_search=not can_use_agent,
             ):
                 return True
-            if (
-                self._can_offer_public_agent_reply(text, callback_data)
-                and "schedule" in service.context_scopes(config, str(userid))
-            ):
+            if can_use_agent:
                 return False
         self.post_message(Message(
             channel=channel, source=source, userid=userid, original_chat_id=original_chat_id,
             title=("此操作需要符合当前连接的审批规则。" if admission == "rules"
-                   else "此连接开放搜索、订阅和下载，其他操作需要相应授权。"),
+                   else "此连接开放公共 AI 对话、搜索、订阅和下载，其他操作需要相应授权。"),
             save_history=False,
         ))
         return True
@@ -1041,10 +1054,12 @@ class MessageChain(ChainBase):
     def _handle_contextual_media(
         self, service: ChannelAuthorizationService, channel: NotificationChannel, source: str,
         userid: Union[str, int], username: str, text: str, value: str, is_callback: bool,
-        chat_id: Optional[str],
+        chat_id: Optional[str], *, allow_implicit_search: bool = True,
     ) -> bool:
         """
-        有平台来源证明的普通成员可在当前会话执行有限业务操作。
+        按当前连接的准入范围处理传统媒体交互。
+
+        :param allow_implicit_search: 是否将普通文本交给媒体标题搜索，Agent 接管时关闭
         """
         config = service.notification(channel.value, source)
         if not service.context_scopes(config, str(userid)):
@@ -1057,7 +1072,10 @@ class MessageChain(ChainBase):
         _, plain = self._strip_no_ai_prefix(text)
         if plain.startswith("/"):
             return False
-        return media.handle_text_interaction(channel, source, userid, username, plain, original_chat_id=chat_id)
+        return media.handle_text_interaction(
+            channel, source, userid, username, plain, original_chat_id=chat_id,
+            allow_implicit_search=allow_implicit_search,
+        )
 
     def _handle_secret_confirmation_control(
             self,
@@ -1134,9 +1152,10 @@ class MessageChain(ChainBase):
             is_channel_admin: Optional[bool] = None,
             callback_data: Optional[str] = None,
             thread_id: Optional[str] = None,
+            conversation_context: tuple[str, ...] = (),
     ) -> bool:
         """
-        执行实际消息路由，便于统一包裹处理中状态。
+        执行实际消息路由，群前文随自然语言 Agent 请求传递。
         """
         text = text or ""
 
@@ -1238,6 +1257,7 @@ class MessageChain(ChainBase):
                 images=images,
                 files=files,
                 has_audio_input=has_audio_input,
+                conversation_context=conversation_context,
             )
 
         # 最近活动的传统交互会话（按创建时间选择，避免旧会话抢占新输入）
@@ -1267,6 +1287,7 @@ class MessageChain(ChainBase):
                 images=images,
                 files=files,
                 has_audio_input=has_audio_input,
+                conversation_context=conversation_context,
             )
 
         if _MediaInteractionChain().handle_text_interaction(
@@ -1314,15 +1335,21 @@ class MessageChain(ChainBase):
     @staticmethod
     def _is_special_plugin_text(text: Optional[str]) -> bool:
         """
-        判断纯文本是否以标点或符号开头，可作为插件消息输入。
+        判断纯文本是否以 ASCII 标点或符号开头，可作为插件消息输入。
+
+        插件输入前缀约定为 ASCII 标点/符号。CJK 标点、全角符号和 emoji 在自然语言
+        起句中很常见，若按 Unicode 类别一并拦截，提问会在插件事件后静默丢失。
 
         斜杠命令保留宿主路由；调用方负责排除回调、附件及 Web 聊天。
 
         :param text: 渠道收到的原始文本
-        :return: 首个非空白字符为标点或符号且不是斜杠时返回 True
+        :return: 首个非空白字符为 ASCII 标点或符号且不是斜杠时返回 True
         """
         normalized = (text or "").lstrip()
         if not normalized or normalized.startswith("/"):
+            return False
+        # 先限制为 ASCII，避免中文书名号、引号、省略号及 emoji 被误判为插件前缀。
+        if not normalized[0].isascii():
             return False
         return unicodedata.category(normalized[0])[0] in {"P", "S"}
 
@@ -2063,9 +2090,12 @@ class MessageChain(ChainBase):
             session_id: Optional[str] = None,
             has_audio_input: bool = False,
             is_channel_admin: Optional[bool] = None,
+            conversation_context: tuple[str, ...] = (),
     ) -> bool:
         """
-        处理AI智能体消息
+        提交智能体任务，保留当前说话人的原始指令与会话参考文本。
+
+        :param conversation_context: 同一来源和群组的临时参考文本
         """
         try:
             if not self.runtime_config.ai_agent_enable:
@@ -2189,6 +2219,7 @@ class MessageChain(ChainBase):
                 "source": source,
                 "username": username,
                 "is_channel_admin": is_channel_admin,
+                "conversation_context": conversation_context,
                 "original_message_id": str(original_message_id)
                 if original_message_id
                 else None,

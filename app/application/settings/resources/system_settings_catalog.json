@@ -121,6 +121,11 @@
       "group": "authentication",
       "source_file": "app/runtime/config.py"
     },
+    "API_TOKEN_LABEL": {
+      "description": "全局 API_TOKEN 的可选命名标签，用于 MCP 调用方归因与审计日志",
+      "group": "authentication",
+      "source_file": "app/runtime/config.py"
+    },
     "API_V1_STR": {
       "description": "API路径",
       "group": "application",
@@ -242,7 +247,7 @@
       "source_file": "app/runtime/log.py"
     },
     "BIG_MEMORY_MODE": {
-      "description": "大内存模式",
+      "description": "大内存模式（受限容器内自动使用标准内存配置）",
       "group": "performance",
       "source_file": "app/runtime/config.py"
     },
@@ -403,6 +408,16 @@
     },
     "DATA_CLEANUP_SITE_USERDATA_DAYS": {
       "description": "站点用户数据表保留天数，0为不清理",
+      "group": "data_cleanup",
+      "source_file": "app/runtime/config.py"
+    },
+    "DATA_CLEANUP_SUBSCRIBE_ACTIVITY_DAYS": {
+      "description": "其他终态订阅轮次保留天数，0为不清理",
+      "group": "data_cleanup",
+      "source_file": "app/runtime/config.py"
+    },
+    "DATA_CLEANUP_SUBSCRIBE_ACTIVITY_EMPTY_DAYS": {
+      "description": "空跑订阅轮次保留天数，0为不清理",
       "group": "data_cleanup",
       "source_file": "app/runtime/config.py"
     },
@@ -869,6 +884,11 @@
     "MAX_SEARCH_NAME_LIMIT": {
       "description": "最大搜索名称数量",
       "group": "search",
+      "source_file": "app/runtime/config.py"
+    },
+    "MCP_API_TOKEN_WRITE_ENABLE": {
+      "description": "是否允许全局 API_TOKEN 通过 MCP 入口执行写操作和敏感读取；关闭后全局令牌在 MCP 侧仅允许安全只读",
+      "group": "authentication",
       "source_file": "app/runtime/config.py"
     },
     "MEDIASERVER_SYNC_INTERVAL": {
@@ -1694,7 +1714,7 @@
       "source_file": "app/schemas/types.py"
     },
     "NotificationTemplates": {
-      "description": "四场景通知文字模板对象；仅 title/text/rich_message，省略继承默认，空字符串清空；保存必须携带 expected_revision",
+      "description": "通知文字模板对象；键为四个通知场景、pluginMessage 或 pluginMessage:<插件ID>，值仅 title/text/rich_message，省略继承默认，空字符串清空；插件覆盖与 pluginMessage 逐字段合并；保存必须携带 expected_revision",
       "enum_name": "NotificationTemplates",
       "source_file": "app/schemas/types.py"
     },

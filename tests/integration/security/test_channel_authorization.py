@@ -476,7 +476,82 @@ def test_channel_member_text_cannot_reenter_legacy_admin_sessions(channel_author
         assert "管理员" in post.call_args.args[0].title
 
 
-@pytest.mark.parametrize("text", ["#123456", "?930441", "？930441", "🔥123456", " \n＃123456"])
+@pytest.mark.parametrize(
+    ("status", "ai_enabled", "ai_global", "text", "callback_data", "routes_to_agent", "media_action"),
+    [
+        (None, True, True, "2025年有什么好看的电影", None, True, None),
+        ("pending", True, True, "2025年有什么好看的电影", None, True, None),
+        (None, True, False, "/ai 2025年有什么好看的电影", None, True, None),
+        (None, True, False, "流浪地球", None, False, "Search"),
+        (None, False, True, "流浪地球", None, False, "Search"),
+        (None, True, True, "搜索 流浪地球", None, False, "ReSearch"),
+        (None, True, True, "订阅 流浪地球", None, False, "Subscribe"),
+        (None, True, True, "/noai 流浪地球", None, False, "Search"),
+        ("rejected", True, True, "2025年有什么好看的电影", None, False, None),
+        ("disabled", True, True, "2025年有什么好看的电影", None, False, None),
+        (None, True, True, "/restart", None, False, None),
+        (None, True, True, "", "system:restart", False, None),
+    ],
+)
+def test_open_admission_routes_public_agent_messages(
+    channel_authorization, monkeypatch, status, ai_enabled, ai_global, text, callback_data, routes_to_agent, media_action,
+):
+    """
+    无需审批的成员按智能助手开关进入公共对话，显式媒体操作按传统交互处理。
+    """
+    from dataclasses import replace
+
+    from app.chain.interaction import MediaInteractionChain
+
+    service, configs, _ = channel_authorization
+    configs[0].interaction_policy = InteractionPolicy(
+        connection_id="telegram-a", identity_namespace="telegram-a", enabled=True, revision=1, admission="open",
+    )
+    if status:
+        member = service.request("Telegram", "机器人A", "42", "成员")
+        if status != "pending":
+            service.update(member.id, status=status, role="member", scopes=(), reviewer_id=1)
+
+    chain = MessageChain()
+    monkeypatch.setattr(
+        chain, "runtime_config", replace(chain.runtime_config, ai_agent_enable=ai_enabled, ai_agent_global=ai_global),
+    )
+    agent = Mock(return_value=True)
+    post = Mock()
+    monkeypatch.setattr(chain, "_handle_ai_message", agent)
+    monkeypatch.setattr(chain, "post_message", post)
+    start_media = Mock()
+    monkeypatch.setattr(MediaInteractionChain, "_start_media_interaction", start_media)
+    command = Mock()
+    monkeypatch.setattr(chain.eventmanager, "send_event", command)
+
+    chain.handle_message(
+        NotificationChannel.Telegram, "机器人A", "42", "成员", text,
+        is_channel_admin=True, callback_data=callback_data, original_chat_id="-100",
+    )
+
+    command.assert_not_called()
+    if routes_to_agent:
+        agent.assert_called_once()
+        assert agent.call_args.kwargs["text"] == text
+        assert agent.call_args.kwargs["is_channel_admin"] is False
+        assert agent.call_args.kwargs["original_chat_id"] == "-100"
+        post.assert_not_called()
+        assert service.rule_task_principal("Telegram", "机器人A", "42") is None
+    else:
+        agent.assert_not_called()
+    if media_action:
+        start_media.assert_called_once()
+        assert start_media.call_args.kwargs["action"] == media_action
+        assert start_media.call_args.kwargs["content"] == "流浪地球"
+        post.assert_not_called()
+    else:
+        start_media.assert_not_called()
+    if not routes_to_agent and not media_action:
+        post.assert_called_once()
+
+
+@pytest.mark.parametrize("text", ["#123456", "?930441", "+930441", "$930441", " \n#930441"])
 @pytest.mark.parametrize(("ai_enabled", "ai_global"), [(False, False), (True, False), (True, True)])
 @pytest.mark.parametrize("member_status", ["missing", "pending", "member", "admin", "unmanaged"])
 @pytest.mark.parametrize(("channel", "source"), [
@@ -486,7 +561,8 @@ def test_special_prefix_text_is_routed_to_plugins_without_agent_or_history(
         channel_authorization, monkeypatch, text, ai_enabled, ai_global, member_status, channel, source,
 ):
     """
-    企微和 Telegram 插件验证码在不同 Agent 模式和成员身份下均交给插件且不保存普通历史。
+    ASCII 标点或符号前缀的企微和 Telegram 插件验证码在不同 Agent 模式和成员身份下均交给插件
+    且不保存普通历史。
     """
     from dataclasses import replace
 
@@ -680,6 +756,60 @@ def test_special_plugin_route_preserves_web_commands_and_attachments(
     chain.handle_message(channel, "机器人A", "42", "成员", text, **attachments)
     dispatch.assert_not_called()
     core.assert_called_once()
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("#123456", True),
+    ("+1", True),
+    ("!ping", True),
+    ("$command", True),
+    ("/help", False),
+    ("《流浪地球》有资源吗", False),
+    ("，帮我搜索奥德赛", False),
+    ("“有什么好看的电影推荐”", False),
+    ("……这个怎么弄", False),
+    ("！查询", False),
+    ("🎬 推荐电影", False),
+    ("", False),
+])
+def test_special_plugin_text_is_limited_to_ascii_punctuation(text, expected):
+    """
+    ASCII 标点或符号才是插件输入前缀；中文标点、全角符号和 emoji 属于自然语言起句。
+    """
+    assert MessageChain._is_special_plugin_text(text) is expected
+
+
+@pytest.mark.parametrize("text", [
+    "《流浪地球》有资源吗",
+    "，帮我搜索奥德赛",
+    "“有什么好看的电影推荐”",
+    "……这个怎么弄",
+    "！查询",
+    "？930441",
+    "＃930441",
+    "🔥123456",
+])
+def test_non_ascii_prefixed_text_keeps_normal_route(channel_authorization, monkeypatch, text):
+    """
+    中文标点、全角符号和 emoji 开头的问题不能被插件专用输入吞掉，必须保持原文进入
+    Agent 或传统命令路由。
+    """
+    _approve(channel_authorization[0], role="admin")
+    chain = MessageChain()
+    core = Mock(return_value=False)
+    plugin = Mock()
+    plugin.handle_text.return_value = False
+    dispatch = Mock()
+    monkeypatch.setattr(chain, "_handle_message_core", core)
+    monkeypatch.setattr(chain, "_plugin_input_interaction_handler", lambda: plugin)
+    monkeypatch.setattr(chain, "_dispatch_plugin_text", dispatch)
+    monkeypatch.setattr(chain, "_record_user_message", Mock())
+    monkeypatch.setattr(chain, "_mark_message_processing_started", Mock(return_value=None))
+    monkeypatch.setattr(chain, "_mark_message_processing_finished", Mock())
+    chain.handle_message(NotificationChannel.Telegram, "机器人A", "42", "成员", text)
+    dispatch.assert_not_called()
+    core.assert_called_once()
+    assert core.call_args.kwargs["text"] == text
 
 
 @pytest.mark.parametrize(("text", "callback"), [
@@ -1219,6 +1349,7 @@ def test_scheduled_execution_uses_current_delivery_and_stops_after_revocation(ch
     context = process.await_args.kwargs
     assert context["user_id"] == "42" and context["source"] == "已改名"
     assert context["channel"] == "Telegram" and context["original_chat_id"] is None
+    assert context["scheduled_origin_chat_id"] == "旧群聊"
     assert context["authorization_id"] == member.id and context["execution_user_id"] == member.user_id
     process.reset_mock()
     service.update(member.id, status="approved", role="member", scopes=("search",), reviewer_id=1)
@@ -1234,38 +1365,87 @@ def test_scheduled_execution_uses_current_delivery_and_stops_after_revocation(ch
 
 
 @pytest.mark.asyncio
-async def test_scheduled_final_message_rechecks_current_grant_and_uses_private_target(channel_authorization, monkeypatch):
+@pytest.mark.parametrize(("channel", "provider", "expected_group"), [
+    ("QQ", "qqbot", "group:origin"),
+    ("Telegram", "telegram", None),
+])
+async def test_scheduled_final_message_rechecks_current_grant_and_uses_bound_target(
+    channel_authorization, monkeypatch, channel, provider, expected_group,
+):
     """
-    定时任务完成时重新核对权限，结果只私发给当前连接中的原执行者。
+    定时任务完成时重新核对权限，并按任务保存的原会话与当前连接设置投递。
     """
     from app.agent.orchestrator import MoviePilotAgent
     from app.agent.terminal.ownership import TerminalScope, bind_terminal_scope
     from app.chain.agent import AgentChain
 
     service, configs, _ = channel_authorization
-    member = _approve(service, scopes=("search", "schedule"))
+    config = NotificationConf(
+        id=f"scheduled-{provider}", name="任务机器人", type=provider, enabled=True,
+        config={"QQ_TASK_RESULT_TO_GROUP": True},
+    )
+    configs.append(config)
+    pending = service.request(channel, config.name, "42", "任务成员")
+    member = service.update(pending.id, status="approved", role="member", scopes=("search", "schedule"), reviewer_id=1)
     agent = MoviePilotAgent(
         session_id="scheduled-authorization", user_id=member.sender_id,
-        channel=member.channel, source="机器人A", original_chat_id="原群聊",
+        channel=member.channel, source=config.name, original_chat_id="group:unrelated",
     )
     agent.authorization_id = member.id
     agent.execution_user_id = member.user_id
     agent.execution_user_identity = member.user_identity
+    agent.scheduled_origin_chat_id = "group:origin"
     notify = AsyncMock()
     monkeypatch.setattr(AgentChain, "async_post_message", notify)
-    config = configs[0]
     config.name = "新名称"
     with bind_terminal_scope(TerminalScope(member.sender_id, "run", "scheduled")):
         await agent.send_agent_message("任务完成")
         outgoing = notify.await_args.args[0]
-        assert outgoing.delivery_kind == "task_result" and outgoing.private_delivery
-        assert outgoing.original_chat_id is None and outgoing.userid == member.sender_id
+        assert outgoing.delivery_kind == "task_result" and outgoing.private_delivery is (expected_group is None)
+        assert outgoing.original_chat_id == expected_group and outgoing.userid == member.sender_id
         assert outgoing.source == config.name and outgoing.delivery_connection == (config.id, config.id)
         notify.reset_mock()
         service.update(member.id, status="approved", role="member", scopes=("search",), reviewer_id=1)
         await agent.send_agent_message("撤销后的任务结果")
     notify.assert_not_awaited()
     assert agent._tool_context["execution_identity_error"]["message"]
+
+
+def test_qq_task_result_requires_opt_in_and_retains_authorized_group_at_dispatch(channel_authorization):
+    """
+    QQ 原群投递只接受任务记录，关闭开关后队列结果回到私聊，重新开启不扩大已入队的受众。
+    """
+    from app.application.messaging.message import MessageQueueManager
+
+    service, configs, _ = channel_authorization
+    config = NotificationConf(id="qq-scheduled", name="QQ 机器人", type="qqbot", enabled=True)
+    configs.append(config)
+    pending = service.request("QQ", config.name, "qq-user", "任务成员")
+    member = service.update(pending.id, status="approved", role="member", scopes=("schedule",), reviewer_id=1)
+    recipient = (member.id, member.user_id, member.user_identity)
+    message = Message(text="定时结果", original_chat_id="group:other", original_message_id="old", thread_id="thread")
+
+    private = service.prepare_task_result(message, *recipient, origin_chat_id="group:origin")
+    assert private.private_delivery and private.original_chat_id is None
+    config.config = {"QQ_TASK_RESULT_TO_GROUP": True}
+    assert service.revalidate_task_result(private).private_delivery
+    for origin_chat_id in (None, "qq-private-user", "group:", "group:some/group"):
+        result = service.prepare_task_result(message, *recipient, origin_chat_id=origin_chat_id)
+        assert result.private_delivery and result.original_chat_id is None
+    explicit_private = message.model_copy(update={"private_delivery": True})
+    assert service.prepare_task_result(explicit_private, *recipient, origin_chat_id="group:origin").private_delivery
+
+    group = service.prepare_task_result(message, *recipient, origin_chat_id="group:origin")
+    assert group.original_message_id is None and group.thread_id is None and group.targets is None
+    deliver = Mock()
+    tampered = group.model_copy(update={"original_chat_id": "group:other"})
+    MessageQueueManager._send_with_callback(deliver, "post_message", message=tampered)
+    assert deliver.call_args.kwargs["message"].original_chat_id == "group:origin"
+
+    config.config = {"QQ_TASK_RESULT_TO_GROUP": False}
+    MessageQueueManager._send_with_callback(deliver, "post_message", message=group)
+    forwarded = deliver.call_args.kwargs["message"]
+    assert forwarded.private_delivery and forwarded.original_chat_id is None and forwarded.userid == "qq-user"
 
 
 def test_queued_task_result_rechecks_current_grant_and_connection(channel_authorization):
@@ -1608,7 +1788,10 @@ def test_channel_connection_probe_reports_first_unready_instance(monkeypatch):
     ("tool_name", "operation", "allowed"),
     [
         ("moviepilot_api", "media.search", True),
+        ("moviepilot_api", "recommendation.list", True),
         ("moviepilot_api", "site.list", False),
+        ("moviepilot_api", "subscription.add", False),
+        ("agent_task", None, False),
         ("send_message", None, True),
         ("send_voice_message", None, True),
         ("memory_read", None, False),

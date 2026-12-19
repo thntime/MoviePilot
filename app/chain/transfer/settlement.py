@@ -319,6 +319,10 @@ class TransferSettlementOwner(_TransferOwnerBase):
                     meta=cast(MetaBase, task.meta),
                     mediainfo=cast(Union[MediaInfo, MusicInfo], task.mediainfo),
                     transferinfo=transferinfo,
+                    episode_format=task.episode_format,
+                    episode_detail=task.episode_detail,
+                    episode_offset=task.episode_offset,
+                    episode_part=task.episode_part,
                     transfer_history_oper=staging,
                 )
             return add_transfer_fail(
@@ -329,6 +333,10 @@ class TransferSettlementOwner(_TransferOwnerBase):
                 meta=cast(MetaBase, task.meta),
                 mediainfo=task.mediainfo,
                 transferinfo=transferinfo,
+                episode_format=task.episode_format,
+                episode_detail=task.episode_detail,
+                episode_offset=task.episode_offset,
+                episode_part=task.episode_part,
                 transfer_history_oper=staging,
             )
 
@@ -438,20 +446,13 @@ class TransferSettlementOwner(_TransferOwnerBase):
                     transferinfo.need_notify and (task.background or not task.manual)
                     and not self.runtime_config.transfer_success_notification_aggregation
             ):
-                se_str = None
-                if mediainfo.type == MediaType.TV:
-                    season_episodes = self.jobview.season_episodes(
-                        mediainfo, meta.begin_season
-                    )
-                    if season_episodes:
-                        se_str = f"{meta.season} {episode_rules.format_ranges(season_episodes)}"
-                    else:
-                        se_str = f"{meta.season}"
+                season_episodes = (self.jobview.season_episodes(mediainfo, meta.begin_season)
+                                   if mediainfo.type == MediaType.TV else [])
                 self.send_transfer_message(
                     meta=meta,
                     mediainfo=mediainfo,
                     transferinfo=transferinfo,
-                    season_episode=se_str,
+                    organized_episodes=season_episodes,
                     episodes_info=task.episodes_info,
                     username=task.username,
                 )
@@ -531,6 +532,10 @@ class TransferSettlementOwner(_TransferOwnerBase):
                         transferinfo=transferinfo,
                         retry_count=failure_count,
                         auto_paused=failure_count >= max_failed_retries(),
+                        episode_format=task.episode_format,
+                        episode_detail=task.episode_detail,
+                        episode_offset=task.episode_offset,
+                        episode_part=task.episode_part,
                         transfer_history_oper=writer,
                     ),
                     event_payload=event_payload,
@@ -592,6 +597,10 @@ class TransferSettlementOwner(_TransferOwnerBase):
                     meta=meta,
                     mediainfo=mediainfo,
                     transferinfo=transferinfo,
+                    episode_format=task.episode_format,
+                    episode_detail=task.episode_detail,
+                    episode_offset=task.episode_offset,
+                    episode_part=task.episode_part,
                     transfer_history_oper=writer,
                 ),
                 event_payload=event_payload,
@@ -798,7 +807,17 @@ class TransferSettlementOwner(_TransferOwnerBase):
                         mounted_filesystem_cache,
                     )
             ):
-                StorageChain().delete_media_file(t.fileitem, delete_self=False)
+                try:
+                    StorageChain().delete_media_file(t.fileitem, delete_self=False)
+                except Exception as cleanup_error:
+                    # 空源目录清理发生在成功结算与成功通知之后，失败只能记录，
+                    # 不能中断回调尾部的 AI 接管登记等收尾，也不能把已入库结果改判失败。
+                    logger.error(
+                        "清理整理后的空源目录失败：%s - %s",
+                        getattr(t.fileitem, "path", None),
+                        cleanup_error,
+                        exc_info=True,
+                    )
 
     def queue_failed_transfer_notification(
             self,

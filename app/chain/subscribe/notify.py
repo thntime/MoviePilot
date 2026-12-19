@@ -10,6 +10,7 @@ from app.application.configuration import (
     get_chain_runtime_config_snapshot,
 )
 from app.application.messaging.message import MessageTemplateHelper
+from app.application.messaging.template.context import NotificationFacts
 from app.application.subscription.contract import (
     SubscriptionSnapshot,
     subscription_added_event_key,
@@ -262,15 +263,33 @@ class SubscribeNotificationOwner(_SubscribeOwnerBase):
             username=context.username,
             subscription_owner_identity=str(context.options.get("owner_identity") or ""),
         )
-        rendered = (
-            MessageTemplateHelper.render(
-                message,
-                meta=context.metainfo,
-                mediainfo=context.mediainfo,
-                username=context.username,
-            )
-            or message
+        season_actors = MessageTemplateHelper.resolve_season_actors(
+            self,
+            message,
+            meta=context.metainfo,
+            mediainfo=context.mediainfo,
         )
+        if season_actors:
+            rendered = (
+                MessageTemplateHelper.render(
+                    message,
+                    NotificationFacts(season_actors=season_actors),
+                    meta=context.metainfo,
+                    mediainfo=context.mediainfo,
+                    username=context.username,
+                )
+                or message
+            )
+        else:
+            rendered = (
+                MessageTemplateHelper.render(
+                    message,
+                    meta=context.metainfo,
+                    mediainfo=context.mediainfo,
+                    username=context.username,
+                )
+                or message
+            )
         return rendered.model_dump(mode="json")
 
     def _SubscribeChain__notify_subscribe_create_failure(
@@ -330,7 +349,6 @@ class SubscribeNotificationOwner(_SubscribeOwnerBase):
         """
         构造订阅完成通知，保持模板、链接与接收人字段语义。
         """
-        msgstr = "订阅" if not subscribe.best_version else "洗版"
         if mediainfo.type == MediaType.TV:
             link = self.runtime_config.television_subscribe_url
         elif mediainfo.type == MediaType.MUSIC:
@@ -345,12 +363,21 @@ class SubscribeNotificationOwner(_SubscribeOwnerBase):
             link=link,
             username=subscribe.username,
         )
+        season_actors = MessageTemplateHelper.resolve_season_actors(
+            self,
+            _completion_message,
+            meta=meta,
+            mediainfo=mediainfo,
+        )
         _completion_message = (
             MessageTemplateHelper.render(
                 _completion_message,
+                NotificationFacts(
+                    best_version=subscribe.best_version,
+                    season_actors=season_actors,
+                ),
                 meta=meta,
                 mediainfo=mediainfo,
-                msgstr=msgstr,
                 username=subscribe.username,
             )
             or _completion_message

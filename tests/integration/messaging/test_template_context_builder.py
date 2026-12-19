@@ -9,13 +9,19 @@ TemplateContextBuilder 的并发安全单元测试。
 线程下连续调用 ``build()``，校验每个线程拿到的字典只反映自己的入参。
 """
 import threading
+from types import SimpleNamespace
+
+import pytest
+from jinja2 import Template
+from jinja2.exceptions import SecurityError
 
 from app.application.messaging.message import TemplateContextBuilder, TemplateHelper
-from app.domain.context import MediaInfo, TorrentInfo
+from app.domain.context import MediaInfo, MusicInfo, TorrentInfo
 from app.domain.meta.metamusic import MetaMusic
 from app.domain.metainfo import MetaInfo
 from app.modules.filemanager.transhandler import TransHandler
 from app.schemas.tmdb import TmdbEpisode
+from app.schemas.transfer import TransferInfo
 from app.schemas.types import MediaSource, MediaType
 
 THREAD_COUNT = 8
@@ -178,6 +184,19 @@ def test_build_projects_torrent_size_and_strips_html_description() -> None:
     assert context["labels"] == "免费"
 
 
+def test_live_torrent_and_transfer_keep_zero_and_false_values() -> None:
+    """
+    真实的零做种、零字节、空标签和无保种要求仍可用于条件判断，实时整理保留旧大小回退。
+    """
+    context = TemplateContextBuilder().build(
+        torrentinfo=TorrentInfo(size=0, seeders=0, hit_and_run=False, labels=[]),
+        transferinfo=TransferInfo(total_size=None, file_count=0),
+    )
+    assert context["size"] == context["seeders"] == context["file_count"] == 0
+    assert context["hit_and_run"] == "否" and context["labels"] == ""
+    assert context["total_size"] == "0.0B"
+
+
 def test_build_preserves_special_season_context() -> None:
     """
     显式 S00 必须优先于媒体回退季，并使用特别季年份。
@@ -314,3 +333,589 @@ def test_music_rename_keeps_plain_album_title() -> None:
     context = _build_music_context(album="叶惠美", year=2003)
 
     assert context["album"] == "叶惠美"
+
+
+def test_build_exposes_tv_season_poster_with_fallback(monkeypatch) -> None:
+    """
+    电视剧上下文应按当前季号解析 w500 季度海报，支持第 0 季特别篇、自定义域名与整体海报回退。
+    """
+    from types import SimpleNamespace
+
+    from app.application.configuration import ChainRuntimeConfig
+
+    monkeypatch.setattr(
+        "app.application.messaging.message.get_chain_runtime_config_snapshot",
+        lambda: ChainRuntimeConfig(
+            media_extensions=(),
+            tmdb_image_domain="tmdb.custom.example",
+        ),
+    )
+    mediainfo = MediaInfo(
+        title="测试剧集",
+        type=MediaType.TV,
+        season=2,
+        poster_path="https://tmdb.custom.example/t/p/original/series.jpg",
+        season_info=[
+            "invalid-entry",
+            {"season_number": False, "poster_path": "/wrong-bool.jpg"},
+            {"season_number": 0, "poster_path": "/specials.jpg"},
+            {"season_number": 1, "poster_path": "https://image.tmdb.org/t/p/original/s1.jpg"},
+            {"season_number": 2, "poster_path": "/s2.jpg"},
+            {"season_number": 3, "poster_path": ""},
+        ],
+    )
+
+    # 1) meta 季号优先（包含前导零与第 0 季特别篇）
+    ctx_s2 = TemplateContextBuilder().build(
+        meta=MetaInfo("Test.Show.S02E01.mkv"),
+        mediainfo=mediainfo,
+    )
+    assert ctx_s2["season_poster"] == "https://tmdb.custom.example/t/p/w500/s2.jpg"
+    assert ctx_s2["poster"] == "https://tmdb.custom.example/t/p/w500/series.jpg"
+
+    ctx_s0 = TemplateContextBuilder().build(
+        meta=MetaInfo("Test.Show.S00E01.mkv"),
+        mediainfo=mediainfo,
+    )
+    assert ctx_s0["season_poster"] == "https://tmdb.custom.example/t/p/w500/specials.jpg"
+
+    # 2) 完整 TMDB URL 也会缩放为 w500 并应用实例配置的图片域名
+    ctx_s1 = TemplateContextBuilder().build(
+        meta=MetaInfo("Test.Show.S01E01.mkv"),
+        mediainfo=mediainfo,
+    )
+    assert ctx_s1["season_poster"] == "https://tmdb.custom.example/t/p/w500/s1.jpg"
+
+    # 3) 无 meta 时读取 mediainfo.season（如订阅新增/完成通知）
+    ctx_media_season = TemplateContextBuilder().build(mediainfo=mediainfo)
+    assert ctx_media_season["season_poster"] == "https://tmdb.custom.example/t/p/w500/s2.jpg"
+
+    # 4) 目标季缺少 poster_path 或未收录该季时回退到整剧海报
+    ctx_s3 = TemplateContextBuilder().build(
+        meta=MetaInfo("Test.Show.S03E01.mkv"),
+        mediainfo=mediainfo,
+    )
+    assert ctx_s3["season_poster"] == "https://tmdb.custom.example/t/p/w500/series.jpg"
+
+    ctx_s9 = TemplateContextBuilder().build(
+        meta=MetaInfo("Test.Show.S09E01.mkv"),
+        mediainfo=mediainfo,
+    )
+    assert ctx_s9["season_poster"] == "https://tmdb.custom.example/t/p/w500/series.jpg"
+
+    # 5) 多季范围或无季号时不报错，回退到 mediainfo.season 或整体海报；整型季号也可直接解析
+    multi_meta = SimpleNamespace(
+        **{
+            **vars(_build_fake_meta()),
+            "season_seq": "1-2",
+            "season": "S01-S02",
+        }
+    )
+    ctx_multi = TemplateContextBuilder().build(meta=multi_meta, mediainfo=mediainfo)
+    assert ctx_multi["season_poster"] == "https://tmdb.custom.example/t/p/w500/s2.jpg"
+    int_season_meta = SimpleNamespace(
+        **{
+            **vars(_build_fake_meta()),
+            "season_seq": 0,
+            "season": "S00",
+        }
+    )
+    assert TemplateContextBuilder().build(meta=int_season_meta, mediainfo=mediainfo)["season_poster"] == (
+        "https://tmdb.custom.example/t/p/w500/specials.jpg"
+    )
+
+    # 6) 电影不受影响，season_poster 回退到自身海报
+    movie = MediaInfo(
+        title="测试电影",
+        type=MediaType.MOVIE,
+        poster_path="https://tmdb.custom.example/t/p/original/movie.jpg",
+    )
+    ctx_movie = TemplateContextBuilder().build(mediainfo=movie)
+    assert ctx_movie["poster"] == "https://tmdb.custom.example/t/p/w500/movie.jpg"
+    assert ctx_movie["season_poster"] == "https://tmdb.custom.example/t/p/w500/movie.jpg"
+
+
+def test_build_season_poster_falls_back_to_default_tmdb_domain_when_unconfigured(
+    monkeypatch,
+) -> None:
+    """
+    运行时配置尚未装配的独立调用场景下，相对季度海报路径应回退默认 TMDB 域名且不抛错。
+    """
+
+    def _raise_unconfigured():
+        """
+        模拟运行时配置尚未装配。
+        """
+        raise RuntimeError("运行时配置尚未装配")
+
+    monkeypatch.setattr(
+        "app.application.messaging.message.get_chain_runtime_config_snapshot",
+        _raise_unconfigured,
+    )
+    mediainfo = MediaInfo(
+        title="独立剧集",
+        type=MediaType.TV,
+        season=1,
+        poster_path="https://image.tmdb.org/t/p/original/show.jpg",
+        season_info=[
+            {"season_number": 1, "poster_path": "/s1.jpg"},
+            {"season_number": 2, "poster_path": "https://image.tmdb.org/t/p/original/s2.jpg"},
+        ],
+    )
+    assert TemplateContextBuilder().build(mediainfo=mediainfo)["season_poster"] == (
+        "https://image.tmdb.org/t/p/w500/s1.jpg"
+    )
+    mediainfo.season = 2
+    assert TemplateContextBuilder().build(mediainfo=mediainfo)["season_poster"] == (
+        "https://image.tmdb.org/t/p/w500/s2.jpg"
+    )
+
+
+def test_build_exposes_music_album_type_and_secondary_types(monkeypatch) -> None:
+    """
+    音乐重命名与通知上下文应暴露 album_type 与 secondary_types，支持优先级合并与字符清理。
+    """
+    from app.application.configuration import ChainRuntimeConfig
+
+    monkeypatch.setattr(
+        "app.application.messaging.message.get_chain_runtime_config_snapshot",
+        lambda: ChainRuntimeConfig(
+            media_extensions=(),
+            music_metadata_to_simplified=True,
+        ),
+    )
+
+    # 1) 仅提供 MetaMusic 时直接读取标签解析出的发行主副类型，清理非法路径字符并去重
+    tag_meta = MetaMusic(
+        title="破茧",
+        artists=["张韶涵"],
+        album="破茧",
+        album_artist="张韶涵",
+        year=2020,
+        album_type=" Single ",
+        secondary_types=["Mixtape/Street", "Live", "Live", "  "],
+    )
+    meta_ctx = TemplateContextBuilder().build(meta=tag_meta)
+    assert meta_ctx["album_type"] == "Single"
+    assert meta_ctx["secondary_types"] == ["Mixtape／Street", "Live"]
+
+    # 2) MusicInfo 已识别发行类型时优先于标签，缺失时回退标签，且不受简繁转换改写
+    recognized = MusicInfo(
+        media_source="musicbrainz",
+        media_id="rg-ep-1",
+        music_type="album",
+        title="精选EP",
+        artists=["張韶涵"],
+        album="精選EP",
+        album_artist="張韶涵",
+        year=2010,
+        album_type="EP",
+        secondary_types=["Compilation", "Soundtrack"],
+    )
+    merged_ctx = TemplateContextBuilder().build(meta=tag_meta, mediainfo=recognized)
+    assert merged_ctx["album_type"] == "EP"
+    assert merged_ctx["secondary_types"] == ["Compilation", "Soundtrack"]
+    assert merged_ctx["album_artist"] == "张韶涵"
+
+    # 3) MusicInfo 未携带发行类型时回退保留 MetaMusic 中的主副类型
+    partial_info = MusicInfo(
+        title="破茧",
+        artists=["张韶涵"],
+        album="破茧",
+        year=2020,
+    )
+    fallback_ctx = TemplateContextBuilder().build(meta=tag_meta, mediainfo=partial_info)
+    assert fallback_ctx["album_type"] == "Single"
+    assert fallback_ctx["secondary_types"] == ["Mixtape／Street", "Live"]
+
+    # 4) 仅提供 MusicInfo 且未配置发行类型时过滤掉空的 album_type，secondary_types 保留空列表
+    empty_info = MusicInfo(title="无类型曲目", artists=["歌手"], album="专辑", album_type=" ")
+    empty_ctx = TemplateContextBuilder().build(mediainfo=empty_info)
+    assert "album_type" not in empty_ctx
+    assert empty_ctx["secondary_types"] == []
+
+
+def test_build_exposes_season_actors_with_top5_and_fallback() -> None:
+    """
+    通知与模板上下文应暴露 season_actors，按当前季取前 5 位演员并与 actors 保持一致格式，
+    豆瓣按季条目复用自身演员，电影或缺失季演员时回退到 actors。
+    """
+    from app.application.messaging.template.context import (
+        NotificationContextBuilder,
+        NotificationFacts,
+    )
+    from app.schemas.types import ContentType
+
+    tv_media = MediaInfo(
+        media_source=MediaSource.TMDB,
+        media_id="66600",
+        tmdb_id=66600,
+        title="奔跑吧",
+        type=MediaType.TV,
+        season=5,
+        actors=[
+            {"name": "邓超"},
+            {"name": "杨颖"},
+            {"name": "李晨"},
+            {"name": "陈赫"},
+            {"name": "郑恺"},
+            {"name": "王祖蓝"},
+        ],
+        season_info=[
+            "invalid-entry",
+            {"season_number": False, "actors": [{"name": "错误布尔匹配"}]},
+            {"season_number": 0, "actors": [{"name": "特别篇嘉宾A"}, {"name": "特别篇嘉宾B"}]},
+            {
+                "season_number": 5,
+                "credits": {
+                    "cast": [
+                        {"name": "李晨"},
+                        {"name": "郑恺"},
+                        {"name": "沙溢"},
+                        {"name": "白鹿"},
+                        {"name": "周深"},
+                        {"name": "范丞丞"},
+                    ],
+                },
+            },
+            {"season_number": 6, "credits": {"cast": []}},
+        ],
+    )
+
+    # 1) TMDB 电视剧命中当季 credits.cast，取前 5 位且不影响整剧 actors
+    ctx_s5 = TemplateContextBuilder().build(meta=MetaInfo("Running.Man.S05E01.mkv"), mediainfo=tv_media)
+    assert ctx_s5["actors"] == "邓超、 杨颖、 李晨、 陈赫、 郑恺"
+    assert ctx_s5["season_actors"] == "李晨、 郑恺、 沙溢、 白鹿、 周深"
+
+    # 2) 第 0 季特别篇支持 season_info.actors，且布尔 False 不会误命中第 0 季
+    ctx_s0 = TemplateContextBuilder().build(meta=MetaInfo("Running.Man.S00E01.mkv"), mediainfo=tv_media)
+    assert ctx_s0["season_actors"] == "特别篇嘉宾A、 特别篇嘉宾B"
+
+    # 3) 目标季缺少演员名单或未收录时回退到整体 actors
+    ctx_s6 = TemplateContextBuilder().build(meta=MetaInfo("Running.Man.S06E01.mkv"), mediainfo=tv_media)
+    assert ctx_s6["season_actors"] == "邓超、 杨颖、 李晨、 陈赫、 郑恺"
+    ctx_s9 = TemplateContextBuilder().build(meta=MetaInfo("Running.Man.S09E01.mkv"), mediainfo=tv_media)
+    assert ctx_s9["season_actors"] == "邓超、 杨颖、 李晨、 陈赫、 郑恺"
+
+    # 4) 豆瓣按季条目自带当季演员，无需再查 TMDB
+    douban_tv = MediaInfo(
+        media_source=MediaSource.Douban,
+        media_id="35400001",
+        tmdb_id=66600,
+        title="向往的生活 第五季",
+        type=MediaType.TV,
+        season=5,
+        actors=[{"name": "何炅"}, {"name": "黄磊"}, {"name": "彭昱畅"}, {"name": "张子枫"}, {"name": "张艺兴"}],
+    )
+    ctx_douban = TemplateContextBuilder().build(mediainfo=douban_tv)
+    assert ctx_douban["season_actors"] == "何炅、 黄磊、 彭昱畅、 张子枫、 张艺兴"
+    assert TemplateContextBuilder.resolve_tv_season_target(None, douban_tv) is None
+
+    # 5) 电影与多季范围回退到整体 actors，resolve_tv_season_target 准确筛选待补查目标
+    movie = MediaInfo(
+        media_source=MediaSource.TMDB,
+        media_id="1001",
+        tmdb_id=1001,
+        title="流浪地球",
+        type=MediaType.MOVIE,
+        actors=[{"name": "吴京"}, {"name": "屈楚萧"}],
+    )
+    assert TemplateContextBuilder().build(mediainfo=movie)["season_actors"] == "吴京、 屈楚萧"
+    assert TemplateContextBuilder.resolve_tv_season_target(None, movie) is None
+    assert TemplateContextBuilder.resolve_tv_season_target(MetaInfo("Running.Man.S05E01.mkv"), tv_media) is None
+    assert TemplateContextBuilder.resolve_tv_season_target(MetaInfo("Running.Man.S06E01.mkv"), tv_media) == (66600, 6)
+    multi_meta = MetaInfo("Running.Man.S05E01.mkv")
+    multi_meta.end_season = 6
+    assert TemplateContextBuilder.resolve_tv_season_target(multi_meta, tv_media, default_season=1) is None
+    assert TemplateContextBuilder().build(meta=multi_meta, mediainfo=tv_media)["season_actors"] == ctx_s5["actors"]
+
+    # 6) NotificationContextBuilder 通过 NotificationFacts 注入当季演员且允许显式覆盖
+    notif_builder = NotificationContextBuilder(TemplateContextBuilder())
+    s8_cast = [{"name": "黄景瑜"}, {"name": "龚俊"}, {"name": "杨超越"}]
+    tv_no_season_cast = MediaInfo(
+        media_source=MediaSource.TMDB,
+        tmdb_id=77700,
+        title="极限挑战",
+        type=MediaType.TV,
+        season=8,
+        actors=[{"name": "黄渤"}, {"name": "孙红雷"}],
+    )
+    notif_ctx = notif_builder.build(
+        ContentType.OrganizeSuccess,
+        NotificationFacts(season_actors=s8_cast),
+        mediainfo=tv_no_season_cast,
+    )
+    assert notif_ctx["season_actors"] == "黄景瑜、 龚俊、 杨超越"
+    assert notif_ctx["actors"] == "黄渤、 孙红雷"
+
+    override_ctx = notif_builder.build(
+        ContentType.OrganizeSuccess,
+        NotificationFacts(season_actors=s8_cast),
+        mediainfo=tv_no_season_cast,
+        season_actors="手动指定演员",
+    )
+    assert override_ctx["season_actors"] == "手动指定演员"
+
+    movie_notif_ctx = notif_builder.build(
+        ContentType.OrganizeSuccess,
+        NotificationFacts(season_actors=s8_cast),
+        mediainfo=movie,
+    )
+    assert movie_notif_ctx["season_actors"] == "吴京、 屈楚萧"
+
+
+def test_chain_notification_resolves_season_actors_on_demand(monkeypatch) -> None:
+    """
+    同步与异步通知渲染仅在模板引用 season_actors 时按季补查 TMDB 演职人员，
+    查不到或查询异常时静默回退整体演员，不阻断入库、下载与订阅通知。
+    """
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.chain._messaging import NotificationMixin
+    from app.chain.download.processing import DownloadProcessingOwner
+    from app.chain.subscribe.notify import SubscribeNotificationOwner
+    from app.schemas.message import Message
+    from app.schemas.types import ContentType, MessageType
+
+    template_state = {"templates": {"organizeSuccess": {"title": "{{ title }}", "text": "本季：{{ season_actors }}"}}}
+    monkeypatch.setattr(
+        "app.application.messaging.message.get_configured_system_config",
+        lambda: SimpleNamespace(get=lambda _key: template_state["templates"]),
+    )
+
+    class _DummyChain(NotificationMixin):
+        """
+        隔离测试通知渲染与按季演员补查的最小链桩。
+        """
+
+        def __init__(self, season_detail):
+            """
+            绑定同步/异步模块桩与最小消息持久化桩。
+            """
+            self.run_module = MagicMock(return_value=season_detail)
+            self.async_run_module = AsyncMock(return_value=season_detail)
+            self.messageoper = SimpleNamespace(add=MagicMock(), async_add=AsyncMock(), exists_by_source=MagicMock(return_value=False))
+            self.delivered: list[Message] = []
+
+        def _normalize_notification_for_dispatch(self, message: Message) -> Message:
+            """
+            记录已渲染完成的通知消息。
+            """
+            self.delivered.append(message)
+            return message
+
+        def _dispatch_notification_steps(self, message: Message, **_kwargs) -> None:
+            """
+            跳过真实渠道发送。
+            """
+            return None
+
+        async def _async_dispatch_notification_steps(self, message: Message, **_kwargs) -> None:
+            """
+            跳过真实异步渠道发送。
+            """
+            return None
+
+    tv_media = MediaInfo(
+        media_source=MediaSource.TMDB,
+        tmdb_id=88801,
+        title="极限挑战",
+        type=MediaType.TV,
+        season=5,
+        actors=[{"name": "黄渤"}, {"name": "孙红雷"}, {"name": "黄磊"}],
+    )
+    season_detail = {
+        "credits": {
+            "cast": [
+                {"name": "岳云鹏"},
+                {"name": "雷佳音"},
+                {"name": "迪丽热巴"},
+                {"name": "罗志祥"},
+                {"name": "张艺兴"},
+                {"name": "王迅"},
+            ]
+        }
+    }
+
+    # 1) 同步 post_message：模板使用 season_actors 时按季补查 TMDB 并渲染前 5 位
+    chain = _DummyChain(season_detail)
+    chain.post_message(
+        Message(mtype=MessageType.Organize, ctype=ContentType.OrganizeSuccess),
+        meta=MetaInfo("Go.Fighting.S05E01.mkv"),
+        mediainfo=tv_media,
+    )
+    chain.run_module.assert_called_once_with("tmdb_info", tmdbid=88801, mtype=MediaType.TV, season=5)
+    assert chain.delivered[-1].text == "本季：岳云鹏、 雷佳音、 迪丽热巴、 罗志祥、 张艺兴"
+
+    # 2) 异步 async_post_message：走 async_tmdb_info，不阻塞事件循环
+    async_chain = _DummyChain(season_detail)
+    asyncio.run(
+        async_chain.async_post_message(
+            Message(mtype=MessageType.Organize, ctype=ContentType.OrganizeSuccess),
+            meta=MetaInfo("Go.Fighting.S05E01.mkv"),
+            mediainfo=tv_media,
+        )
+    )
+    async_chain.async_run_module.assert_awaited_once_with(
+        "async_tmdb_info", tmdbid=88801, mtype=MediaType.TV, season=5,
+    )
+    assert async_chain.delivered[-1].text == "本季：岳云鹏、 雷佳音、 迪丽热巴、 罗志祥、 张艺兴"
+
+    # 3) 模板未引用 season_actors 时零 TMDB 额外查询
+    template_state["templates"] = {"organizeSuccess": {"title": "{{ title }}", "text": "整剧：{{ actors }}"}}
+    unused_chain = _DummyChain(season_detail)
+    unused_chain.post_message(
+        Message(mtype=MessageType.Organize, ctype=ContentType.OrganizeSuccess),
+        meta=MetaInfo("Go.Fighting.S05E01.mkv"),
+        mediainfo=tv_media,
+    )
+    unused_chain.run_module.assert_not_called()
+    assert unused_chain.delivered[-1].text == "整剧：黄渤、 孙红雷、 黄磊"
+
+    # 4) TMDB 查询异常时静默回退整体演员，不中断通知
+    template_state["templates"] = {"organizeSuccess": {"title": "{{ title }}", "text": "本季：{{ season_actors }}"}}
+    failing_chain = _DummyChain(season_detail)
+    failing_chain.run_module.side_effect = RuntimeError("tmdb timeout")
+    failing_chain.post_message(
+        Message(mtype=MessageType.Organize, ctype=ContentType.OrganizeSuccess),
+        meta=MetaInfo("Go.Fighting.S05E01.mkv"),
+        mediainfo=tv_media,
+    )
+    assert failing_chain.delivered[-1].text == "本季：黄渤、 孙红雷、 黄磊"
+
+    # 5) 下载新增与订阅新增/完成通知同样支持按季补查 season_actors
+    template_state["templates"] = {
+        "downloadAdded": {"title": "{{ title }}", "text": "下载演员：{{ season_actors }}"},
+        "subscribeAdded": {"title": "{{ title }}", "text": "订阅演员：{{ season_actors }}"},
+        "subscribeComplete": {"title": "{{ title }}", "text": "完成演员：{{ season_actors }}"},
+    }
+
+    class _DummyDownloadOwner(DownloadProcessingOwner):
+        """
+        隔离验证下载通知渲染的最小组合桩。
+        """
+
+        def __init__(self):
+            """
+            提供运行时链接配置和 TMDB 季详情桩。
+            """
+            self.runtime_config = SimpleNamespace(downloading_url="/downloading")
+            self.run_module = MagicMock(return_value=season_detail)
+
+    dl_msg = _DummyDownloadOwner()._build_download_notification(
+        media=tv_media,
+        meta=MetaInfo("Go.Fighting.S05E01.mkv"),
+        torrent=TorrentInfo(title="Go.Fighting.S05E01"),
+        channel=None,
+        source=None,
+        userid=None,
+        username="admin",
+        download_episodes=None,
+    )
+    assert dl_msg is not None
+    assert dl_msg.text == "下载演员：岳云鹏、 雷佳音、 迪丽热巴、 罗志祥、 张艺兴"
+
+    class _DummySubscribeOwner(SubscribeNotificationOwner):
+        """
+        隔离验证订阅新增与完成通知渲染的最小组合桩。
+        """
+
+        def __init__(self):
+            """
+            提供运行时订阅链接配置和 TMDB 季详情桩。
+            """
+            self.runtime_config = SimpleNamespace(
+                television_subscribe_url="/subscribe/tv",
+                movie_subscribe_url="/subscribe/movie",
+                music_subscribe_url="/subscribe/music",
+            )
+            self.run_module = MagicMock(return_value=season_detail)
+
+    sub_owner = _DummySubscribeOwner()
+    sub_added = sub_owner._SubscribeChain__build_subscribe_notification(
+        SimpleNamespace(
+            message=True,
+            channel=None,
+            source=None,
+            userid=None,
+            username="admin",
+            options={},
+            metainfo=MetaInfo("Go.Fighting.S05"),
+            mediainfo=tv_media,
+        )
+    )
+    assert sub_added is not None
+    assert sub_added["text"] == "订阅演员：岳云鹏、 雷佳音、 迪丽热巴、 罗志祥、 张艺兴"
+
+    sub_done = sub_owner._SubscribeChain__build_completion_notification(
+        SimpleNamespace(username="admin", best_version=0),
+        tv_media,
+        MetaInfo("Go.Fighting.S05"),
+    )
+    assert sub_done.text == "完成演员：岳云鹏、 雷佳音、 迪丽热巴、 罗志祥、 张艺兴"
+
+
+@pytest.mark.parametrize(
+    "unsafe_template",
+    [
+        "{{ ''.__class__ }}",
+        "{{ ''.__class__.__mro__[1].__subclasses__() }}",
+        "{{ lipsum.__globals__ }}",
+        "{{ __meta__.__class__ }}",
+    ],
+)
+def test_template_helper_render_with_context_rejects_unsafe_access(unsafe_template: str) -> None:
+    """
+    验证公开方法 TemplateHelper.render_with_context 在沙箱中拒绝内部对象访问，
+    且通过 TemplateHelper.render 调用时仍按既有契约包装为 ValueError。
+
+    :param unsafe_template: 包含不安全属性访问的 Jinja2 模板文本
+    """
+    triggered = []
+
+    def probe() -> str:
+        """
+        记录是否发生意外执行的探针函数。
+
+        :return: 探针返回值
+        """
+        triggered.append(True)
+        return "executed"
+
+    context = {
+        "title": "示例",
+        "__meta__": SimpleNamespace(title="示例"),
+        "probe": probe,
+    }
+    with pytest.raises(SecurityError):
+        TemplateHelper.render_with_context(unsafe_template, context)
+
+    with pytest.raises(ValueError, match="模板处理失败") as exc_info:
+        TemplateHelper().render(
+            template_content=unsafe_template,
+            template_type="string",
+            title="示例",
+        )
+    assert isinstance(exc_info.value.__cause__, SecurityError)
+    assert not triggered
+
+
+def test_template_helper_render_with_context_preserves_normal_templates() -> None:
+    """
+    验证 TemplateHelper.render_with_context 保持正常过滤器、循环、条件及原始对象公开属性兼容。
+    """
+    meta = MetaInfo("Dune.Part.Two.2024.2160p.WEB-DL.mkv")
+    media = MediaInfo(title="沙丘 2", year="2024", type=MediaType.MOVIE)
+    context = TemplateHelper().builder.build(meta=meta, mediainfo=media, file_extension=".mkv")
+    template_content = (
+        "{{ title|replace(' ', '.') }}.{{ year }}"
+        "{% if __meta__.resource_pix %}-{{ __meta__.resource_pix }}{% endif %}"
+        "{% for tag in ['HDR', 'DV'] %}[{{ tag }}]{% endfor %}"
+        "-{{ __mediainfo__.title }}"
+    )
+
+    assert TemplateHelper.render_with_context(template_content, context) == Template(
+        template_content
+    ).render(context)

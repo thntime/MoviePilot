@@ -23,6 +23,7 @@ from app.domain.context import Context, MediaInfo
 from app.modules._base.notification import _MessageChannelModuleBase
 from app.modules.qqbot.qqbot import QQBot
 from app.runtime.log import logger
+from app.schemas.exception import NotificationDeliveryError
 from app.schemas.message import IncomingMessage, Message
 from app.schemas.system import NotificationConf
 from app.schemas.types import ModuleType, NotificationChannel
@@ -152,6 +153,7 @@ class QQBotModule(_MessageChannelModuleBase[QQBot]):
         解析网关单聊或群聊消息，校验发言人的管理员权限。
 
         群聊回复路由使用 group:群标识，管理员身份仍按实际发言人判断。
+        仅认证网关的 @ 消息可取走当前 QQ 客户端保存的群聊快照。
 
         :param source: 通知配置名称
         :param body: 网关事件字典或编码为 JSON 的字节
@@ -230,7 +232,7 @@ class QQBotModule(_MessageChannelModuleBase[QQBot]):
                 f"text={(content or '')[:50]}..., images={len(images) if images else 0}, "
                 f"audios={len(audio_refs) if audio_refs else 0}, files={len(files) if files else 0}"
             )
-            return IncomingMessage(
+            message = IncomingMessage(
                 channel=NotificationChannel.QQ,
                 source=client_config.name,
                 userid=member_openid,
@@ -247,6 +249,9 @@ class QQBotModule(_MessageChannelModuleBase[QQBot]):
                 audio_refs=audio_refs,
                 files=files,
             )
+            if client and isinstance(args, dict) and args.get("_authenticated_sdk") is True:
+                message._conversation_context = client.take_group_context(group_openid, msg_body.get("id"))
+            return message
         return None
 
     @classmethod
@@ -409,6 +414,39 @@ class QQBotModule(_MessageChannelModuleBase[QQBot]):
             return resp.content
         return None
 
+    @staticmethod
+    def _resolve_broadcast_target(
+        targets: dict[str, Any],
+        config: Optional[dict[str, Any]] = None,
+        *,
+        private_delivery: bool = False,
+    ) -> Optional[str]:
+        """
+        按连接配置的目标优先级从通知目标字典解析 QQ 广播收件地址。
+
+        默认保持私聊优先（``private``），无个人目标时回退群聊；当连接显式配置
+        ``QQ_BROADCAST_TARGET_PRIORITY="group"`` 且非强制私聊时，优先群聊、
+        无群目标再回退私聊。
+
+        :param targets: 当前路由解析出的 QQ 通知目标字典
+        :param config: QQ 连接配置字典
+        :param private_delivery: True 表示强制私聊投递，始终优先个人目标
+        :return: 规范化收件地址（群目标带 ``group:`` 前缀），均缺失时返回 None
+        """
+        personal = targets.get("qq_userid") or targets.get("qq_openid")
+        group_id = targets.get("qq_group_openid") or targets.get("qq_group")
+        personal_target = str(personal) if personal else None
+        group_target = f"group:{group_id}" if group_id else None
+        raw_priority = (config or {}).get("QQ_BROADCAST_TARGET_PRIORITY")
+        prefer_group = (
+            not private_delivery
+            and isinstance(raw_priority, str)
+            and raw_priority.strip().lower() == "group"
+        )
+        if prefer_group:
+            return group_target or personal_target
+        return personal_target or group_target
+
     def post_message(self, message: Message, **kwargs: Any) -> Optional[bool]:
         """
         按通知路由发送 QQ 消息，并保留原正文作为权限不足时的回退。
@@ -417,13 +455,14 @@ class QQBotModule(_MessageChannelModuleBase[QQBot]):
         message = self.prepare_message(message)
         for conf, message in self.iter_message_configs(message):
             targets = self.get_notification_targets(message)
-            userid = message.original_chat_id if not message.private_delivery and message.original_chat_id else message.userid
+            chat_id = (message.task_group_chat_id or message.original_chat_id) if not message.private_delivery else None
+            userid = chat_id or message.userid
             if not userid and targets:
-                userid = targets.get("qq_userid") or targets.get("qq_openid")
-                if not userid:
-                    userid = targets.get("qq_group_openid") or targets.get("qq_group")
-                    if userid:
-                        userid = f"group:{userid}"
+                userid = self._resolve_broadcast_target(
+                    targets,
+                    conf.config,
+                    private_delivery=bool(message.private_delivery),
+                )
             address = str(userid).strip() if userid is not None else None
             if not address and not self._has_admin_default(conf):
                 self.record_delivery(message, conf, None, status="skipped", code="no_target")
@@ -431,6 +470,8 @@ class QQBotModule(_MessageChannelModuleBase[QQBot]):
             client = self.get_message_client(conf.name, message)
             if client is None:
                 self.record_delivery(message, conf, None, target=address, status="retryable_failure", code="client_unavailable")
+                if message.task_group_chat_id:
+                    raise NotificationDeliveryError("QQ 群任务结果投递未确认（client_unavailable）")
             elif isinstance(client, QQBot):
                 self._post_tracked_notification(message, conf, client, address)
                 if message.private_delivery and message.attachment_part_final:
@@ -455,14 +496,21 @@ class QQBotModule(_MessageChannelModuleBase[QQBot]):
         self, message: Message, conf: NotificationConf, client: QQBot, address: str | None,
     ) -> None:
         """
-        绑定 QQ 分段回执与当前通知连接。
+        绑定 QQ 分段回执与当前连接，对任务结果保留平台未确认的原因。
         """
         parts = NotificationParts(NotificationChannel.QQ, conf.id, conf.identity_namespace, part_offset=message.attachment_part_offset)
-        self.confirm_private_delivery(message, client.send_tracked_message(
+        result = client.send_tracked_message(
             message.title or "", message.text, message.image, message.link, address,
             message.channel_text_chunks(NotificationChannel.QQ),
             receipt=partial(parts.record, message), part_sender=parts.send, plan=parts.plan,
-        ))
+        )
+        self.confirm_private_delivery(message, result)
+        if message.task_group_chat_id and not result:
+            codes = dict.fromkeys(
+                item.code or item.status for item in message.collect_delivery_results() if item.status != "confirmed"
+            )
+            detail = f"（{'、'.join(codes)}）" if codes else ""
+            raise NotificationDeliveryError(f"QQ 群任务结果投递未确认{detail}")
 
     def post_medias_message(self, message: Message, medias: List[MediaInfo]) -> None:
         """
@@ -475,11 +523,11 @@ class QQBotModule(_MessageChannelModuleBase[QQBot]):
             targets = self.get_notification_targets(message)
             userid = message.original_chat_id if not message.private_delivery and message.original_chat_id else message.userid
             if not userid and targets:
-                userid = targets.get("qq_userid") or targets.get("qq_openid")
-                if not userid:
-                    g = targets.get("qq_group_openid") or targets.get("qq_group")
-                    if g:
-                        userid = f"group:{g}"
+                userid = self._resolve_broadcast_target(
+                    targets,
+                    conf.config,
+                    private_delivery=bool(message.private_delivery),
+                )
             client = self.get_message_client(conf.name, message)
             if client:
                 self.record_delivery(message, conf, client.send_medias_msg(
@@ -503,11 +551,11 @@ class QQBotModule(_MessageChannelModuleBase[QQBot]):
             targets = self.get_notification_targets(message)
             userid = message.original_chat_id if not message.private_delivery and message.original_chat_id else message.userid
             if not userid and targets:
-                userid = targets.get("qq_userid") or targets.get("qq_openid")
-                if not userid:
-                    g = targets.get("qq_group_openid") or targets.get("qq_group")
-                    if g:
-                        userid = f"group:{g}"
+                userid = self._resolve_broadcast_target(
+                    targets,
+                    conf.config,
+                    private_delivery=bool(message.private_delivery),
+                )
             client = self.get_message_client(conf.name, message)
             if client:
                 self.record_delivery(message, conf, client.send_torrents_msg(

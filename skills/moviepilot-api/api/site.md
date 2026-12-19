@@ -10,12 +10,12 @@ Purpose: 使用完整认证与搜索设置创建一个站点。
 Identity scope: `admin`; required role: `system_admin`.
 - `path_params`: none
 - `query`: none
-- `body`: `apikey` (string|null): 站点接口访问密钥; `auth_refresh_interval` (integer|null): CD 站点认证令牌刷新间隔，单位为分钟; `auth_type` (string|null): 认证方式：cookie、api 或 auth; `cookie` (string|null): 站点登录凭据; `domain` (string|null): 用于匹配站点的主域名键; `downloader` (string|null): 下载器; `filter` (string|null): 过滤规则; `id` (integer|null): 记录标识; `is_active` (boolean|null; default `True`): 是否启用; `kind` (string|null): 站点类型：pt 表示 PT 站，cd 表示 CloudSaver 网盘资源站，ps 表示 PanSou 网盘搜索站; `limit_count` (integer|null): 流控统计窗口内允许的最大请求数；None 表示未配置; `limit_interval` (integer|null): 请求流控统计窗口长度，单位为秒；None 表示未配置; `limit_seconds` (integer|null): 相邻请求之间的最小间隔，单位为秒；None 表示未配置; `name` (string|null): 站点名称; `note` (JsonData-Input|null): 备注; `password` (string|null): AUTH 认证密码，仅写入不回显; `pri` (integer|null; default `0`): 站点搜索优先级，数值越小越靠前，默认 0; `proxy` (integer|null; default `0`): 是否使用代理; `public` (integer|null; default `0`): 是否公开站点; `render` (integer|null; default `0`): 是否使用浏览器渲染站点页面，0 表示关闭; `rss` (string|null): RSS地址; `timeout` (integer|null; default `15`): 单次站点请求的超时秒数，默认 15 秒; `token` (string|null): 认证令牌; `ua` (string|null): 站点请求使用的浏览器标识; `url` (string|null): 站点地址; `username` (string|null): AUTH 认证用户名
+- `body`: `apikey` (string|null): 站点接口访问密钥; `auth_refresh_interval` (integer|null): CD 站点认证令牌刷新间隔，单位为分钟; `auth_type` (string|null): 认证方式：cookie、api 或 auth; `cookie` (string|null): 站点登录凭据; `domain` (string|null): 用于匹配站点的主域名键; `downloader` (string|null): 下载器; `filter` (string|null): 过滤规则; `id` (integer|null): 记录标识; `is_active` (boolean|null; default `True`): 是否启用; `kind` (string|null): 站点类型：pt 表示 PT 站，cd 表示 CloudSaver 网盘资源站，ps 表示 PanSou 网盘搜索站，musicdock 表示 MusicDock 音乐站; `limit_count` (integer|null): 流控统计窗口内允许的最大请求数；None 表示未配置; `limit_interval` (integer|null): 请求流控统计窗口长度，单位为秒；None 表示未配置; `limit_seconds` (integer|null): 相邻请求之间的最小间隔，单位为秒；None 表示未配置; `name` (string|null): 站点名称; `note` (JsonData-Input|null): 备注; `password` (string|null): AUTH 认证密码，仅写入不回显; `pri` (integer|null; default `0`): 站点搜索优先级，数值越小越靠前，默认 0; `proxy` (integer|null; default `0`): 是否使用代理; `public` (integer|null; default `0`): 是否公开站点; `render` (integer|null; default `0`): 是否使用浏览器渲染站点页面，0 表示关闭; `rss` (string|null): RSS地址; `timeout` (integer|null; default `15`): 单次站点请求的超时秒数，默认 15 秒; `token` (string|null): 认证令牌; `ua` (string|null): 站点请求使用的浏览器标识; `url` (string|null): 站点地址; `username` (string|null): AUTH 认证用户名
 
 ### `site.auth.options`
 `GET /api/v1/site/auth`; policy effect: `safe_read`.
 Purpose: 列出站点账号认证提供方及所需输入定义。
-Identity scope: `bound_user`; required role: `user`.
+Identity scope: `admin`; required role: `system_admin`.
 - `path_params`: none
 - `query`: none
 - `body`: none
@@ -117,7 +117,7 @@ Purpose: 列出已选入 RSS 订阅处理的站点。
 Identity scope: `admin`; required role: `system_admin`.
 - `response`: `data` remains a list; omitting both `page` and `count` keeps the complete legacy result. `collection.result_count` reports the returned items and `collection.total_count` reports the exact pre-pagination total. For counts or summaries, send `page=1,count=1`, read `collection.total_count`, and do not fall back to a database query because the item preview was truncated.
 - `path_params`: none
-- `query`: `count` (integer|null): 旧版完整列表接口的可选每页条数；提供 page 或 count 即启用分页，此时省略 count 使用 50 条。; `page` (integer|null): 旧版完整列表接口的可选页码，从 1 开始；同时省略 page 和 count 时保留原有完整结果。
+- `query`: `count` (integer|null): 旧版完整列表接口的可选每页条数；提供 page 或 count 即启用分页，此时省略 count 使用 50 条。; `media_type` (string|null): 音乐订阅传 music，省略时沿用常规订阅范围; `page` (integer|null): 旧版完整列表接口的可选页码，从 1 开始；同时省略 page 和 count 时保留原有完整结果。
 - `body`: none
 
 ### `site.searchable`
@@ -169,7 +169,7 @@ Purpose: 更新一个已配置站点的完整设置。
 Identity scope: `admin`; required role: `system_admin`.
 - `path_params`: none
 - `query`: none
-- `body`: `apikey` (string|null): 站点接口访问密钥; `auth_refresh_interval` (integer|null): CD 站点认证令牌刷新间隔，单位为分钟; `auth_type` (string|null): 认证方式：cookie、api 或 auth; `cookie` (string|null): 站点登录凭据; `domain` (string|null): 用于匹配站点的主域名键; `downloader` (string|null): 下载器; `filter` (string|null): 过滤规则; `id` (integer|null): 记录标识; `is_active` (boolean|null; default `True`): 是否启用; `kind` (string|null): 站点类型：pt 表示 PT 站，cd 表示 CloudSaver 网盘资源站，ps 表示 PanSou 网盘搜索站; `limit_count` (integer|null): 流控统计窗口内允许的最大请求数；None 表示未配置; `limit_interval` (integer|null): 请求流控统计窗口长度，单位为秒；None 表示未配置; `limit_seconds` (integer|null): 相邻请求之间的最小间隔，单位为秒；None 表示未配置; `name` (string|null): 站点名称; `note` (JsonData-Input|null): 备注; `password` (string|null): AUTH 认证密码，仅写入不回显; `pri` (integer|null; default `0`): 站点搜索优先级，数值越小越靠前，默认 0; `proxy` (integer|null; default `0`): 是否使用代理; `public` (integer|null; default `0`): 是否公开站点; `render` (integer|null; default `0`): 是否使用浏览器渲染站点页面，0 表示关闭; `rss` (string|null): RSS地址; `timeout` (integer|null; default `15`): 单次站点请求的超时秒数，默认 15 秒; `token` (string|null): 认证令牌; `ua` (string|null): 站点请求使用的浏览器标识; `url` (string|null): 站点地址; `username` (string|null): AUTH 认证用户名
+- `body`: `apikey` (string|null): 站点接口访问密钥; `auth_refresh_interval` (integer|null): CD 站点认证令牌刷新间隔，单位为分钟; `auth_type` (string|null): 认证方式：cookie、api 或 auth; `cookie` (string|null): 站点登录凭据; `domain` (string|null): 用于匹配站点的主域名键; `downloader` (string|null): 下载器; `filter` (string|null): 过滤规则; `id` (integer|null): 记录标识; `is_active` (boolean|null; default `True`): 是否启用; `kind` (string|null): 站点类型：pt 表示 PT 站，cd 表示 CloudSaver 网盘资源站，ps 表示 PanSou 网盘搜索站，musicdock 表示 MusicDock 音乐站; `limit_count` (integer|null): 流控统计窗口内允许的最大请求数；None 表示未配置; `limit_interval` (integer|null): 请求流控统计窗口长度，单位为秒；None 表示未配置; `limit_seconds` (integer|null): 相邻请求之间的最小间隔，单位为秒；None 表示未配置; `name` (string|null): 站点名称; `note` (JsonData-Input|null): 备注; `password` (string|null): AUTH 认证密码，仅写入不回显; `pri` (integer|null; default `0`): 站点搜索优先级，数值越小越靠前，默认 0; `proxy` (integer|null; default `0`): 是否使用代理; `public` (integer|null; default `0`): 是否公开站点; `render` (integer|null; default `0`): 是否使用浏览器渲染站点页面，0 表示关闭; `rss` (string|null): RSS地址; `timeout` (integer|null; default `15`): 单次站点请求的超时秒数，默认 15 秒; `token` (string|null): 认证令牌; `ua` (string|null): 站点请求使用的浏览器标识; `url` (string|null): 站点地址; `username` (string|null): AUTH 认证用户名
 
 ### `site.userdata`
 `GET /api/v1/site/userdata/{site_id}`; policy effect: `safe_read`.
@@ -227,6 +227,7 @@ This category document is self-contained: the shared models below are included s
 - `countries` (array<string>|null): 标准国家或地区代码
 - `genre_keys` (array<string>|null): MoviePilot 规范化类型键
 - `genre_names` (array<string>|null): 数据源提供的类型名称
+- `keywords` (array<string>|null): 数据源提供的影视关键词或标签
 - `language` (string|null): 标准语言代码
 - `networks` (array<string>|null): 电视台或播出平台名称
 - `runtime` (integer|null): 影视时长，单位为分钟

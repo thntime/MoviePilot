@@ -4,6 +4,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+from threading import Lock
 from types import MappingProxyType
 from typing import Any, Callable, List, Mapping, Optional, Protocol, Tuple, Union, cast
 from urllib.parse import urljoin, urlsplit
@@ -38,6 +39,7 @@ from app.modules.indexer.spider.milkie import MilkieSpider
 from app.modules.indexer.spider.mtorrent import MTorrentSpider
 from app.modules.indexer.spider.piggo import PiggoSpider, media_search_params
 from app.modules.indexer.spider.rousi import RousiSpider
+from app.modules.indexer.spider.stageabove import StageAboveSpider
 from app.modules.indexer.spider.sunnypt import SunnyPTSpider
 from app.modules.indexer.spider.tnode import TNodeSpider
 from app.modules.indexer.spider.torrentleech import TorrentLeech
@@ -211,6 +213,7 @@ SPIDER_PARSER_CLASSES: dict[str, type[_PagedSpider]] = {
     "Piggo": PiggoSpider,
     "Milkie": MilkieSpider,
     "FluxTorrent": FluxTorrentSpider,
+    "StageAbove": StageAboveSpider,
 }
 
 # 旧资源的资料协议与搜索协议命名不同，别名只能在索引模块解释。
@@ -223,7 +226,7 @@ _DOMAIN_CONNECTION_PARSERS = {
 _DOMAIN_CONNECTION_SETTINGS = {"yemapt.org": {"legacy_cookie_test": True}}
 _CONNECTION_PROTOCOL_NAMES = frozenset(_DOMAIN_CONNECTION_PARSERS.values())
 _SPECIAL_SITE_DOMAINS = ("u2.dmhy.org", "pt.ecust.pp.ua", "pt.gtkpw.xyz", "pt.gtk.pw")
-_TORRENT_PATH_ADAPTERS = (MTorrentSpider, TTGDownloadAdapter, ColaPTSpider)
+_TORRENT_PATH_ADAPTERS = (MTorrentSpider, TTGDownloadAdapter, ColaPTSpider, StageAboveSpider)
 
 # 仅传递各专站搜索入口支持的参数，避免同步与异步调用契约分叉。
 _SPECIALIZED_SEARCH_ARGUMENTS = {
@@ -241,6 +244,7 @@ _SPECIALIZED_SEARCH_ARGUMENTS = {
     "RousiPro": ("keyword", "mtype", "cat", "page"),
     "Milkie": ("keyword", "mtype", "page"),
     "FluxTorrent": ("keyword", "page"),
+    "StageAbove": ("keyword", "mtype", "cat", "page"),
 }
 
 # 专站字幕入口支持的参数顺序，其余站点使用通用页面解析。
@@ -328,16 +332,27 @@ class IndexerModule(_ModuleBase):
     提供站点种子、字幕搜索及用户数据刷新，按站点类型选择对应解析器。
     """
 
-    _site_schemas: list[type[SiteParserBase]] = []
+    _site_schemas: list[type[SiteParserBase]] | None = None
+    _site_schemas_lock = Lock()
 
     def init_module(self) -> None:
         """
-        加载站点用户数据解析器。
+        为当前模块代际重置资料解析器目录。
         """
-        self._site_schemas = ModuleHelper.load(
-            'app.modules.indexer.parser',
-            filter_func=lambda _, obj: hasattr(obj, 'schema') and getattr(obj, 'schema') is not None)
-        pass
+        with self._site_schemas_lock:
+            self._site_schemas = None
+
+    def _get_site_schemas(self) -> list[type[SiteParserBase]]:
+        """
+        首次刷新用户资料时发现解析器，并让并发刷新共用同一份目录。
+        """
+        with self._site_schemas_lock:
+            if self._site_schemas is None:
+                self._site_schemas = ModuleHelper.load(
+                    'app.modules.indexer.parser',
+                    filter_func=lambda _, obj: getattr(obj, 'schema', None) is not None,
+                )
+            return self._site_schemas
 
     @staticmethod
     def get_name() -> str:
@@ -616,9 +631,16 @@ class IndexerModule(_ModuleBase):
             parser_class = SPIDER_PARSER_CLASSES.get(parser_name)
             if parser_class is not None and callable(getattr(parser_class, "test_connection", None)):
                 current_site = {**site, **_DOMAIN_CONNECTION_SETTINGS.get(domain, {})}
-                test_connection = getattr(parser_class(current_site), "test_connection")
+                spider = parser_class(current_site)
+                test_connection = getattr(spider, "test_connection")
                 success, message = cast(Tuple[bool, str], test_connection())
-                return SiteConnectionResult(supported=True, success=success, message=message)
+                cookie_verified = bool(getattr(spider, "test_connection_verifies_cookie", False))
+                return SiteConnectionResult(
+                    supported=True,
+                    success=success,
+                    message=message,
+                    cookie_verified=cookie_verified,
+                )
             if parser_name in _CONNECTION_PROTOCOL_NAMES:
                 return SiteConnectionResult(supported=True, message="站点适配器未提供连接检测能力")
         return SiteConnectionResult(supported=False)
@@ -1303,6 +1325,7 @@ class IndexerModule(_ModuleBase):
         :param site: 站点
         :return: 用户数据
         """
+        site_schemas = self._get_site_schemas()
 
         def __get_site_obj(schema_value: Optional[str] = None) -> Optional[SiteParserBase]:
             """
@@ -1311,7 +1334,7 @@ class IndexerModule(_ModuleBase):
             :param schema_value: 指定 schema, 默认取站点声明的 schema
             """
             schema_value = schema_value or site.get("schema")
-            for site_schema in self._site_schemas:
+            for site_schema in site_schemas:
                 if site_schema.schema and site_schema.schema.value == schema_value:
                     site_url = cast(str, site.get("url"))
                     userdata_path = str(site.get("userdata_path") or "").strip()
@@ -1350,7 +1373,7 @@ class IndexerModule(_ModuleBase):
             # 兼容资源文件 schema 标注错误/变种站点的场景
             if not site_obj.userid and not site.get("public") and getattr(site_obj, "allow_schema_fallback", True):
                 tried = {site.get("schema")}
-                for site_schema in self._site_schemas:
+                for site_schema in site_schemas:
                     if (
                         not site_schema.schema
                         or site_schema.schema.value in tried

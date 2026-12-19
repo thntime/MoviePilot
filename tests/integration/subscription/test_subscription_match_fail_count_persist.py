@@ -3,11 +3,14 @@
 """
 
 import copy
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
 import app.chain.subscribe.match as match_module
+from app.application.subscription.contract import SubscriptionSnapshot
+from app.application.subscription.observability import MatchExecutionSummary
 from app.chain.subscribe.match import SubscribeMatchOwner, _prepare_match_torrents
 from app.chain.torrents import TorrentsChain
 from app.domain.context import Context, MediaInfo, TorrentInfo
@@ -37,9 +40,12 @@ def snapshot_chain(monkeypatch):
     chain = object.__new__(TorrentsChain)
     chain._cache_type = lambda stype=None: "rss"
     chain._cache_file_pair = lambda stype: ("video.dat", "music.dat")
-    chain._ensure_context_compatibility = lambda cache, stype=None: None
-    chain.load_cache = Mock(side_effect=lambda filename: copy.deepcopy(store.get(filename)))
-    chain.save_cache = Mock(side_effect=lambda data, filename, **_kw: store.__setitem__(filename, copy.deepcopy(data)))
+    chain._spider_file = "video.dat"
+    chain.filecache = SimpleNamespace(
+        get=lambda filename: chain._encode_cache(filename, store[filename]) if filename in store else None,
+        set=lambda filename, data: store.__setitem__(filename, chain._decode_cache(filename, data)),
+    )
+    chain.save_cache = Mock(wraps=chain.save_cache)
     return chain, store
 
 
@@ -95,7 +101,8 @@ def test_persist_skips_changed_titles_music_and_noop(snapshot_chain):
     chain.save_cache.assert_not_called()
 
 
-def test_three_refresh_rounds_reach_the_skip_limit(monkeypatch, snapshot_chain):
+@pytest.mark.parametrize('packed', [False, True])
+def test_three_refresh_rounds_reach_the_skip_limit(monkeypatch, snapshot_chain, packed):
     """
     多轮刷新各自从快照重新读取候选时，失败次数持续累计，第 3 轮后不再请求识别源。
     """
@@ -106,8 +113,18 @@ def test_three_refresh_rounds_reach_the_skip_limit(monkeypatch, snapshot_chain):
     monkeypatch.setattr("app.chain.torrents.TorrentsChain", Mock(return_value=chain))
     owner = object.__new__(SubscribeMatchOwner)
 
+    subscribe = SubscriptionSnapshot(id=1, name="需要识别的订阅", type=MediaType.TV.value, state="R")
     for _ in range(4):
-        owner._prepare_match_torrents(copy.deepcopy(store["video.dat"]))
+        current = copy.deepcopy(store["video.dat"])
+        if packed:
+            summary = MatchExecutionSummary()
+            candidates = owner._prepare_match_sites(current.items(), [subscribe], summary)
+            assert summary.candidate_count == summary.site_count == 1
+            assert candidates["site.test"][0].unpack().media_recognize_fail_count == (
+                store["video.dat"]["site.test"][0].media_recognize_fail_count
+            )
+        else:
+            owner._prepare_match_torrents(current)
 
     assert recognize.call_count == 2
     assert store["video.dat"]["site.test"][0].media_recognize_fail_count == 3

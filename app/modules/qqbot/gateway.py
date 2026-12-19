@@ -17,6 +17,90 @@ from app.runtime.log import logger
 # QQ 开放平台规定第 25 位订阅群聊与单聊事件。
 INTENT_GROUP_AND_C2C = 1 << 25
 
+# 心跳 ACK 是连接存活的唯一判据；丢包或 NAT 超时后 send 仍可能成功，必须由看门狗兜底。
+HEARTBEAT_ACK_TIMEOUT_MULTIPLIER = 1.5
+HEARTBEAT_ACK_TIMEOUT_GRACE_SECONDS = 5.0
+# 看门狗每秒检查一次；心跳间隔更短时按间隔唤醒，避免改变发送节奏。
+HEARTBEAT_WATCHDOG_INTERVAL_SECONDS = 1.0
+# 智能体交互选项回调前缀提取模式，单聊与群聊消息共用。
+_CHOICE_CALLBACK_PATTERN = re.compile(
+    r"(agent_interaction:choice:[\w\-]+:\d+|agent_choice:[\w\-]+:\d+)"
+)
+
+
+def _send_heartbeat_or_close(
+    ws: websocket.WebSocketApp,
+    config_name: str,
+    sequence: Optional[int],
+) -> bool:
+    """
+    向当前连接发送心跳帧，发送失败时主动关闭半开连接以触发外层重连。
+
+    :param ws: 当前活动的 WebSocket 连接
+    :param config_name: 配置名称，用于日志标识
+    :param sequence: 最近收到的网关序号
+    :return: 发送成功返回 True，发送异常并关闭连接返回 False
+    """
+    try:
+        ws.send(json.dumps({"op": 1, "d": sequence}))
+        logger.debug(f"[QQ Gateway:{config_name}] Heartbeat sent, seq={sequence}")
+        return True
+    except Exception as err:
+        # send 失败代表链路已不可写，仅记录日志会让外层继续等待一个死连接。
+        logger.warning(
+            f"[QQ Gateway:{config_name}] Heartbeat send failed: {err}, "
+            "closing connection"
+        )
+        ws.close()
+        return False
+
+
+def _dispatch_gateway_chat_event(
+    event_type: str,
+    data: dict[str, object],
+    on_message_fn: Callable[[dict[str, object]], None],
+    *,
+    receive_group_context: bool = False,
+) -> None:
+    """
+    将单聊或群聊网关事件规整为统一消息载荷并交给上层回调。
+
+    群全量事件与原有交互事件共用 Intent，是否使用全量事件由当前 QQ 连接决定。
+
+    :param event_type: QQ 单聊、群 @ 或群全量消息事件
+    :param data: 网关事件正文
+    :param on_message_fn: 上层消息处理回调
+    :param receive_group_context: 当前 QQ 连接是否接收全量群消息
+    """
+    if event_type == "GROUP_MESSAGE_CREATE" and not receive_group_context:
+        return
+    raw_author = data.get("author")
+    author = raw_author if isinstance(raw_author, dict) else {}
+    raw_content = data.get("content")
+    content = raw_content.strip() if isinstance(raw_content, str) else ""
+    match = _CHOICE_CALLBACK_PATTERN.search(content) if event_type != "GROUP_MESSAGE_CREATE" else None
+    if match:
+        content = f"CALLBACK:{match.group(1)}"
+    if event_type != "GROUP_MESSAGE_CREATE" and not content and not data.get("attachments"):
+        return
+    if event_type == "C2C_MESSAGE_CREATE":
+        payload_author = {"user_openid": author.get("user_openid", "")}
+        extra: dict[str, object] = {}
+    else:
+        payload_author = {"member_openid": author.get("member_openid", "")}
+        extra = {"group_openid": data.get("group_openid", "")}
+        if event_type == "GROUP_MESSAGE_CREATE":
+            payload_author["bot"] = author.get("bot", False)
+    on_message_fn({
+        **data,
+        "type": event_type,
+        "content": content,
+        "author": payload_author,
+        "id": data.get("id", ""),
+        **extra,
+        "timestamp": data.get("timestamp", ""),
+    })
+
 
 def run_gateway(
     app_id: str,
@@ -27,6 +111,8 @@ def run_gateway(
     on_message_fn: Callable[[dict[str, object]], None],
     stop_event: threading.Event,
     ws_holder: List[websocket.WebSocketApp],
+    *,
+    receive_group_context: bool = False,
 ) -> None:
     """
     在后台线程中运行 Gateway WebSocket 连接。
@@ -39,8 +125,10 @@ def run_gateway(
     :param on_message_fn: 收到消息时的回调 (payload_dict) -> None
     :param stop_event: 停止事件，set 时退出循环
     :param ws_holder: 调用方持有的单元素列表，存放当前 WebSocketApp，供 stop() 时 close 以打断 run_forever
+    :param receive_group_context: 是否分发全量群消息，使用原有 GROUP_AND_C2C Intent
     """
     last_seq: Optional[int] = None
+    last_ack_at = 0.0
     attempt = 0
     heartbeat_thread: Optional[threading.Thread] = None
     heartbeat_stop_event: Optional[threading.Event] = None
@@ -55,11 +143,23 @@ def run_gateway(
         ws: websocket.WebSocketApp,
     ) -> None:
         """
-        在当前连接代次 内串行发送心跳，停止后不再派生新线程。
+        在当前连接代次内发送心跳，并监视 ACK 超时。
+
+        发送节奏仍由 heartbeat_interval 决定；看门狗按秒级粒度检查最近一次
+        Hello/ACK 的时间，连接处于半开状态时主动关闭以触发外层重连。
+
+        :param generation_epoch: 心跳线程所属连接代次
+        :param generation_stop_event: 当前代次的停止事件
+        :param interval_seconds: 服务端下发的心跳间隔（秒）
+        :param ws: 当前连接，超时或发送失败时会被关闭
+        :return: 无返回值
         """
-        while not generation_stop_event.wait(interval_seconds):
+        wait_seconds = min(HEARTBEAT_WATCHDOG_INTERVAL_SECONDS, interval_seconds)
+        next_heartbeat_at = time.monotonic() + interval_seconds
+        while not generation_stop_event.wait(wait_seconds):
             if stop_event.is_set():
                 return
+            now = time.monotonic()
             with heartbeat_state_lock:
                 if (
                     generation_epoch != heartbeat_epoch
@@ -67,14 +167,37 @@ def run_gateway(
                 ):
                     return
                 sequence = last_seq
-            try:
-                payload = {"op": 1, "d": sequence}
-                ws.send(json.dumps(payload))
-                logger.debug(
-                    f"[QQ Gateway:{config_name}] Heartbeat sent, seq={sequence}"
+                ack_age = now - last_ack_at
+            ack_timeout = (
+                interval_seconds * HEARTBEAT_ACK_TIMEOUT_MULTIPLIER
+                + HEARTBEAT_ACK_TIMEOUT_GRACE_SECONDS
+            )
+            if ack_age > ack_timeout:
+                logger.warning(
+                    f"[QQ Gateway:{config_name}] Heartbeat ACK timeout after "
+                    f"{ack_age:.1f}s, closing connection"
                 )
-            except Exception as err:
-                logger.debug(f"[QQ Gateway:{config_name}] Heartbeat error: {err}")
+                ws.close()
+                return
+            if now < next_heartbeat_at:
+                continue
+            if not _send_heartbeat_or_close(ws, config_name, sequence):
+                return
+            next_heartbeat_at = now + interval_seconds
+
+    def refresh_heartbeat_ack(ws: websocket.WebSocketApp) -> None:
+        """
+        用当前连接的 Hello 或心跳 ACK 刷新存活时间。
+
+        只接受 ws_holder 中的当前连接，避免旧连接迟到的 ACK 延长新连接的看门狗期限。
+
+        :param ws: 收到 Hello 或 ACK 的连接
+        :return: 无返回值
+        """
+        nonlocal last_ack_at
+        with heartbeat_state_lock:
+            if ws_holder and ws_holder[0] is ws:
+                last_ack_at = time.monotonic()
 
     def invalidate_heartbeat_generation() -> tuple[Optional[threading.Thread], int]:
         """
@@ -189,6 +312,8 @@ def run_gateway(
         if op == 10:
             heartbeat_interval_ms = d.get("heartbeat_interval", 30000)
             logger.info(f"[QQ Gateway:{config_name}] Hello received, heartbeat_interval={heartbeat_interval_ms}")
+            # Hello 建立初始存活基准，等待首个心跳 ACK 继续续期。
+            refresh_heartbeat_ack(ws)
 
             # 每次连接重新认证，不恢复上一次会话。
             identify = {
@@ -204,6 +329,10 @@ def run_gateway(
 
             start_heartbeat(ws, heartbeat_interval_ms)
 
+        elif op == 11:
+            # 心跳 ACK 无业务数据，只用于续期连接存活时间。
+            refresh_heartbeat_ack(ws)
+
         elif op == 0:
             if t == "READY":
                 attempt = 0
@@ -212,42 +341,8 @@ def run_gateway(
             elif t == "RESUMED":
                 attempt = 0
                 logger.info(f"[QQ Gateway:{config_name}] 连接成功 Session resumed")
-            elif t == "C2C_MESSAGE_CREATE":
-                author = d.get("author", {})
-                user_openid = author.get("user_openid", "")
-                content = d.get("content", "").strip()
-                match = re.search(r'(agent_interaction:choice:[\w\-]+:\d+|agent_choice:[\w\-]+:\d+)', content)
-                if match:
-                    content = f"CALLBACK:{match.group(1)}"
-                msg_id = d.get("id", "")
-                if content or d.get("attachments"):
-                    on_message_fn({
-                        **d,
-                        "type": "C2C_MESSAGE_CREATE",
-                        "content": content,
-                        "author": {"user_openid": user_openid},
-                        "id": msg_id,
-                        "timestamp": d.get("timestamp", ""),
-                    })
-            elif t == "GROUP_AT_MESSAGE_CREATE":
-                author = d.get("author", {})
-                member_openid = author.get("member_openid", "")
-                group_openid = d.get("group_openid", "")
-                content = d.get("content", "").strip()
-                match = re.search(r'(agent_interaction:choice:[\w\-]+:\d+|agent_choice:[\w\-]+:\d+)', content)
-                if match:
-                    content = f"CALLBACK:{match.group(1)}"
-                msg_id = d.get("id", "")
-                if content or d.get("attachments"):
-                    on_message_fn({
-                        **d,
-                        "type": "GROUP_AT_MESSAGE_CREATE",
-                        "content": content,
-                        "author": {"member_openid": member_openid},
-                        "id": msg_id,
-                        "group_openid": group_openid,
-                        "timestamp": d.get("timestamp", ""),
-                    })
+            elif t in ("C2C_MESSAGE_CREATE", "GROUP_AT_MESSAGE_CREATE", "GROUP_MESSAGE_CREATE"):
+                _dispatch_gateway_chat_event(t, d, on_message_fn, receive_group_context=receive_group_context)
 
         elif op == 7:
             logger.info(f"[QQ Gateway:{config_name}] Reconnect requested")
@@ -306,8 +401,9 @@ def run_gateway(
                     on_close=on_ws_close,
                 )
                 with heartbeat_state_lock:
-                    # 当前每次都重新认证，不能携带上一会话的心跳序号。
+                    # 当前每次都重新认证，不能携带上一会话的心跳序号与确认时间。
                     last_seq = None
+                    last_ack_at = 0.0
                     ws_holder.clear()
                     ws_holder.append(ws)
 

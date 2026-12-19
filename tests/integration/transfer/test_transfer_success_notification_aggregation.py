@@ -10,12 +10,13 @@ from unittest.mock import Mock
 import pytest
 
 from app.application.configuration import ChainRuntimeConfig
+from app.application.messaging.message import MessageTemplateHelper, TemplateHelper
 from app.application.transfer.execution import TransferExecutionCheckpoint, TransferSettlementResult
 from app.application.transfer.jobs import JobManager
 from app.application.transfer.models import TransferTask
 from app.application.transfer.notifications import (
     TransferNotificationAggregator,
-    TransferSuccessNotification,
+    TransferSuccessNotificationAggregator,
     build_transfer_success_group_key,
 )
 from app.chain.transfer.facade import TransferChain
@@ -25,6 +26,7 @@ from app.domain.metainfo import MetaInfo
 from app.runtime.config import ConfigModel
 from app.runtime.loop import main_loop_registry
 from app.schemas.file import FileItem
+from app.schemas.notification import NotificationTemplate
 from app.schemas.transfer import TransferInfo
 from app.schemas.types import ContentType, EventType, MediaType, MessageType, SystemConfigKey
 from tests.support.transfer.files import make_transfer_chain
@@ -111,7 +113,7 @@ def chain():
         lyrics_extensions=(".lrc",),
         history_url="https://example.test/history",
     )
-    owner.success_notification_aggregator = TransferNotificationAggregator[TransferSuccessNotification]()
+    owner.success_notification_aggregator = TransferSuccessNotificationAggregator()
     owner.post_message = Mock()
     owner._scrape_batches = {}
     owner._audio_exts = [".flac"]
@@ -130,21 +132,78 @@ def test_success_notification_aggregation_defaults_on():
     assert ConfigModel.model_fields["TRANSFER_SUCCESS_NOTIFICATION_AGGREGATION"].default is True
 
 
-@pytest.mark.parametrize("change", ["username", "download_hash", "downloader", "destination", "storage"])
-def test_success_group_isolates_source_destination_and_user(change):
+@pytest.mark.parametrize("change", ["username", "destination", "storage", "season"])
+def test_success_group_isolates_user_destination_storage_and_season(change):
     """
-    不同用户、种子、下载器、目标或存储不能混入同一通知。
+    不同用户、目标、存储或季不能混入同一通知。
     """
     first, second = _task(), _task(2)
+    first.meta, second.meta = MetaInfo("Show S01E01"), MetaInfo("Show S02E01")
+    first.mediainfo = MediaInfo(
+        title="Show", year="2026", type=MediaType.TV,
+        media_source="themoviedb", media_id="100",
+    )
+    second.mediainfo = MediaInfo(
+        title="Show", year="2026", type=MediaType.TV,
+        media_source="themoviedb", media_id="100",
+    )
     result = _result()
     modified = _result(2)
     if change == "destination":
         modified.target_diritem.path = "/library/Other Album"
     elif change == "storage":
         modified.target_diritem.storage = "smb"
+    elif change == "season":
+        second.meta = MetaInfo("Show S03E01")
     else:
         setattr(second, change, "other")
     assert build_transfer_success_group_key(first, result) != build_transfer_success_group_key(second, modified)
+
+
+def test_success_group_merges_same_season_across_seed_hashes():
+    """
+    同剧同季不同种子应共享成功分组键，与失败通知聚合口径一致。
+    """
+    first, second = _task(), _task(2)
+    first.meta = MetaInfo("Show S01E01")
+    second.meta = MetaInfo("Show S01E02")
+    first.mediainfo = MediaInfo(title="Show", year="2026", type=MediaType.TV, media_source="themoviedb", media_id="100")
+    second.mediainfo = MediaInfo(title="Show", year="2026", type=MediaType.TV, media_source="themoviedb", media_id="100")
+    first.download_hash = "hash-a"
+    second.download_hash = "hash-b"
+    assert build_transfer_success_group_key(first, _result()) == build_transfer_success_group_key(second, _result(2))
+
+
+def test_success_group_merges_music_tracks_with_same_album_identity():
+    """
+    同一专辑的不同录音应共享成功分组键，避免拆成逐曲通知。
+    """
+    first, second = _task(), _task(2)
+    first.mediainfo.album_id = "release-group-1"
+    second.mediainfo.album_id = "release-group-1"
+    first.download_hash = "hash-a"
+    second.download_hash = "hash-b"
+    assert build_transfer_success_group_key(first, _result()) == build_transfer_success_group_key(second, _result(2))
+
+
+def test_success_group_falls_back_to_download_hash_without_media_identity():
+    """
+    无媒体身份时仍按下载来源隔离。
+    """
+    first, second = _task(), _task(2)
+    first.mediainfo = MediaInfo(title="Show", year="2026", type=MediaType.TV)
+    second.mediainfo = MediaInfo(title="Show", year="2026", type=MediaType.TV)
+    first.download_hash = "hash-a"
+    second.download_hash = "hash-b"
+    assert build_transfer_success_group_key(first, _result()) != build_transfer_success_group_key(second, _result(2))
+
+
+def test_success_notification_aggregator_uses_longer_debounce_window():
+    """
+    成功通知静默窗口应覆盖追剧逐集种子陆续到达的分钟级间隔。
+    """
+    assert TransferSuccessNotificationAggregator.NOTIFICATION_DEBOUNCE_SECONDS == 600
+    assert TransferNotificationAggregator.NOTIFICATION_DEBOUNCE_SECONDS == 30
 
 
 def test_all_74_slow_tracks_wait_for_batch_and_send_once(chain):
@@ -255,14 +314,27 @@ def test_single_file_workflow_notification_policy(chain, monkeypatch, manual, so
     owner._finish_scrape_batch_task(queued[0])
     if not manual and source_type == "file":
         owner.post_message.assert_not_called()
-        loop.advance(30)
+        loop.advance(600)
     owner.post_message.assert_called_once()
     assert not owner._scrape_batches
 
 
-def test_monitor_episode_batches_merge_after_last_completion(chain, monkeypatch):
+@pytest.fixture
+def dispatched(chain, monkeypatch):
     """
-    13 个间隔十秒的单文件批次只在末集静默三十秒后发一条季集汇总。
+    用正式发送入口渲染默认模板，在路由边界截获结果，避免读写全局配置和缓存。
+    """
+    monkeypatch.setattr(MessageTemplateHelper, "_get_template", lambda _message: NotificationTemplate())
+    monkeypatch.setattr(TemplateHelper(), "cache", {})
+    chain.messageoper = Mock()
+    chain._dispatch_notification_steps = Mock()
+    chain.post_message.side_effect = TransferChain.post_message.__get__(chain)
+    return chain._dispatch_notification_steps
+
+
+def test_monitor_episode_batches_merge_after_last_completion(chain, monkeypatch, dispatched):
+    """
+    13 个间隔十秒的单文件批次只在末集静默十分钟后发一条季集汇总。
     """
     loop = _Loop()
     monkeypatch.setattr(type(main_loop_registry), "current", property(lambda _self: loop))
@@ -281,12 +353,13 @@ def test_monitor_episode_batches_merge_after_last_completion(chain, monkeypatch)
         chain._finish_scrape_batch_task(task)
         chain.post_message.assert_not_called()
     assert len(set(batch_ids)) == 13
-    loop.advance(29)
+    loop.advance(599)
     chain.post_message.assert_not_called()
     loop.advance(1)
     chain.post_message.assert_called_once()
     context = chain.post_message.call_args.kwargs
-    assert context["season_episode"] == "S01 E01-E13"
+    rendered = dispatched.call_args.args[0]
+    assert rendered.title == "Show (2026) S01 E01-E13 已入库"
     assert context["transferinfo"].file_count == 13
     assert context["transferinfo"].total_size == 1300
     assert chain.post_message.call_args.args[0].title is None
@@ -404,7 +477,7 @@ def test_movie_batch_uses_same_success_aggregation(chain):
     assert chain.post_message.call_count == 1
 
 
-def test_television_batch_retains_season_episode_range(chain):
+def test_television_batch_retains_season_episode_range(chain, dispatched):
     """
     影视汇总保留季集范围，不把不同季混合。
     """
@@ -416,7 +489,8 @@ def test_television_batch_retains_season_episode_range(chain):
     chain.success_notification_aggregator.release_batch("batch")
     message = chain.post_message.call_args.args[0]
     assert message.title is None and message.text is None
-    assert chain.post_message.call_args.kwargs["season_episode"] == "S01 E01-E02"
+    rendered = dispatched.call_args.args[0]
+    assert rendered.title == "Show (2026) S01 E01-E02 已入库"
 
 
 def test_mixed_outcomes_preserve_each_history_event_and_only_count_success(chain, monkeypatch):
@@ -525,7 +599,7 @@ def test_success_notifications_render_configured_template(chain, monkeypatch, me
     chain._close_scrape_batch("batch")
     if debounce:
         chain._dispatch_notification_steps.assert_not_called()
-        loop.advance(30)
+        loop.advance(600)
 
     chain._dispatch_notification_steps.assert_called_once()
     message = chain._dispatch_notification_steps.call_args.args[0]
@@ -684,8 +758,9 @@ def test_bluray_directory_transfer_reports_real_size_in_aggregated_notification(
     assert message.text == "共3个文件，大小：2.0K"
 
 
+@pytest.mark.parametrize("television", [False, True])
 def test_non_aggregated_notification_preserves_directory_total_size_when_jobview_zero(
-    chain, monkeypatch,
+    chain, monkeypatch, dispatched, television,
 ):
     """
     关闭成功通知聚合且源目录无法再统计大小时，结算通知保留执行结果累计的字节数。
@@ -705,8 +780,8 @@ def test_non_aggregated_notification_preserves_directory_total_size_when_jobview
     monkeypatch.setattr("app.chain.transfer.settlement.clear_transfer_failures", Mock())
 
     root = FileItem(storage="alist", path="/downloads/Odyssey.2026", name="Odyssey.2026", type="dir")
-    meta = MetaInfo("The.Odyssey.2026.2160p.UHD.Blu-ray")
-    mediainfo = MediaInfo(title="奥德赛", year="2026", type=MediaType.MOVIE, tmdb_id=99999)
+    meta = MetaInfo("Show.S02E03" if television else "The.Odyssey.2026.2160p.UHD.Blu-ray")
+    mediainfo = MediaInfo(title="奥德赛", year="2026", type=MediaType.TV if television else MediaType.MOVIE, tmdb_id=99999)
     task = TransferTask(
         fileitem=root,
         meta=meta,
@@ -737,3 +812,6 @@ def test_non_aggregated_notification_preserves_directory_total_size_when_jobview
 
     chain.post_message.assert_called_once()
     assert chain.post_message.call_args.kwargs["transferinfo"].total_size == 4096
+    rendered = dispatched.call_args.args[0]
+    assert rendered.title == ("奥德赛 (2026) S02 E03 已入库" if television else "奥德赛 (2026) 已入库")
+    assert "大小：4.0K" in rendered.text

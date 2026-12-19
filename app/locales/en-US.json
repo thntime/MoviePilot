@@ -338,6 +338,8 @@
     "未找到媒体服务器字幕": "Media server subtitle was not found",
     "未找到章节缩略图": "Chapter thumbnail was not found",
     "媒体服务器浏览请求失败": "Media server browse request failed",
+    "媒体服务器索引请求失败": "Media server alphabet index request failed",
+    "媒体服务器未提供名称索引": "Media server alphabet index is unavailable",
     "未找到媒体服务器条目详情": "Media server item details were not found",
     "媒体服务器季列表查询失败": "Failed to query media server seasons",
     "媒体服务器分集列表查询失败": "Failed to query media server episodes",
@@ -736,6 +738,9 @@
     "请登录 MoviePilot 网页账号生成关联码": "Sign in to a MoviePilot web account to generate a linking code",
     "请登录 MoviePilot 网页账号管理个人 MCP API 密钥": "Sign in to a MoviePilot web account to manage personal MCP API keys",
     "请使用 MoviePilot 系统管理员账号管理用户 MCP API 密钥": "Use a MoviePilot system administrator account to manage user MCP API keys",
+    "请使用 MoviePilot 系统管理员网页登录会话查看 MCP 审计日志，不支持 API_TOKEN 访问": "Sign in with a MoviePilot system administrator web session to view MCP audit logs; API_TOKEN access is not supported",
+    "请使用 MoviePilot 系统管理员网页账号查看 MCP 审计日志": "Use a MoviePilot system administrator web account to view MCP audit logs",
+    "since 必须是有效的 ISO-8601 时间戳": "since must be a valid ISO-8601 timestamp",
     "MCP 请求来源不受信任": "Untrusted MCP request origin",
     "个人 MCP API 密钥请求过于频繁，请稍后重试": "Personal MCP API key rate limit exceeded, please retry later",
     "渠道授权服务尚未就绪": "The channel authorization service is not ready",
@@ -797,7 +802,8 @@
     "整理存储身份快照版本无效": "Invalid storage identity snapshot version",
     "整理存储身份快照必须包含字符串映射": "The storage identity snapshot must contain string mappings",
     "整理存储身份快照的身份与类型不完整": "The storage identity snapshot has incomplete identity and type mappings",
-    "整理存储身份快照的首项或提供方关系无效": "The storage identity snapshot has an invalid primary instance or provider mapping"
+    "整理存储身份快照的首项或提供方关系无效": "The storage identity snapshot has an invalid primary instance or provider mapping",
+    "获取 Release 列表失败，请稍后重试": "Failed to get the Release list. Try again later"
   },
   "message_patterns": [
     {

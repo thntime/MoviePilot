@@ -7027,6 +7027,30 @@
       "timeout_policy": "caller_budget",
       "version": 1
     },
+    "mediaserver_browse_names": {
+      "aggregation": "first_non_empty",
+      "error_policy": "isolate_provider",
+      "execution": "sync_or_async",
+      "family": "media-server",
+      "input_contract": "MediaServerBrowseIndexQuery",
+      "optional_parameters": [
+        "remote_user_id",
+        "user_token",
+        "username"
+      ],
+      "plugin_short_circuit": true,
+      "public_to_plugins": false,
+      "required_parameters": [
+        "query",
+        "server"
+      ],
+      "result_contract": "Iterable[list[MediaServerBrowseName]] | None",
+      "result_shape": "any",
+      "supports_async": true,
+      "supports_sync": true,
+      "timeout_policy": "caller_budget",
+      "version": 1
+    },
     "mediaserver_chapter_image_url": {
       "aggregation": "first_non_empty",
       "error_policy": "isolate_provider",
@@ -7326,6 +7350,25 @@
       ],
       "result_contract": "list[MediaServerPlayItem]",
       "result_shape": "list",
+      "supports_async": true,
+      "supports_sync": true,
+      "timeout_policy": "caller_budget",
+      "version": 1
+    },
+    "mediaserver_refresh_items": {
+      "aggregation": "fan_out",
+      "error_policy": "isolate_provider",
+      "execution": "sync_or_async",
+      "family": "media-server",
+      "input_contract": "MediaServerRefreshRequest",
+      "optional_parameters": [],
+      "plugin_short_circuit": false,
+      "public_to_plugins": false,
+      "required_parameters": [
+        "items"
+      ],
+      "result_contract": "None",
+      "result_shape": "any",
       "supports_async": true,
       "supports_sync": true,
       "timeout_policy": "caller_budget",
@@ -9373,7 +9416,7 @@
     }
   },
   "run_module": {
-    "call_count": 281,
+    "call_count": 284,
     "dynamic_call_count": 1,
     "dynamic_calls": [
       {
@@ -9382,7 +9425,7 @@
         "mode": "sync"
       }
     ],
-    "method_count": 232,
+    "method_count": 234,
     "methods": {
       "anilist_credits": [
         {
@@ -10371,6 +10414,13 @@
       "mediaserver_browse_items": [
         {
           "caller": "app.chain.mediaserver",
+          "count": 2,
+          "mode": "sync"
+        }
+      ],
+      "mediaserver_browse_names": [
+        {
+          "caller": "app.chain.mediaserver",
           "count": 1,
           "mode": "sync"
         }
@@ -10464,6 +10514,13 @@
           "caller": "app.chain.mediaserver",
           "count": 1,
           "mode": "sync"
+        }
+      ],
+      "mediaserver_refresh_items": [
+        {
+          "caller": "app.chain.scraping",
+          "count": 1,
+          "mode": "async"
         }
       ],
       "mediaserver_report_progress": [
@@ -11909,6 +11966,43 @@
         "kind": "import",
         "name": "WebUtils",
         "target": "app.adapters.external.location.WebUtils"
+      }
+    ],
+    "app.sdk.notification": [
+      {
+        "kind": "import",
+        "name": "ContentType",
+        "target": "app.schemas.types.ContentType"
+      },
+      {
+        "kind": "import",
+        "name": "NotificationBlock",
+        "target": "app.schemas.message.NotificationBlock"
+      },
+      {
+        "kind": "import",
+        "name": "NotificationContent",
+        "target": "app.schemas.message.NotificationContent"
+      },
+      {
+        "kind": "import",
+        "name": "NotificationField",
+        "target": "app.schemas.message.NotificationField"
+      },
+      {
+        "kind": "import",
+        "name": "NotificationLink",
+        "target": "app.schemas.message.NotificationLink"
+      },
+      {
+        "kind": "import",
+        "name": "PluginNotificationSample",
+        "target": "app.schemas.message.PluginNotificationSample"
+      },
+      {
+        "kind": "import",
+        "name": "PluginNotificationType",
+        "target": "app.schemas.message.PluginNotificationType"
       }
     ],
     "app.sdk.queries": [

@@ -27,8 +27,7 @@ from app.application.transfer.execution import (
 )
 from app.application.transfer.jobs import JobId
 from app.application.transfer.notifications import (
-    TransferNotificationAggregator,
-    TransferSuccessNotification,
+    TransferSuccessNotificationAggregator,
 )
 from app.application.transfer.workflow import (
     JobManager,
@@ -52,7 +51,7 @@ from app.runtime.stop import runtime_stop_state
 from app.schemas.file import FileItem
 from app.schemas.system import TransferDirectoryConf
 from app.schemas.tmdb import TmdbEpisode
-from app.schemas.transfer import DownloaderTorrent, TransferInfo, TransferJob, TransferQueueItemData
+from app.schemas.transfer import DownloaderTorrent, EpisodeFormat, TransferInfo, TransferJob, TransferQueueItemData
 from app.schemas.types import (
     MediaSource,
     MediaType,
@@ -124,7 +123,7 @@ class TransferQueueOwner(_TransferOwnerBase):
         self.jobview = JobManager()
         # 整理失败通知聚合器
         self.failure_notification_aggregator = TransferFailureNotificationAggregator()
-        self.success_notification_aggregator = TransferNotificationAggregator[TransferSuccessNotification]()
+        self.success_notification_aggregator = TransferSuccessNotificationAggregator()
         # 持久准入仓库先于内存入队保存任务，进程退出后仍可恢复。
         self._transfer_admissions = self.transfer_admission_repository
         self._transfer_executions = self.transfer_execution_repository
@@ -1274,6 +1273,15 @@ class TransferQueueOwner(_TransferOwnerBase):
             "library_category_folder": options.get("library_category_folder"),
             "downloader": options.get("downloader"),
             "download_hash": options.get("download_hash"),
+            "epformat": EpisodeFormat(
+                format=cast(Optional[str], options.get("episode_format")),
+                detail=cast(Optional[str], options.get("episode_detail")),
+                part=cast(Optional[str], options.get("episode_part")),
+                offset=cast(Optional[str], options.get("episode_offset")),
+            ) if any(
+                options.get(key)
+                for key in ("episode_format", "episode_detail", "episode_offset", "episode_part")
+            ) else None,
             "background": True,
             "manual": bool(options.get("manual")),
             "preview": False,
@@ -1332,6 +1340,10 @@ class TransferQueueOwner(_TransferOwnerBase):
             username=options.get("username"),
             downloader=replay_kwargs["downloader"],
             download_hash=replay_kwargs["download_hash"],
+            episode_format=options.get("episode_format"),
+            episode_detail=options.get("episode_detail"),
+            episode_offset=options.get("episode_offset"),
+            episode_part=options.get("episode_part"),
             manual=replay_kwargs["manual"],
             background=True,
             preview=False,
@@ -1389,6 +1401,10 @@ class TransferQueueOwner(_TransferOwnerBase):
             username=options.get("username"),
             downloader=options.get("downloader"),
             download_hash=options.get("download_hash"),
+            episode_format=options.get("episode_format"),
+            episode_detail=options.get("episode_detail"),
+            episode_offset=options.get("episode_offset"),
+            episode_part=options.get("episode_part"),
             manual=bool(options.get("manual")),
             background=True,
             preview=False,

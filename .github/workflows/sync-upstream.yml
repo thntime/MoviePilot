@@ -120,17 +120,16 @@ jobs:
           set -uo pipefail
           uv sync --frozen --quiet
           status=0
-          for script in \
-            scripts/architecture/baseline.py \
-            scripts/refresh_architecture_docs.py \
-            scripts/schema/exports.py \
-            scripts/generate_agent_api_mcp_schema.py \
-            scripts/generate_agent_skill_docs.py \
-            scripts/generate_system_settings_catalog.py
-          do
-            echo "== $script =="
-            uv run --frozen python "$script" || status=$?
-          done
+          uv run --frozen python scripts/architecture/baseline.py --write-host || status=$?
+          uv run --frozen python scripts/refresh_architecture_docs.py || status=$?
+          uv run --frozen python scripts/schema/exports.py --write || status=$?
+          # 独立导入 API 路由时补齐测试使用的 SitesHelper 垫片；
+          # 站点资源包不随源码仓库分发，直接运行脚本会缺失该模块。
+          uv run --frozen python -c \
+            'from app.testing.bootstrap import prepare_backend; prepare_backend(); import runpy; runpy.run_path("scripts/generate_agent_api_mcp_schema.py", run_name="__main__")' \
+            || status=$?
+          uv run --frozen python scripts/generate_agent_skill_docs.py || status=$?
+          uv run --frozen python scripts/generate_system_settings_catalog.py || status=$?
           if [ "$status" -ne 0 ]; then
             echo "::warning::部分生成脚本退出码 ${status}，请人工确认生成物是否需要手工修正"
             echo "regenerated=false" >> "$GITHUB_OUTPUT"

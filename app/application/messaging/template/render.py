@@ -3,25 +3,40 @@
 """
 
 import re
-from dataclasses import dataclass
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from html.parser import HTMLParser
 from typing import Any, Literal, Optional, Union
 
 from jinja2 import TemplateError, TemplateSyntaxError, nodes
 
+from app.application.messaging.template.context import TemplateSnapshot
 from app.application.messaging.template.defaults import DEFAULT_TEMPLATES
-from app.application.messaging.template.sandbox import CompiledTemplateField, compile_field, lex_source, render_field
-from app.domain.html import TelegramRichHtmlError, validate_telegram_rich_html
+from app.application.messaging.template.sandbox import (
+    CompiledTemplateField,
+    compile_field,
+    iter_safe_literals,
+    lex_source,
+    render_field,
+)
+from app.domain.html import TelegramRichHtmlError, TelegramRichHtmlIncompleteError, validate_telegram_rich_html
 from app.schemas.message import Message
-from app.schemas.notification import NotificationTemplate, TemplateDiagnostic
-from app.schemas.types import NotificationChannel
+from app.schemas.notification import (
+    PLUGIN_TEMPLATE_KEY_PREFIX,
+    NotificationTemplate,
+    TemplateDiagnostic,
+    parse_notification_template_key,
+)
+from app.schemas.types import ContentType, NotificationChannel
 
 type _TemplateField = Literal["title", "text", "rich_message"]
 type _HtmlVariant = tuple[str, frozenset[int]]
 
 _FIELDS: tuple[_TemplateField, ...] = ("title", "text", "rich_message")
 _HTML_BRANCH_VARIANTS_LIMIT = 128
+# 插件覆盖按插件累积，限制总键数以约束保存校验和设置页的规模。
+MAX_TEMPLATE_KEYS = 128
 
 
 class TemplateRenderError(ValueError):
@@ -131,6 +146,12 @@ def _html_static_parts(source: str, marker: str) -> list[tuple[str, tuple[str, .
     return parts
 
 
+class _HtmlPathLimit(Exception):
+    """
+    某段模板需要的组合超过静态分析预算，改为逐片段检查并保留最终结构校验。
+    """
+
+
 @dataclass(slots=True)
 class _HtmlBranch:
     """
@@ -155,7 +176,7 @@ class _HtmlBranch:
 
         :param variants: 当前子句生成的草稿
         :param include_unmatched: 没有兜底子句时记录全部条件均未命中的空草稿
-        :raises ValueError: 静态路径组合超过允许数量
+        :raises _HtmlPathLimit: 剩余结构需在渲染后确定
         """
         choices = self.remaining if self.condition is None else self.remaining | {self.condition}
         candidates = [(body, facts | choices) for body, facts in variants]
@@ -169,23 +190,22 @@ class _HtmlBranch:
                 if any(-fact in facts for fact in facts):
                     continue
                 if len(self.alternatives) >= _HTML_BRANCH_VARIANTS_LIMIT:
-                    raise ValueError("HTML 条件分支组合超过静态检查限制")
+                    raise _HtmlPathLimit
                 self.alternatives.append((prefix + body, facts))
 
 
-def _html_validation_variants(source: str, marker: str) -> list[str]:
+def _html_validation_variants(parts_list: list[tuple[str, tuple[str, ...]]]) -> list[str]:
     """
     为可达分支生成静态 HTML 草稿，在相同变量作用域内复用重复条件。
 
-    :param source: 已通过 Jinja 语法校验的 HTML 模板
-    :param marker: 动态输出表达式标记
+    :param parts_list: 同一段内可能共享标签或属性的词法片段
     :return: 有界的静态 HTML 草稿，仍须用真实值验证运行结果
     """
     variants: list[_HtmlVariant] = [("", frozenset())]
     stack: list[_HtmlBranch] = []
     tests: dict[tuple[int, tuple[str, ...]], int] = {}
     scope = 0
-    for tag, parts in _html_static_parts(source, marker):
+    for tag, parts in parts_list:
         if tag == "text":
             variants = [(body + parts[0], facts) for body, facts in variants]
             continue
@@ -210,7 +230,7 @@ def _html_validation_variants(source: str, marker: str) -> list[str]:
     return [body for body, _facts in variants]
 
 
-def _html_validation_source(source: str, marker: str) -> str:
+def _html_validation_source(source: str, marker: str, *, separate: bool = False) -> str:
     """
     为模板表达式生成属性专属占位符，最终渲染仍以真实值完整复验。
 
@@ -218,15 +238,101 @@ def _html_validation_source(source: str, marker: str) -> str:
     """
     parser = _StaticHtmlParser(source, marker)
     parser.feed(source)
+    if separate and parser.rawdata:
+        # HTMLParser.close 会把半个起始标签当成正文，必须先将它与条件属性重新合并。
+        raise TelegramRichHtmlIncompleteError("HTML 标记跨越模板条件")
     parser.close()
     for start, end, replacement in reversed(parser.replacements):
         source = source[:start] + replacement + source[end:]
     return source.replace(marker, "x")
 
 
+def _html_sections(parts: list[tuple[str, tuple[str, ...]]]) -> Iterator[list[tuple[str, tuple[str, ...]]]]:
+    """
+    只在最外层控制组边界尝试切分，内嵌的条件、循环和属性分支保持完整。
+    """
+    start = depth = 0
+    for index, (tag, _) in enumerate(parts):
+        if tag in {"if", "for"}:
+            if not depth and start < index:
+                yield parts[start:index]
+                start = index
+            depth += 1
+        elif tag in {"endif", "endfor"}:
+            depth -= 1
+            if not depth:
+                yield parts[start:index + 1]
+                start = index + 1
+    if start < len(parts):
+        yield parts[start:]
+
+
+def _validate_html_fragments(parts: list[tuple[str, tuple[str, ...]]], marker: str) -> None:
+    """
+    组合预算耗尽时检查各分支连续的正文和表达式，跨控制语句拼成的标签由实际输出复验。
+    """
+    chunks: list[str] = []
+    for tag, values in parts:
+        if tag == "text":
+            chunks.append(values[0])
+        elif chunks:
+            _validate_html_fragment("".join(chunks), marker)
+            chunks.clear()
+    if chunks:
+        _validate_html_fragment("".join(chunks), marker)
+
+
+def _validate_html_fragment(source: str, marker: str) -> None:
+    """
+    独立检查完整静态标记。标签内部的属性或文本可能随其他条件拼接，不能推断其父级。
+    """
+    if source.strip() and "<" in source:
+        validate_telegram_rich_html(_html_validation_source(source, marker), check_structure=False, allow_empty=True)
+
+
+def _validate_html_sections(source: str, marker: str, check_structure: bool) -> None:
+    """
+    独立闭合的顶层片段分别校验，不做笛卡尔积。遇到跨分支结构时保留共同前缀与条件约束。
+
+    :param source: 已通过 Jinja 语法校验的富文本
+    :param marker: 输出表达式占位符
+    :param check_structure: 是否能在渲染前判断片段的父子关系
+    """
+    parts = _html_static_parts(source, marker)
+    start = 0
+    for section in _html_sections(parts):
+        try:
+            variants = _html_validation_variants(section)
+            for variant in variants:
+                if variant.strip():
+                    # 即使模板含宏，也只在确定回到 HTML 根节点后才切断组合。
+                    candidate = _html_validation_source(variant, marker, separate=True)
+                    validate_telegram_rich_html(candidate, allow_empty=True)
+        except (TelegramRichHtmlIncompleteError, _HtmlPathLimit):
+            break
+        except TelegramRichHtmlError:
+            # 已确定的错误不能因后续无关条件耗尽路径预算而丢失。生成片段仍需按插入位置判断。
+            if check_structure:
+                raise
+            break
+        start += len(section)
+    if start == len(parts):
+        return
+    remaining = parts[start:]
+    try:
+        variants = _html_validation_variants(remaining)
+    except _HtmlPathLimit:
+        _validate_html_fragments(remaining, marker)
+        return
+    for variant in variants:
+        if variant.strip():
+            candidate = _html_validation_source(variant, marker)
+            validate_telegram_rich_html(candidate, check_structure=check_structure, allow_empty=True)
+
+
 def _has_generated_markup(tree: nodes.Template) -> bool:
     """
-    找出实际用于渲染的宏或捕获块；这些片段的父子关系取决于插入位置。
+    找出实际用于渲染的宏、捕获块或显式 HTML 片段，其父子关系取决于插入位置。
 
     :param tree: 已通过语法校验的模板树
     :return: 模板是否可能用 Jinja 生成结构标记
@@ -236,8 +342,19 @@ def _has_generated_markup(tree: nodes.Template) -> bool:
                      if isinstance(block.target, nodes.Name))
     if tree.find(nodes.CallBlock) is not None:
         return True
-    return any(name.name in fragments for output in tree.find_all(nodes.Output)
-               for name in output.find_all(nodes.Name))
+
+    def uses_fragment(node: nodes.Node) -> bool:
+        """
+        识别直接标记的片段和对已有片段的读取，排除赋值目标自身。
+        """
+        return any(item.name == "safe" for item in node.find_all(nodes.Filter)) or any(
+            name.ctx == "load" and name.name in fragments for name in node.find_all(nodes.Name)
+        )
+
+    for assignment in tree.find_all(nodes.Assign):
+        if isinstance(assignment.target, nodes.Name) and uses_fragment(assignment):
+            fragments.add(assignment.target.name)
+    return any(uses_fragment(output) for output in tree.find_all(nodes.Output))
 
 
 def _validate_html_source(source: str, tree: nodes.Template) -> None:
@@ -257,29 +374,47 @@ def _validate_html_source(source: str, tree: nodes.Template) -> None:
     marker = next(chr(point) for point in range(0xF0000, 0xFFFFE) if chr(point) not in used)
     check_structure = not _has_generated_markup(tree)
     try:
-        for variant in _html_validation_variants(source, marker):
-            if variant.strip():
-                candidate = _html_validation_source(variant, marker)
-                validate_telegram_rich_html(candidate, check_structure=check_structure, allow_empty=True)
+        # 字面量片段不在词法正文中，保存时仍检查其标签和属性，插入后的结构由最终正文校验。
+        for literal in iter_safe_literals(tree, marker):
+            if literal.strip():
+                candidate = _html_validation_source(literal, marker) if marker in literal else literal
+                validate_telegram_rich_html(candidate, check_structure=False, allow_empty=True)
+        _validate_html_sections(source, marker, check_structure)
     except TelegramRichHtmlError as error:
         # 分支展开和占位符替换后的坐标不属于编辑器中的原文。
         raise TelegramRichHtmlError(str(error)) from error
 
 
-def _compile_custom_fields(scene: str, explicit: dict[str, str]) -> dict[_TemplateField, CompiledTemplateField]:
+def _check_text_source(scene: str, explicit: Mapping[str, str], label: Optional[str] = None) -> None:
+    """
+    确认标题或普通正文至少有一个非空来源，省略字段按场景默认计算。
+
+    :param scene: 选择默认来源的通知场景
+    :param explicit: 显式配置的字段
+    :param label: 诊断中展示的模板键，缺省使用场景名
+    :raises TemplateRenderError: 标题和普通正文来源都为空
+    """
+    defaults = DEFAULT_TEMPLATES.get(scene, {})
+    if not any(explicit.get(field, defaults.get(field, "")).strip() for field in ("title", "text")):
+        raise TemplateRenderError(TemplateDiagnostic(
+            field="text", message=f"通知模板 {label or scene} 需要可发送的标题或普通正文来源",
+        ))
+
+
+def _compile_custom_fields(
+    scene: str, explicit: dict[str, str], label: Optional[str] = None,
+) -> dict[_TemplateField, CompiledTemplateField]:
     """
     检查普通文字来源和各显式模板字段，保留同次预览可用的编译结果。
 
     :param scene: 当前通知场景
     :param explicit: 用户提供的字段，省略项继承场景默认
+    :param label: 诊断中展示的模板键，插件覆盖使用完整键，缺省使用场景名
     :return: 按文字字段索引的 Jinja 编译结果
     :raises TemplateRenderError: 普通文字来源缺失、字段语法非法或超出限制
     """
-    defaults = DEFAULT_TEMPLATES.get(scene, {})
-    if not any(explicit.get(field, defaults.get(field, "")).strip() for field in ("title", "text")):
-        raise TemplateRenderError(TemplateDiagnostic(
-            field="text", message=f"通知模板 {scene} 需要可发送的标题或普通正文来源",
-        ))
+    _check_text_source(scene, explicit, label)
+    label = label or scene
     fields = {}
     for field in _FIELDS:
         if field not in explicit:
@@ -292,48 +427,80 @@ def _compile_custom_fields(scene: str, explicit: dict[str, str]) -> dict[_Templa
             fields[field] = compiled
         except TemplateSyntaxError as error:
             raise TemplateRenderError(TemplateDiagnostic(
-                field=field, message=f"通知模板 {scene}.{field} 第 {error.lineno} 行语法错误", line=error.lineno,
+                field=field, message=f"通知模板 {label}.{field} 第 {error.lineno} 行语法错误", line=error.lineno,
             )) from error
         except TelegramRichHtmlError as error:
             location = f" 第 {error.line} 行" if error.line is not None else ""
             raise TemplateRenderError(TemplateDiagnostic(
-                field=field, message=f"通知模板 {scene}.{field}{location}：{error}",
+                field=field, message=f"通知模板 {label}.{field}{location}：{error}",
                 line=error.line, column=error.column,
             )) from error
         except (TemplateError, ValueError, ArithmeticError, RecursionError) as error:
             raise TemplateRenderError(TemplateDiagnostic(
-                field=field, message=f"通知模板 {scene}.{field} 超过安全限制",
+                field=field, message=f"通知模板 {label}.{field} 超过安全限制",
             )) from error
     return fields
 
 
 def validate_templates(value: object) -> dict[str, dict[str, str]]:
     """
-    校验配置的场景、字段类型及全部 Jinja2 语法。
+    校验配置键、字段类型及全部 Jinja2 语法，并剔除未设置任何字段的插件覆盖。
+
+    插件覆盖不要求对应插件已安装，与通用插件模板逐字段合并后仍须有标题或普通正文来源。
 
     :param value: 外部提交或持久化读取的完整定制映射
     :return: 仅含显式配置字段的规范对象
-    :raises ValueError: 场景、字段或语法无效
+    :raises ValueError: 键、字段、语法或键数量无效
     """
-    if not isinstance(value, dict) or set(value) - set(DEFAULT_TEMPLATES):
-        raise ValueError("通知模板必须是四个既有场景的对象映射")
-    result = {}
-    for scene, fields in value.items():
-        template = NotificationTemplate.model_validate(fields)
-        explicit = template.model_dump(exclude_unset=True)
-        _compile_custom_fields(scene, explicit)
-        result[scene] = explicit
+    if not isinstance(value, dict):
+        raise ValueError("通知模板必须是对象映射")
+    result: dict[str, dict[str, str]] = {}
+    for key, fields in value.items():
+        if not isinstance(key, str):
+            raise ValueError("通知模板键必须是字符串")
+        scene, plugin_id = parse_notification_template_key(key)
+        explicit = NotificationTemplate.model_validate(fields).model_dump(exclude_unset=True)
+        if plugin_id is not None and not explicit:
+            continue
+        # 超限在编译前拒绝，避免为注定失败的请求逐项编译模板。
+        if len(result) >= MAX_TEMPLATE_KEYS:
+            raise ValueError(f"通知模板最多保存 {MAX_TEMPLATE_KEYS} 项")
+        _compile_custom_fields(scene.value, explicit, key)
+        result[key] = explicit
+    common = result.get(ContentType.PluginMessage.value, {})
+    for key, explicit in result.items():
+        if key.startswith(PLUGIN_TEMPLATE_KEY_PREFIX):
+            _check_text_source(ContentType.PluginMessage.value, {**common, **explicit}, key)
     return result
+
+
+def select_template(
+    templates: Mapping[str, object], scene: ContentType, plugin_id: Optional[str] = None,
+) -> NotificationTemplate:
+    """
+    从已保存配置中选出场景的显式定制，插件通知按通用模板和插件覆盖逐字段合并。
+
+    :param templates: 已保存的完整定制映射
+    :param scene: 通知场景
+    :param plugin_id: 插件通知的源插件 ID；为空时只读取通用插件模板
+    :return: 只含显式字段的定制；未配置时没有显式字段
+    :raises ValueError: 配置内容不符合模板模型
+    """
+    explicit = NotificationTemplate.model_validate(templates.get(scene.value, {})).model_dump(exclude_unset=True)
+    if scene == ContentType.PluginMessage and plugin_id:
+        override = templates.get(f"{PLUGIN_TEMPLATE_KEY_PREFIX}{plugin_id}", {})
+        explicit.update(NotificationTemplate.model_validate(override).model_dump(exclude_unset=True))
+    return NotificationTemplate.model_validate(explicit)
 
 
 def _render_field(
     field: _TemplateField,
     source: Union[str, CompiledTemplateField],
-    context: dict[str, Any],
+    context: Union[dict[str, Any], TemplateSnapshot],
     rich_message_format: str,
 ) -> str:
     """
-    使用只读展示投影和字段预算生成文字，并归一化失败诊断。
+    使用独立展示投影和字段预算生成文字，并归一化失败诊断。
 
     :param field: 用于定位诊断的通知文字字段
     :param source: 字段的 Jinja 源码或本次草稿已校验的编译结果
@@ -348,7 +515,8 @@ def _render_field(
             context,
             autoescape=field == "rich_message" and rich_message_format == "html",
         )
-    except (TemplateError, ValueError, TypeError, AttributeError, ArithmeticError, LookupError, AssertionError, RecursionError) as error:
+    except (TemplateError, ValueError, TypeError, AttributeError, ArithmeticError, LookupError, AssertionError, RuntimeError) as error:
+        # 迭代中增删字典键和递归超限都由 Python 抛出运行时错误，统一生成字段诊断。
         diagnostic = TemplateDiagnostic(
             field=field,
             message="模板语法错误" if isinstance(error, TemplateSyntaxError) else "模板渲染失败或输出超过限制",
@@ -358,7 +526,8 @@ def _render_field(
 
 
 def render_content(
-    message: Message, template: NotificationTemplate, context: dict[str, Any], *, validate_draft: bool = False,
+    message: Message, template: NotificationTemplate, context: Union[dict[str, Any], TemplateSnapshot],
+    *, validate_draft: bool = False,
 ) -> Message:
     """
     先选择字段来源，再统一生成文字；失败不改变输入消息。
@@ -403,6 +572,9 @@ def render_content(
             )) from error
     if "text" in custom or "rich_message" in custom:
         content["rich_content"] = None
+    elif "title" in custom and message.rich_content is not None:
+        # 结构化内容的标题是 Telegram 富文本显示的标题，自定义标题同步替换后各渠道看到同一标题。
+        content["rich_content"] = replace(message.rich_content, title=content["title"] or None)
     if not any(str(content[field] or "").strip() for field in _FIELDS):
         raise TemplateRenderError(TemplateDiagnostic(field="text", message="模板没有可发送的文字内容"))
     if message.channel != NotificationChannel.Telegram and not any(

@@ -3,9 +3,12 @@
 """
 
 import asyncio
+import builtins
 import os
+import random
 import threading
 import time
+import weakref
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import AsyncMock, MagicMock
 
@@ -30,6 +33,203 @@ from app.runtime.cache import (
     cached,
 )
 from app.runtime.config import ConfigModel, settings
+
+
+def test_expire_regions_releases_unread_expired_values(monkeypatch):
+    """
+    即使冷区域只有读取，主动维护仍释放过期对象并保留可命中数据。
+    """
+
+    class Payload:
+        """
+        支持弱引用的缓存载荷，用于观察是否仍被缓存引用。
+        """
+
+    monkeypatch.setattr(MemoryBackend, "_region_caches", {})
+    ttl = MemoryBackend()
+    lru = MemoryBackend(cache_type="lru")
+    old = Payload()
+    old_ref = weakref.ref(old)
+    unexpired = Payload()
+    ttl.set("expired", old, ttl=1, region="cold-test")
+    ttl.set("current", unexpired, ttl=60, region="cold-test")
+    lru.set("current", unexpired, region="lru-test")
+    del old
+
+    region = MemoryBackend._region_caches[ttl.get_region("cold-test")]
+    future = region.timer() + 10
+    monkeypatch.setattr(region.timer, "_Timer__timer", lambda: future)
+
+    assert ttl.get("expired", region="cold-test") is None
+    assert old_ref() is not None
+    assert MemoryBackend.expire_regions() == 1
+    assert old_ref() is None
+    assert ttl.get("current", region="cold-test") is unexpired
+    assert lru.get("current", region="lru-test") is unexpired
+    assert MemoryBackend.expire_regions() == 0
+
+
+@pytest.mark.asyncio
+async def test_compressed_memory_cache_preserves_shared_reads_and_expiration(monkeypatch):
+    """
+    大载荷只按快照保存，兼容直接读取、跨同步异步命中、过期和原子领取。
+    """
+    monkeypatch.setattr(MemoryBackend, "_region_caches", {})
+
+    backend = MemoryBackend()
+    async_backend = AsyncMemoryBackend()
+    region = "compressed-cache-test"
+    value = {"items": [{"title": "示例海报" * 500, "flags": (1, 2)} for _ in range(15)]}
+    backend.set("big", value, ttl=60, region=region, compress_memory_min_bytes=2048)
+    raw = MemoryBackend._region_caches[backend.get_region(region)]
+    assert isinstance(raw["big"], bytes)
+    assert len(raw["big"]) < 2048
+    current = await async_backend.get("big", region=region)
+    assert current == value
+    current["items"][0]["title"] = "changed"
+    assert backend.get("big", region=region) == value
+    assert backend.exists("big", region=region)
+    assert list(backend.items(region=region)) == [("big", value)]
+    assert backend.consume("big", region=region) == value
+    assert not backend.exists("big", region=region)
+
+    # 原始 bytes、不可序列化对象及普通小缓存保持旧的存取语义。
+    binary = b"payload" * 1000
+    backend.set("bytes", binary, ttl=10, region=region, compress_memory_min_bytes=2048)
+    assert backend.get("bytes", region=region) is binary
+    opaque = {"callback": lambda: None}
+    backend.set("opaque", opaque, ttl=10, region=region, compress_memory_min_bytes=2048)
+    assert backend.get("opaque", region=region) is opaque
+    backend.set("small", {"value": 1}, ttl=10, region=region, compress_memory_min_bytes=2048)
+    assert raw["small"] == {"value": 1}
+
+    await async_backend.set("expired", value, ttl=1, region=region, compress_memory_min_bytes=2048)
+    future = raw.timer() + 2
+    monkeypatch.setattr(raw.timer, "_Timer__timer", lambda: future)
+    assert await async_backend.get("expired", region=region) is None
+    assert MemoryBackend.expire_regions() == 1
+    assert backend.get("small", region=region) == {"value": 1}
+
+
+def test_memory_snapshot_uses_zlib_if_optional_zstd_is_unavailable(monkeypatch):
+    """
+    自编译 Python 未提供 zstd 时仍能建立、读取及识别压缩快照。
+    """
+    from app.runtime import cache as cache_module
+
+    original_import = builtins.__import__
+
+    def import_without_zstd(name, globals=None, locals=None, fromlist=(), level=0):
+        """
+        仅模拟当前解释器缺少可选的标准库压缩模块。
+        """
+        if name == "compression" and "zstd" in fromlist:
+            raise ImportError("zstd unavailable")
+        return original_import(name, globals, locals, fromlist, level)
+
+    monkeypatch.setattr(builtins, "__import__", import_without_zstd)
+    compress, decompress = cache_module._memory_value_codec()
+    monkeypatch.setattr(cache_module, "_compress_memory_value", compress)
+    monkeypatch.setattr(cache_module, "_decompress_memory_value", decompress)
+    value = {"description": "测试" * 3000}
+    packed = cache_module._CompressedMemoryValue.pack(value)
+    assert isinstance(packed, cache_module._CompressedMemoryValue)
+    assert packed.unpack() == value
+
+    # 对无法进一步缩小的值沿用原来缓存对象。
+    raw = {"content": random.Random(0).randbytes(4096)}
+    assert cache_module._CompressedMemoryValue.pack(raw) is raw
+
+
+def test_memory_compression_respects_per_cache_minimum(monkeypatch):
+    """
+    批量读取区域可以提高压缩阈值，保持较小索引直接命中。
+    """
+    monkeypatch.setattr(MemoryBackend, "_region_caches", {})
+    cache = MemoryBackend()
+    value = {"metadata": "a" * 4096}
+    cache.set("small-index", value, region="plugin", compress_memory_min_bytes=8192)
+    cache.set("large-page", value, region="media", compress_memory_min_bytes=2048)
+    assert cache.get("small-index", region="plugin") is value
+    assert cache.get("large-page", region="media") == value
+    assert cache.get("large-page", region="media") is not value
+
+
+@pytest.mark.asyncio
+async def test_cached_compression_uses_original_backend_options_for_redis(monkeypatch):
+    """
+    内存压缩选项仅传入内存后端，Redis 的键、值和写入参数保持兼容。
+    """
+    from app.runtime import cache as cache_module
+
+    sync_backend = MagicMock()
+    sync_backend.get.return_value = None
+    async_backend = AsyncMock()
+    async_backend.get.return_value = None
+    monkeypatch.setattr(cache_module, "Cache", lambda **_kwargs: sync_backend)
+    monkeypatch.setattr(cache_module, "AsyncCache", lambda **_kwargs: async_backend)
+    value = {"poster": "abc" * 4096}
+
+    @cached(region="external-storage", ttl=50, compress_memory_min_bytes=2048)
+    def load_sync():
+        """
+        生成需要写入普通持久化后端的结果。
+        """
+        return value
+
+    @cached(region="external-storage", ttl=50, compress_memory_min_bytes=2048)
+    async def load_async():
+        """
+        验证异步后端同样使用普通写入参数。
+        """
+        return value
+
+    assert load_sync() == value
+    assert await load_async() == value
+    for call in (sync_backend.set.call_args, async_backend.set.call_args):
+        assert call.args[1] == value
+        assert call.kwargs == {"ttl": 50, "maxsize": 1024, "region": "external-storage"}
+
+
+@pytest.mark.asyncio
+async def test_cached_compression_reuses_snapshots_across_sync_async(monkeypatch):
+    """
+    启用快照的缓存装饰器在共享区域保持同步、异步、刷新及管理入口语义。
+    """
+    from app.runtime.cache import fresh
+
+    monkeypatch.setattr(MemoryBackend, "_region_caches", {})
+    region = "compressed-decorator-test"
+    value = {"results": [{"description": "abc" * 1400}]}
+    calls = []
+
+    @cached(region=region, ttl=60, compress_memory_min_bytes=2048, shared_key="load", local_only=True)
+    def load(key):
+        """
+        同步回源应只在未命中或强制刷新时调用。
+        """
+        calls.append(key)
+        return value.copy()
+
+    @cached(region=region, ttl=60, compress_memory_min_bytes=2048, shared_key="load", local_only=True)
+    async def async_load(key):
+        """
+        异步入口与同步入口共用同一快照。
+        """
+        calls.append(key)
+        return value.copy()
+
+    assert load("first") == value
+    stored = MemoryBackend._region_caches[MemoryBackend.get_region(region)]
+    assert all(isinstance(item, bytes) for item in stored.values())
+    assert await async_load("first") == value
+    assert calls == ["first"]
+    assert await async_load.cache_exists("first")
+    with fresh():
+        assert await async_load("first") == value
+    assert calls == ["first", "first"]
+    load.cache_delete("first")
+    assert not await async_load.cache_exists("first")
 
 
 def test_file_backend_items_keep_relative_keys_and_bytes(tmp_path):

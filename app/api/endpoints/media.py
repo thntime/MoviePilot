@@ -12,9 +12,9 @@ from pydantic import BeforeValidator, ValidationError
 from app.adapters.web.security.access import verify_apitoken, verify_token
 from app.api.context import get_classification_runtime
 from app.api.dependencies.auth import (
-    get_current_active_manage_user,
     get_current_active_user,
     get_current_active_user_async,
+    require_web_operation,
 )
 from app.api.dependencies.history import get_mediaserver_query_service
 from app.api.dependencies.subscription import get_subscription_query_service
@@ -759,7 +759,7 @@ def scrape(
         Optional[str],
         Query(description="TMDB 剧集组编号，用于按指定季集顺序识别电视剧"),
     ] = None,
-    _: object = Depends(get_current_active_manage_user),
+    _: object = Depends(require_web_operation("media.scrape")),
 ) -> Any:
     """
     按请求级媒体身份、剧集组和音乐实体设置刮削单项媒体；会覆盖目标目录的图片和 NFO，与文件管理一样要求管理权限。
@@ -948,7 +948,12 @@ async def detail(
     """
     根据媒体来源和原生 ID 查询影视或音乐信息
     """
-    mtype = MediaType.from_agent(type_name) or MediaType(type_name)
+    mtype = MediaType.from_agent(type_name)
+    if not mtype:
+        try:
+            mtype = MediaType(type_name)
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail="不支持的媒体类型") from error
     normalized_source, normalized_media_id = resolve_media_identity(
         media_source=media_source,
         media_id=media_id,
