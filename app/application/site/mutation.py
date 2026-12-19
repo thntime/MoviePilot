@@ -423,8 +423,11 @@ class SiteMutationCommand:
         )
         if error:
             return SiteMutationResult(False, error)
-        values["kind"] = kind
-        values["auth_type"] = auth_type
+        # 局部更新（如只改备注）不应把解析出的默认值写回；显式改类型或认证方式时
+        # 才一起落库，保证两者始终匹配。
+        if "kind" in values or "auth_type" in values:
+            values["kind"] = kind
+            values["auth_type"] = auth_type
         if kind == "musicdock":
             if not _has_text(values.get("username", getattr(site_info, "username", None))):
                 return SiteMutationResult(False, "MusicDock 站点必须填写用户名")

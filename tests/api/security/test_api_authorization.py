@@ -282,6 +282,7 @@ def permission_api(monkeypatch):
                 apikey="fixture-key", token="fixture-token", rss="https://example.test/rss?key=private")
     query = SimpleNamespace(
         get=AsyncMock(return_value=site), list_ordered=AsyncMock(return_value=[site]),
+        list=AsyncMock(return_value=[site]),
         count_ordered=AsyncMock(return_value=1), list_transfer=AsyncMock(return_value={"list": [], "total": 0}),
         update=AsyncMock(return_value=SimpleNamespace(success=True, message="")),
     )
