@@ -85,6 +85,8 @@ _SEASON_EPISODE_PATTERN = re.compile(r"[Ss](\d{1,3})\s*[Ee](\d{1,4})")
 _SEASON_PATH_PATTERN = re.compile(
     r"第\s*(\d+)\s*季|[Ss]eason\s*(\d{1,2})|(?<![A-Za-z0-9])[Ss](\d{1,2})(?![0-9])"
 )
+# 目录名末尾的一至两位季号（如「少丨年B青天2」）；四位年份不会命中。
+_SEASON_DIR_NUMBER_PATTERN = re.compile(r"(?<!\d)(\d{1,2})\s*$")
 # 目标季参数可能来自订阅展示文本（S01 / S01-S02）或数字，统一按此解析。
 _SEASON_TOKEN_PATTERN = re.compile(r"^[Ss]?(\d{1,3})(?:\s*[-~]\s*[Ss]?(\d{1,3}))?$")
 # 全局同时在跑的网盘任务上限，避免批量订阅一次性打满连接与磁盘。
@@ -2201,6 +2203,9 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
         """
         wanted = [item for item in files if not item.is_dir and self._wanted(item.name)]
         wanted = self._filter_episodes(wanted, episodes, season, episode_targets)
+        target_seasons = _normalize_seasons(
+            list(episode_targets) if episode_targets else season
+        ) or set()
         selected: List[ShareFile] = []
         by_stem: Dict[str, int] = {}
         for item in wanted:
@@ -2225,11 +2230,19 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
             selected.append(item)
         result: List[ShareFile] = []
         used: Set[str] = set()
+        unresolved: List[str] = []
         for item in selected:
             name = self._episode_name(
                 item.name, getattr(item, "path", ""),
                 list(episode_targets) if episode_targets else season,
             )
+            if (
+                len(target_seasons) > 1
+                and len(episode_numbers(item.name)) == 1
+                and not _SEASON_EPISODE_PATTERN.search(name)
+            ):
+                unresolved.append(f"{item.name}（{getattr(item, 'path', '') or '无目录信息'}）")
+                continue
             name = _safe_filename(name)
             if not name:
                 logger.warning(f"忽略非法文件名：{item.name}")
@@ -2243,6 +2256,13 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
                 name = candidate
             used.add(name)
             result.append(replace(item, name=name))
+        if unresolved:
+            shown = "、".join(unresolved[:3])
+            more = f" 等 {len(unresolved)} 个" if len(unresolved) > 3 else ""
+            raise NetdiskError(
+                NetdiskErrorCode.UNSUPPORTED,
+                f"多季任务无法确定这些文件属于哪一季：{shown}{more}；请检查分享目录的季标记",
+            )
         return result
 
     @staticmethod
@@ -2393,6 +2413,12 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
             value = next((group for group in matched.groups() if group), None)
             if value:
                 return int(value)
+        # 兼容「少丨年B青天2/01.mp4」这类仅以目录末尾数字标季的分享。
+        parts = [part for part in re.split(r"[\\/]+", str(path or "")) if part]
+        for part in reversed(parts[:-1]):
+            matched = _SEASON_DIR_NUMBER_PATTERN.search(part.strip())
+            if matched:
+                return int(matched.group(1))
         return None
 
     @classmethod

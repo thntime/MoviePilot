@@ -335,3 +335,33 @@ def test_downloader_runs_before_pt_downloaders() -> None:
     直接下载器必须与 Netdisk 同优先级，不能被 qbittorrent 的失败结果短路。
     """
     assert MusicDockDownloaderModule.get_priority() == 0
+
+
+def test_remove_torrents_declines_foreign_or_unowned_hash() -> None:
+    """
+    别的下载器任务与不存在的任务必须返回 None，让派发器继续问后续下载器。
+    """
+    module = MusicDockDownloaderModule()
+
+    assert module.remove_torrents("foreign-hash", downloader="网盘下载器") is None
+    assert module.remove_torrents("foreign-hash") is None
+    assert module.remove_torrents("missing-own-hash", downloader="MusicDock") is False
+
+
+def test_remove_torrents_keeps_deleting_own_task(tmp_path: Path) -> None:
+    """
+    本模块自己的任务仍要删除记录与已完成音频，不能被“一律返回 None”的修法弄丢。
+    """
+    module = MusicDockDownloaderModule()
+    audio = tmp_path / "own.wav"
+    audio.write_bytes(b"audio")
+    store_module.upsert_task({
+        "hash": "own-hash",
+        "name": audio.name,
+        "path": str(audio),
+        "state": "completed",
+    })
+
+    assert module.remove_torrents("own-hash", delete_file=True, downloader="MusicDock") is True
+    assert not audio.exists()
+    assert store_module.get_task("own-hash") is None

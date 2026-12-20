@@ -1272,3 +1272,39 @@ async def test_disabled_music_direct_provider_entries_preserve_previous_result(m
 
     assert result is previous
     forbidden.assert_not_called()
+
+
+def test_remove_torrents_falls_through_when_musicdock_declines(tmp_path, monkeypatch) -> None:
+    """
+    MusicDock 不认领网盘任务时必须返回空值，让派发继续把删除交给网盘下载器。
+    """
+    from app.adapters.musicdock import store as musicstore
+    from app.modules.musicdock_downloader import MusicDockDownloaderModule
+
+    monkeypatch.setattr(musicstore, "get_config_path", lambda: tmp_path)
+    calls = []
+    netdisk = _Module("网盘下载器", 0, lambda **_: None)
+
+    def remove_torrents(hashs, delete_file=True, downloader=None):
+        """
+        模拟真正收到删除请求的网盘下载器，并记录入参。
+        """
+        calls.append({"hashs": hashs, "delete_file": delete_file, "downloader": downloader})
+        return True
+
+    setattr(netdisk, "remove_torrents", remove_torrents)
+    dispatcher, plugin_error, system_error, _ = _dispatcher(
+        modules=[MusicDockDownloaderModule(), netdisk],
+    )
+
+    result = dispatcher.dispatch(
+        "remove_torrents",
+        hashs=["netdisk-hash"],
+        delete_file=True,
+        downloader="网盘下载器",
+    )
+
+    assert result is True
+    assert calls == [{"hashs": ["netdisk-hash"], "delete_file": True, "downloader": "网盘下载器"}]
+    plugin_error.assert_not_called()
+    system_error.assert_not_called()

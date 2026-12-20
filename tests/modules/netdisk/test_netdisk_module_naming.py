@@ -2,7 +2,9 @@
 网盘下载器的落盘命名、集数过滤与文件类型判断测试。
 """
 
-from app.domain.netdisk import ShareFile
+import pytest
+
+from app.domain.netdisk import NetdiskError, ShareFile
 from app.modules.netdisk import NetdiskModule
 
 
@@ -29,6 +31,61 @@ def test_episode_name_keeps_existing_marker_and_ambiguous_name():
     assert NetdiskModule._episode_name("仙逆 S01E164 4K.mkv") == "仙逆 S01E164 4K.mkv"
     assert NetdiskModule._episode_name("1917 2019 1080p.mkv") == "1917 2019 1080p.mkv"
     assert NetdiskModule._episode_name("花絮.mp4") == "花絮.mp4"
+
+
+def test_collect_files_uses_trailing_number_in_season_directory():
+    """
+    三季分享里「少丨年B青天2/01.mp4」必须按目录季号补成 S02，不能丢在原文件名。
+    """
+    files = [
+        ShareFile(
+            file_id="s1",
+            name="S01E01.mp4",
+            size=10,
+            path="[少年包青天][全1-3季]/少丨年B青天1/S01E01.mp4",
+        ),
+        ShareFile(
+            file_id="s2",
+            name="01.mp4",
+            size=20,
+            path="[少年包青天][全1-3季]/少丨年B青天2/01.mp4",
+        ),
+        ShareFile(
+            file_id="s3",
+            name="S03E001 x.mkv",
+            size=30,
+            path="[少年包青天][全1-3季]/少丨年B青天3/S03E001 x.mkv",
+        ),
+    ]
+
+    selected = NetdiskModule()._collect_files(files, season=[1, 2, 3])
+
+    assert [item.name for item in selected] == [
+        "S01E01.mp4",
+        "S02E001 01.mp4",
+        "S03E001 x.mkv",
+    ]
+    assert len({item.name for item in selected}) == len(selected)
+
+
+def test_collect_files_rejects_unresolved_multi_season_episode():
+    """
+    多季任务中无法从目录/文件名归季的裸集号必须失败，不能原样交给整理阶段。
+    """
+    files = [ShareFile(file_id="u", name="01.mp4", size=10, path="未知目录/01.mp4")]
+
+    with pytest.raises(NetdiskError, match="01.mp4"):
+        NetdiskModule()._collect_files(files, season=[1, 2, 3])
+
+
+def test_season_from_path_reads_directory_number_but_rejects_year_and_resolution():
+    """
+    目录末尾的季号可识别；年份、分辨率等数字不能被误认成季号。
+    """
+    assert NetdiskModule._season_from_path("少丨年B青天2/01.mp4") == 2
+    assert NetdiskModule._season_from_path("某剧 2/01.mp4") == 2
+    assert NetdiskModule._season_from_path("2024/01.mp4") is None
+    assert NetdiskModule._season_from_path("1080P/01.mp4") is None
 
 
 def test_safe_filename_strips_leading_dot():

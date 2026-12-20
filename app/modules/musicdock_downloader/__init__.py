@@ -766,10 +766,17 @@ class MusicDockDownloaderModule(_ModuleBase):
     ) -> Optional[bool]:
         """
         删除任务记录，并按需删除已完成的音频及未完成文件。
+
+        只有明确属于 MusicDock 的任务才由本模块处理；其他下载器的任务或
+        没有自己记录的无主调用返回 None，让派发器继续询问后续下载器。
         """
+        if downloader and _as_text(downloader).lower() not in {"musicdock", NAME.lower()}:
+            return None
+        tasks = [(task_hash, store.get_task(task_hash)) for task_hash in _as_hashes(hashs)]
+        if not any(record for _, record in tasks):
+            return False if _as_text(downloader) else None
         handled = False
-        for task_hash in _as_hashes(hashs):
-            record = store.get_task(task_hash)
+        for task_hash, record in tasks:
             if not record:
                 continue
             handled = True
