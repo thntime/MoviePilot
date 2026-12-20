@@ -2416,9 +2416,9 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
         # 兼容「少丨年B青天2/01.mp4」这类仅以目录末尾数字标季的分享。
         parts = [part for part in re.split(r"[\\/]+", str(path or "")) if part]
         for part in reversed(parts[:-1]):
-            matched = _SEASON_DIR_NUMBER_PATTERN.search(part.strip())
-            if matched:
-                return int(matched.group(1))
+            directory_match = _SEASON_DIR_NUMBER_PATTERN.search(part.strip())
+            if directory_match:
+                return int(directory_match.group(1))
         return None
 
     @classmethod
