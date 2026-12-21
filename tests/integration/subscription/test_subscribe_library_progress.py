@@ -53,6 +53,34 @@ def _build_owner(subscribe: Optional[SubscriptionSnapshot]) -> Tuple[SubscribeLi
     return owner, applied
 
 
+def _build_scoped_owner(
+    subscribes: List[SubscriptionSnapshot],
+) -> Tuple[SubscribeLibraryOwner, List[Tuple[Any, ...]]]:
+    """
+    构造按季号过滤的订阅仓库替身，返回按身份命中的首个订阅与写入记录。
+    """
+    repository = Mock()
+
+    def get_by(identity: Any) -> Optional[SubscriptionSnapshot]:
+        """按订阅身份过滤候选，模拟仓储的季号筛选语义。"""
+        for subscribe in subscribes:
+            if subscribe.media_id != identity.media_id or subscribe.type != identity.type:
+                continue
+            if identity.season is not None and subscribe.season != identity.season:
+                continue
+            return subscribe
+        return None
+
+    repository.get_by = Mock(side_effect=get_by)
+    applied: List[Tuple[Any, ...]] = []
+    owner = object.__new__(SubscribeLibraryOwner)
+    owner.subscription_repository = repository
+    owner._SubscribeChain__apply_subscribe_update = (  # noqa: SLF001
+        lambda current, fields, scene="progress": applied.append((current, fields, scene)) or current
+    )
+    return owner, applied
+
+
 def _build_event(filename: str, media_id: str = "874", end_episode: Optional[int] = None) -> Event:
     """
     构造一次成功整理的完成事件。
@@ -478,3 +506,40 @@ def test_completed_episode_counts_episodes_before_start_across_modes(
         **payload,
     )
     assert subscribe.completed_episode == expected
+
+
+def test_transfer_complete_without_season_does_not_write_to_other_season_subscription() -> None:
+    """
+    整理事件缺季号时，不能把该批集号写进同作品另一个已存在的季订阅。
+    """
+    subscribe = _build_subscribe(
+        id=45,
+        name="武动乾坤",
+        media_id="87007",
+        season=7,
+        total_episode=24,
+        lack_episode=12,
+        note=[1, 2, 3],
+    )
+    owner, applied = _build_scoped_owner([subscribe])
+    meta = MetaInfo("04.mkv")
+    meta.type = MediaType.TV
+    meta.begin_episode = 4
+    assert meta.begin_season is None
+    assert meta.episode_list == [4]
+    event = Event(
+        EventType.TransferComplete,
+        {
+            "mediainfo": MediaInfo(
+                title="武动乾坤",
+                type=MediaType.TV,
+                media_source=MediaSource.TMDB,
+                media_id="87007",
+            ),
+            "meta": meta,
+        },
+    )
+
+    owner._sync_library_progress_after_transfer(event)
+
+    assert applied == []

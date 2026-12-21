@@ -3,6 +3,7 @@
 """
 
 from dataclasses import replace
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -377,3 +378,58 @@ def test_trimmed_total_subscription_only_selects_target_from_season_pack(
     assert download.download_single.call_args.kwargs["episodes"] == set(season_episodes).intersection(
         range(start, total + 1),
     )
+
+
+def test_missing_scope_restores_stale_note_episode_absent_from_library(scope, monkeypatch):
+    """
+    媒体库仍缺的旧 note 集数不能被永久扣掉；没有近期下载记录时要重新算作缺集。
+    """
+    stale_date = (datetime.now() - timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")
+    repository = SimpleNamespace(
+        get_by_media_identity=Mock(
+            return_value=[
+                SimpleNamespace(
+                    seasons="S01", episodes="E160", date=stale_date, type=MediaType.TV.value
+                )
+            ]
+        )
+    )
+    monkeypatch.setattr(scope.download, "download_history_repository", repository, raising=False)
+
+    satisfied, missing = scope.chain.resolve_subscribe_missing(
+        subscribe=scope.subscribe,
+        meta=MetaInfo("Renegade Immortal 2023"),
+        mediainfo=scope.media,
+    )
+
+    assert not satisfied
+    assert set(missing["tmdb:223911"][1].episodes) == set(range(160, 201))
+    repository.get_by_media_identity.assert_called_once_with(
+        scope.subscribe.media_source, str(scope.subscribe.media_id)
+    )
+
+
+def test_missing_scope_keeps_recently_submitted_note_episode(scope, monkeypatch):
+    """
+    近期下载记录覆盖的 note 集数仍在等待交付，不重新计为缺集，避免重复提交。
+    """
+    recent_date = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    repository = SimpleNamespace(
+        get_by_media_identity=Mock(
+            return_value=[
+                SimpleNamespace(
+                    seasons="S01", episodes="E160", date=recent_date, type=MediaType.TV.value
+                )
+            ]
+        )
+    )
+    monkeypatch.setattr(scope.download, "download_history_repository", repository, raising=False)
+
+    satisfied, missing = scope.chain.resolve_subscribe_missing(
+        subscribe=scope.subscribe,
+        meta=MetaInfo("Renegade Immortal 2023"),
+        mediainfo=scope.media,
+    )
+
+    assert not satisfied
+    assert set(missing["tmdb:223911"][1].episodes) == set(range(161, 201))

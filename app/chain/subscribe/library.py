@@ -149,6 +149,12 @@ class SubscribeLibraryOwner(_SubscribeOwnerBase):
         :param content_variant: 本次交付的内容变体标识；正片为空
         :param source_title: 本次交付的源标题或文件名
         """
+        if season is None:
+            logger.warning(
+                "整理入库事件缺少季号，无法确定订阅，跳过入库同步："
+                f"{media_source}:{media_id} episodes={episodes}"
+            )
+            return
         target_season = season if season is not None else 1
         subscribe = self.subscription_repository.get_by(
             SubscriptionIdentity(

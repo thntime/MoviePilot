@@ -3,10 +3,11 @@
 """
 
 import asyncio
+import re
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from threading import Event
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union, cast
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union, cast
 
 from app.application.configuration import get_scheduler_runtime_config
 from app.application.mediaserver import MediaServerQueryError
@@ -33,6 +34,7 @@ from app.chain.torrents import TorrentsChain
 from app.domain.context import (
     MediaInfo,
 )
+from app.domain.episode import parse_episode_selection, parse_season_number
 from app.domain.meta.metabase import MetaBase
 from app.runtime.events import eventmanager
 from app.runtime.execution import await_task_to_terminal
@@ -440,6 +442,8 @@ class SubscribeRefreshOwner(SubscribeMetadataOwner):
         if self._SubscribeChain__is_full_best_version_enabled(subscribe):
             downloaded = []
         downloaded = self._exclude_failed_netdisk_episodes(subscribe, meta, downloaded)
+        if meta.type == MediaType.TV and not subscribe.best_version:
+            downloaded = self._exclude_stale_downloaded_episodes(subscribe, no_exists, downloaded)
         if meta.type == MediaType.TV:
             # 这里不按已播出集号裁剪缺集：进度（lack_episode）与完成判定都要看完整缺集，
             # 裁剪只发生在搜索目标构造处（metadata.prepare_search_target）。
@@ -492,6 +496,76 @@ class SubscribeRefreshOwner(SubscribeMetadataOwner):
         if not failed_episodes:
             return downloaded
         return [episode for episode in downloaded if episode not in failed_episodes]
+
+    def _exclude_stale_downloaded_episodes(
+        self,
+        subscribe: SubscriptionSnapshot,
+        no_exists: Dict[Union[int, str], Dict[int, _SchemaNotExistMediaInfo]],
+        downloaded: List[int],
+    ) -> List[int]:
+        """
+        用媒体库缺集校验 note：没有近期下载记录兜底的旧集号要重新算作缺集。
+
+        note 是提交下载后的缓存，媒体库缺集才是最终事实。近期下载记录覆盖的集
+        仍在等待交付，保留它们可避免重复提交；找不到近期下载记录的旧集说明该
+        缓存已经失效，不能让它们永久扣掉缺集。
+
+        :param subscribe: 当前非洗版电视剧订阅快照
+        :param no_exists: 媒体库返回的缺集结构
+        :param downloaded: 当前已下载集数（来自 note 及失败对账）
+        :return: 去除失稳缓存集号后的已下载集数
+        """
+        if not downloaded:
+            return downloaded
+        missing_episodes = {
+            int(episode)
+            for season_missing in no_exists.values()
+            for episode_info in season_missing.values()
+            for episode in (episode_info.episodes or [])
+        }
+        stale_candidates = set(downloaded).intersection(missing_episodes)
+        if not stale_candidates:
+            return downloaded
+        try:
+            download_chain = DownloadChain()
+            history_repository = getattr(download_chain, "download_history_repository", None)
+            lookup = getattr(history_repository, "get_by_media_identity", None)
+            if not callable(lookup):
+                return downloaded
+            histories = lookup(subscribe.media_source, str(subscribe.media_id)) or []
+        except Exception as error:  # noqa: BLE001 - 历史查询失败时保留原口径，避免误判
+            logger.debug(f"查询订阅下载历史失败，保留已下载集数：{type(error).__name__}: {error}")
+            return downloaded
+
+        fresh_window = timedelta(days=7)
+        recently_submitted: Set[int] = set()
+        for history in histories:
+            try:
+                submitted_at = datetime.fromisoformat(str(getattr(history, "date", "") or ""))
+            except ValueError:
+                continue
+            now = datetime.now(submitted_at.tzinfo) if submitted_at.tzinfo else datetime.now()
+            if now - submitted_at > fresh_window:
+                continue
+            history_seasons = str(getattr(history, "seasons", "") or "")
+            if subscribe.season is not None and history_seasons:
+                season_numbers = {
+                    int(token) for token in re.findall(r"[Ss](\d{1,3})", history_seasons)
+                }
+                if not season_numbers:
+                    parsed_season = parse_season_number(history_seasons)
+                    season_numbers = {int(parsed_season)} if parsed_season is not None else set()
+                if season_numbers and subscribe.season not in season_numbers:
+                    continue
+            history_episodes = set(
+                parse_episode_selection(str(getattr(history, "episodes", "") or ""))
+            )
+            recently_submitted.update(history_episodes.intersection(stale_candidates))
+        return [
+            episode
+            for episode in downloaded
+            if episode not in stale_candidates or episode in recently_submitted
+        ]
 
     def _SubscribeChain__resolve_total_episode_decrease(
         self,
