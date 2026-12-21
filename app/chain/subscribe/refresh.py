@@ -34,7 +34,6 @@ from app.chain.torrents import TorrentsChain
 from app.domain.context import (
     MediaInfo,
 )
-from app.domain.episode import parse_episode_selection, parse_season_number
 from app.domain.meta.metabase import MetaBase
 from app.runtime.events import eventmanager
 from app.runtime.execution import await_task_to_terminal
@@ -60,6 +59,25 @@ def _reconcile_pending_downloads_if_available(owner: Any) -> None:
     reconcile = getattr(owner, "reconcile_pending_downloads", None)
     if callable(reconcile):
         reconcile()
+
+
+def _parse_history_episode_numbers(text: str) -> Set[int]:
+    """
+    解析下载历史文本中的 E 前缀集号与连续区间。
+
+    :param text: 下载历史的集号文本，如 ``E01-E03、E05``
+    :return: 展开后的集号集合
+    """
+    numbers: Set[int] = set()
+    for start_text, end_text in re.findall(
+        r"[Ee](\d{1,4})(?:\s*[-~～—]\s*[Ee]?(\d{1,4}))?", text
+    ):
+        start = int(start_text)
+        end = int(end_text) if end_text else start
+        if end < start or end - start > 1000:
+            continue
+        numbers.update(range(start, end + 1))
+    return numbers
 
 
 class SubscribeRefreshOwner(SubscribeMetadataOwner):
@@ -553,12 +571,12 @@ class SubscribeRefreshOwner(SubscribeMetadataOwner):
                     int(token) for token in re.findall(r"[Ss](\d{1,3})", history_seasons)
                 }
                 if not season_numbers:
-                    parsed_season = parse_season_number(history_seasons)
-                    season_numbers = {int(parsed_season)} if parsed_season is not None else set()
+                    season_match = re.search(r"第\s*(\d{1,3})\s*季", history_seasons)
+                    season_numbers = {int(season_match.group(1))} if season_match else set()
                 if season_numbers and subscribe.season not in season_numbers:
                     continue
             history_episodes = set(
-                parse_episode_selection(str(getattr(history, "episodes", "") or ""))
+                _parse_history_episode_numbers(str(getattr(history, "episodes", "") or ""))
             )
             recently_submitted.update(history_episodes.intersection(stale_candidates))
         return [
