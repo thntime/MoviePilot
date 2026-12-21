@@ -567,9 +567,14 @@ class SubscribeRefreshOwner(SubscribeMetadataOwner):
                 continue
             history_seasons = str(getattr(history, "seasons", "") or "")
             if subscribe.season is not None and history_seasons:
-                season_numbers = {
-                    int(token) for token in re.findall(r"[Ss](\d{1,3})", history_seasons)
-                }
+                season_numbers: Set[int] = set()
+                for start_text, end_text in re.findall(
+                    r"[Ss](\d{1,3})(?:\s*[-~～—]\s*[Ss]?(\d{1,3}))?", history_seasons
+                ):
+                    start = int(start_text)
+                    end = int(end_text) if end_text else start
+                    if end >= start:
+                        season_numbers.update(range(start, end + 1))
                 if not season_numbers:
                     season_match = re.search(r"第\s*(\d{1,3})\s*季", history_seasons)
                     season_numbers = {int(season_match.group(1))} if season_match else set()
