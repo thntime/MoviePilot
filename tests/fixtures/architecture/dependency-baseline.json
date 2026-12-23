@@ -993,8 +993,8 @@
       "runtime_only": true
     }
   },
-  "edge_count": 12288,
-  "edge_sha256": "72f80b35343528a0622cf1c81e335851a221c300a43e403b788151be8de3c77c",
+  "edge_count": 12293,
+  "edge_sha256": "bc3790a15b1d78d6757ebe61769eef28420c341848047760bc1d298eb3f49b2d",
   "edges": [
     "app -> app.foundation",
     "app -> app.foundation.environment",
@@ -9779,6 +9779,11 @@
     "app.modules.indexer.parser.unit3d -> app.modules",
     "app.modules.indexer.parser.unit3d -> app.modules.indexer",
     "app.modules.indexer.parser.unit3d -> app.modules.indexer.parser",
+    "app.modules.indexer.parser.xbtit -> app.foundation",
+    "app.modules.indexer.parser.xbtit -> app.foundation.text",
+    "app.modules.indexer.parser.xbtit -> app.modules",
+    "app.modules.indexer.parser.xbtit -> app.modules.indexer",
+    "app.modules.indexer.parser.xbtit -> app.modules.indexer.parser",
     "app.modules.indexer.parser.yema -> app.foundation",
     "app.modules.indexer.parser.yema -> app.foundation.temporal",
     "app.modules.indexer.parser.yema -> app.modules",
@@ -13285,7 +13290,7 @@
     "app.workflow.storage -> app.schemas.file",
     "app.workflow.storage -> app.schemas.workflow"
   ],
-  "module_count": 1357,
+  "module_count": 1358,
   "modules": [
     "app",
     "app.adapters",
@@ -14242,6 +14247,7 @@
     "app.modules.indexer.parser.tnode",
     "app.modules.indexer.parser.torrent_leech",
     "app.modules.indexer.parser.unit3d",
+    "app.modules.indexer.parser.xbtit",
     "app.modules.indexer.parser.yema",
     "app.modules.indexer.parser.zhixing",
     "app.modules.indexer.rss",
