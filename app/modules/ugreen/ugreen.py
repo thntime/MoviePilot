@@ -8,7 +8,7 @@ from collections import deque
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict, Generator, Iterable, List, Mapping, Optional, Union
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from app.adapters.network.http import RequestUtils
 from app.application.configuration import get_configured_system_config
@@ -28,7 +28,6 @@ from app.modules._base.embybrowse import (
     emby_search_library,
     emby_season_episodes,
     emby_seasons,
-    emby_stream_url,
     emby_subtitle_url,
 )
 from app.modules.ugreen.api import Api, UgreenMediaApi
@@ -890,9 +889,17 @@ class Ugreen:
             )
         return libraries
 
-    def __build_media_service_play_item(self, item: Mapping[str, Any]) -> Optional[_SchemaMediaServerPlayItem]:
+    def __build_media_service_play_item(
+        self,
+        item: Mapping[str, Any],
+        *,
+        image_type: str = "Backdrop",
+    ) -> Optional[_SchemaMediaServerPlayItem]:
         """
         把媒体库服务的继续观看或最近入库条目转换为播放模型。
+
+        :param item: 媒体库服务返回的原始条目
+        :param image_type: 卡片图片类型；继续观看使用 Backdrop，最新入库使用 Primary 海报
         """
         if not self._media_api or not isinstance(item, Mapping):
             return None
@@ -913,7 +920,6 @@ class Ugreen:
             title = item.get("Name")
             subtitle = str(item.get("ProductionYear")) if item.get("ProductionYear") else None
             image_id = item_id
-        image_type = "Backdrop" if item.get("BackdropImageTags") else "Primary"
         item_media_type = MediaType.TV.value if item_type in {"Series", "Episode"} else MediaType.MOVIE.value
         return _SchemaMediaServerPlayItem(
             id=item_id,
@@ -1905,8 +1911,11 @@ class Ugreen:
         if not self._media_api.host or not self._media_api.token or not self._media_api.user_id:
             return None
         verify_ssl = getattr(self, "_verify_ssl", True)
+        # 绿联媒体库服务的所有 Emby 兼容接口都位于 /emby/ 前缀下，而共享 embybrowse
+        # 通过 host + api_prefix 拼接 URL；此处把前缀并入 host，避免共享层拼出缺少
+        # /emby/ 的路径（会 404，导致浏览、字幕、详情、季集、搜索等不可用）。
         return EmbyBrowseConfig(
-            host=f"{self._media_api.host.rstrip('/')}/",
+            host=f"{self._media_api.host.rstrip('/')}/emby/",
             api_key=self._media_api.token,
             user_id=self._media_api.user_id,
             server_type="ugreen",
@@ -2092,6 +2101,87 @@ class Ugreen:
             return emby_season_episodes(cfg, series_id, season_id=season_id, season=season)
         return []
 
+    def __ugreen_playback_info(
+            self,
+            item_id: str,
+            media_source_id: Optional[str] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """
+        调用绿联媒体库服务的 POST PlaybackInfo 并解析直链播放源。
+
+        绿联影视中心仅支持 POST /emby/Items/{id}/PlaybackInfo，且在 MediaSources 中
+        返回带 /emby/videos/{id}/stream.mp4 的 DirectStreamUrl；共享 Emby 适配的
+        GET PlaybackInfo 与 /Videos/{id}/stream 拼法在绿联上均返回 404。
+
+        :param item_id: 绿联媒体库条目标识
+        :param media_source_id: 指定的媒体源标识，空值使用首个可直连源
+        :return: 含 play_session_id、media_source_id、stream_url 的字典；不可用时返回 None
+        """
+        if not self.__is_media_service_mode() or not self.is_authenticated() or not self._media_api:
+            return None
+        if not item_id:
+            return None
+        media_api = self._media_api
+        payload = media_api._request(
+            f"emby/Items/{item_id}/PlaybackInfo",
+            method="POST",
+            data={
+                "UserId": media_api.user_id,
+                "ItemId": item_id,
+                "IsPlayback": True,
+                "AutoOpenLiveStream": True,
+            },
+            log_http_failure=False,
+        )
+        if not isinstance(payload, Mapping):
+            return None
+        sources = [
+            source for source in (payload.get("MediaSources") or [])
+            if isinstance(source, Mapping)
+        ]
+        if not sources:
+            return None
+
+        def _attach_api_key(raw_url: str) -> str:
+            """
+            为绿联直链附加 api_key 查询参数，已存在时不重复添加。
+            """
+            parsed = urlparse(raw_url)
+            query = parse_qs(parsed.query, keep_blank_values=True)
+            if "api_key" not in query and media_api.token:
+                query["api_key"] = [media_api.token]
+            flat_query = urlencode(query, doseq=True)
+            return urlunparse(parsed._replace(query=flat_query))
+
+        def _direct_source(source: Mapping[str, Any]) -> Optional[str]:
+            """
+            从单个媒体源提取可直连的播放地址。
+            """
+            raw_url = source.get("DirectStreamUrl")
+            if not isinstance(raw_url, str) or not raw_url.strip():
+                return None
+            return _attach_api_key(raw_url.strip())
+
+        selected = None
+        if media_source_id:
+            selected = next(
+                (source for source in sources if str(source.get("Id") or "") == media_source_id),
+                None,
+            )
+        if selected is None:
+            selected = next(
+                (source for source in sources if _direct_source(source)),
+                None,
+            )
+        stream_url = _direct_source(selected) if selected is not None else None
+        if not stream_url or selected is None:
+            return None
+        return {
+            "play_session_id": str(payload.get("PlaySessionId") or "").strip(),
+            "media_source_id": str(selected.get("Id") or "").strip(),
+            "stream_url": stream_url,
+        }
+
     def prepare_playback_session(
         self,
         item_id: str,
@@ -2107,20 +2197,28 @@ class Ugreen:
         """
         为绿联媒体库服务（Emby 兼容）准备播放会话上下文。
         """
-        _ = username
+        _ = username, user_token, client_id, device_name, platform, app_version
         cfg = self._media_service_browse_config()
         if not cfg:
             return None
-        return emby_prepare_playback_session(
-            cfg,
-            item_id,
-            media_source_id=media_source_id,
-            user_token=user_token,
-            client_id=client_id,
-            device_name=device_name,
-            platform=platform,
-            app_version=app_version,
-        )
+        info = self.__ugreen_playback_info(item_id, media_source_id=media_source_id)
+        if info is None:
+            return emby_prepare_playback_session(
+                cfg,
+                item_id,
+                media_source_id=media_source_id,
+                user_token=user_token,
+                client_id=client_id,
+                device_name=device_name,
+                platform=platform,
+                app_version=app_version,
+            )
+        return {
+            "play_session_id": info["play_session_id"],
+            "media_source_id": info["media_source_id"] or media_source_id,
+            "stream_headers": {},
+            "sync_mode": "userdata",
+        }
 
     def get_stream_url(
         self,
@@ -2132,19 +2230,12 @@ class Ugreen:
         user_token: Optional[str] = None,
     ) -> Optional[str]:
         """获取绿联媒体库服务的静态原始流地址。"""
+        _ = item_type, play_session_id, user_token
         cfg = self._media_service_browse_config()
-        return (
-            emby_stream_url(
-                cfg,
-                item_id,
-                item_type,
-                media_source_id=media_source_id,
-                play_session_id=play_session_id,
-                user_token=user_token,
-            )
-            if cfg
-            else None
-        )
+        if not cfg:
+            return None
+        info = self.__ugreen_playback_info(item_id, media_source_id=media_source_id)
+        return info["stream_url"] if info else None
 
     def get_subtitle_url(self, item_id: str, subtitle_id: str) -> Optional[str]:
         """解析绿联媒体库服务外挂字幕流地址。"""
@@ -2573,7 +2664,7 @@ class Ugreen:
             for item in items:
                 if len(media_latest) == page_size:
                     break
-                play_item = self.__build_media_service_play_item(item)
+                play_item = self.__build_media_service_play_item(item, image_type="Primary")
                 if play_item:
                     media_latest.append(play_item)
             return media_latest

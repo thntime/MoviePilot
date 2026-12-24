@@ -482,9 +482,13 @@ def test_media_service_supports_library_query_and_core_media_operations():
     assert resume is not None
     assert [item.item_id for item in resume] == ["movie-id", "episode-id"]
     assert resume[0].percent == 50.0
+    # 继续观看卡片使用背景图
+    assert resume[0].image is not None and "Backdrop" in resume[0].image
     latest = ugreen.get_latest(num=2)
     assert latest is not None
     assert [item.item_id for item in latest] == ["movie-id", "series-id"]
+    # 最新入库卡片使用竖版海报，即使条目存在背景图也优先 Primary
+    assert latest[0].image is not None and "Primary" in latest[0].image
     assert ugreen.get_latest_backdrops(num=1, remote=True) == [
         "https://play.example/emby/Items/movie-id/Images/Backdrop?api_key=media-token"
     ]
@@ -748,6 +752,90 @@ def test_match_library_id_by_path_hits_local_path_of_multi_mount_library():
     assert ugreen._Ugreen__match_library_id_by_path(Path("/volume4/3t/影视/mp/电视剧")) == "1"
     assert ugreen._Ugreen__match_library_id_by_path(Path("/mnt/@remote/open115/User2/电视剧")) == "4"
     assert ugreen._Ugreen__match_library_id_by_path(Path("/other/unknown")) is None
+
+
+def test_media_service_stream_url_uses_post_playback_info_direct_stream():
+    """
+    绿联媒体库服务应走 POST PlaybackInfo 返回的 DirectStreamUrl 并附加 api_key。
+    """
+    ugreen, media_api = _build_media_service()
+    calls = []
+
+    def _playback_info(path, method="GET", params=None, data=None, authenticated=True, log_http_failure=True):
+        """模拟绿联仅支持 POST PlaybackInfo 并返回多版本直链。"""
+        calls.append((path, method, data))
+        return {
+            "PlaySessionId": "82-play-session",
+            "MediaSources": [
+                {
+                    "Id": "file-2687",
+                    "DirectStreamUrl": "https://ugreen.example/emby/videos/82/stream.mp4?MediaSourceId=file-2687",
+                },
+                {
+                    "Id": "file-2817",
+                    "DirectStreamUrl": "https://ugreen.example/emby/videos/82/stream.mp4?MediaSourceId=file-2817",
+                },
+            ],
+        }
+
+    with patch.object(media_api, "_request", side_effect=_playback_info, create=True):
+        url = ugreen.get_stream_url("82", "Movie")
+        session = ugreen.prepare_playback_session("82")
+
+    assert calls[0][0] == "emby/Items/82/PlaybackInfo"
+    assert calls[0][1] == "POST"
+    assert calls[0][2]["IsPlayback"] is True
+    assert url == f"https://ugreen.example/emby/videos/82/stream.mp4?MediaSourceId=file-2687&api_key={media_api.token}"
+    assert session["play_session_id"] == "82-play-session"
+    assert session["media_source_id"] == "file-2687"
+
+
+def test_media_service_stream_url_respects_selected_media_source():
+    """
+    指定 media_source_id 时应返回对应版本的直链。
+    """
+    ugreen, media_api = _build_media_service()
+
+    def _playback_info(path, method="GET", params=None, data=None, authenticated=True, log_http_failure=True):
+        """返回两个可直连媒体源。"""
+        return {
+            "PlaySessionId": "82-play-session",
+            "MediaSources": [
+                {"Id": "file-2687", "DirectStreamUrl": "https://ugreen.example/emby/videos/82/stream.mp4?MediaSourceId=file-2687"},
+                {"Id": "file-2817", "DirectStreamUrl": "https://ugreen.example/emby/videos/82/stream.mp4?MediaSourceId=file-2817"},
+            ],
+        }
+
+    with patch.object(media_api, "_request", side_effect=_playback_info, create=True):
+        url = ugreen.get_stream_url("82", "Movie", media_source_id="file-2817")
+
+    assert url == f"https://ugreen.example/emby/videos/82/stream.mp4?MediaSourceId=file-2817&api_key={media_api.token}"
+
+
+def test_media_service_stream_url_returns_none_without_direct_source():
+    """
+    没有可用 DirectStreamUrl 或 PlaybackInfo 失败时返回 None。
+    """
+    ugreen, media_api = _build_media_service()
+
+    with patch.object(media_api, "_request", return_value=None, create=True):
+        assert ugreen.get_stream_url("82", "Movie") is None
+
+    with patch.object(media_api, "_request", return_value={"MediaSources": [{"Id": "file-2687"}]}, create=True):
+        assert ugreen.get_stream_url("82", "Movie") is None
+
+
+def test_media_service_browse_config_prepends_emby_prefix():
+    """
+    媒体库服务浏览配置的 host 应包含 /emby/ 前缀，供共享 embybrowse 正确拼 URL。
+    """
+    ugreen, _ = _build_media_service()
+
+    cfg = ugreen._media_service_browse_config()
+
+    assert cfg is not None
+    assert cfg.host == "https://nas.example:9443/emby/"
+    assert cfg.api_prefix == ""
 
 
 class _DashboardRepository:
