@@ -18,6 +18,7 @@ import os
 import re
 import threading
 import time
+from collections import deque
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -319,7 +320,7 @@ class _Chunk:
         return self.position > self.end
 
 
-# 全局限速的实时来源：装配后令牌桶按它刷新，配置改动无需重启任务即可生效。
+# 全局限速的实时来源：装配后限速队列按它刷新，配置改动无需重启任务即可生效。
 _RATE_LIMIT_PROVIDER: Optional[Callable[[], int]] = None
 
 
@@ -333,37 +334,68 @@ def configure_rate_limit_provider(provider: Optional[Callable[[], int]]) -> None
     _RATE_LIMIT_PROVIDER = provider
 
 
+@dataclass(slots=True)
+class _RateWaiter:
+    """
+    一个等待全局限速预算的下载分片。
+
+    :param size: 本次要放行的字节数
+    :param event: 状态变化时唤醒等待线程
+    :param stop_event: 调用方的停止信号
+    :param state: queued、leading、granted 或 canceled
+    :param deadline: 作为队首时的计划放行时刻
+    :param generation: 预订时使用的限速代次
+    """
+
+    size: int
+    event: threading.Event
+    stop_event: Optional[threading.Event] = None
+    state: str = "queued"
+    deadline: float = 0.0
+    generation: int = -1
+
+
 class _RateLimiter:
     """
-    进程级共享令牌桶：整个下载器的所有任务、所有连接合计受同一个上限约束。
+    进程级共享限速队列：整个下载器的所有任务、所有连接合计受同一个上限约束。
 
     历史实现由每个 ``ChunkedDownloader`` 自建一个桶，等于「每文件限速」，
     多文件并发时会成倍放大（3 文件各限 1MB/s 实测合计 3MB/s）；改成进程内
-    单例后，任意任务与文件组合都受同一上限约束。装配了配置来源后，令牌桶每
+    单例后，任意任务与文件组合都受同一上限约束。装配了配置来源后，限速队列每
     两秒按当前配置刷新，改完限速不必等文件重开就生效。
+
+    每个请求先进入 FIFO 队列，只有队首负责计时：它按当前限速等到自己的发送
+    时段结束后，再把队首交给下一个请求。等待期间不占用调用线程去叠加
+    ``sleep``，所以并发连接再多也只能按顺序领到自己的那一份预算，不会在
+    1 秒后集体放行。
     """
 
     _shared: Optional["_RateLimiter"] = None
     _shared_lock = threading.Lock()
     # 配置刷新间隔：够快让改动几秒内生效，又不至于每个分片都读一次配置。
     _REFRESH_SECONDS = 2.0
+    # 等待放行时检查停止信号的最长间隔。
+    _WAIT_POLL_SECONDS = 0.25
 
     def __init__(self) -> None:
         """
-        初始化空桶，限速值由使用方通过 ``set_limit`` 写入。
+        初始化空队列，限速值由使用方通过 ``set_limit`` 写入。
         """
-        self._lock = threading.Lock()
+        self._condition = threading.Condition()
         self._bytes_per_second = 0
-        self._started = time.monotonic()
-        self._sent = 0
+        self._generation = 0
+        self._active: Optional[_RateWaiter] = None
+        self._queue: deque[_RateWaiter] = deque()
+        self._closed = False
         self._refreshed_at = 0.0
+        self._refresh_lock = threading.Lock()
 
     @classmethod
     def shared(cls) -> "_RateLimiter":
         """
         返回进程内共享桶。
 
-        :return: 共享令牌桶
+        :return: 共享限速队列
         """
         if cls._shared is None:
             with cls._shared_lock:
@@ -377,6 +409,8 @@ class _RateLimiter:
         丢弃共享桶，供测试隔离使用；生产路径不调用。
         """
         with cls._shared_lock:
+            if cls._shared is not None:
+                cls._shared.close()
             cls._shared = None
 
     @property
@@ -388,39 +422,128 @@ class _RateLimiter:
 
     def set_limit(self, limit_bytes: int) -> None:
         """
-        更新限速值；变化时清零累计量，避免换档后按旧账拖慢。
+        更新限速值；变化时唤醒队首按新速率重算当前剩余等待。
 
         同一配置下的并发任务会写入相同值，此时不做任何重置。
 
         :param limit_bytes: 限速字节每秒，0 表示不限速
         """
         value = max(int(limit_bytes or 0), 0)
-        with self._lock:
+        with self._condition:
             if value == self._bytes_per_second:
                 return
             self._bytes_per_second = value
-            self._started = time.monotonic()
-            self._sent = 0
+            self._generation += 1
+            if value <= 0:
+                self._release_all_locked()
+            self._condition.notify_all()
 
-    def consume(self, size: int) -> None:
+    def consume(self, size: int, stop_event: Optional[threading.Event] = None) -> None:
         """
-        按累计字节数与限速计算需要等待的时间。
+        排队等待本次请求的发送时段，直到预算轮到它或收到停止信号。
 
         :param size: 本次写入的字节数
+        :param stop_event: 外部停止信号；等待中置位时尽快返回
         """
-        self._refresh_limit()
-        if not self._bytes_per_second:
+        size = max(int(size or 0), 0)
+        if size <= 0:
             return
-        with self._lock:
-            now = time.monotonic()
-            self._sent += size
-            wait = self._sent / self._bytes_per_second - (now - self._started)
-            if wait <= 0:
-                # 空闲后重新锚定，避免长时间空转攒出一次性突发额度。
-                self._sent = 0
-                self._started = now
-        if wait > 0:
-            time.sleep(min(wait, 1.0))
+        self._refresh_limit()
+        with self._condition:
+            if self._closed or self._bytes_per_second <= 0:
+                return
+            if stop_event is not None and stop_event.is_set():
+                return
+            waiter = _RateWaiter(size=size, event=threading.Event(), stop_event=stop_event)
+            self._queue.append(waiter)
+            if self._active is None:
+                self._promote_next_locked()
+        while waiter.state == "queued":
+            waiter.event.wait()
+        if waiter.state == "leading":
+            self._lead(waiter)
+
+    def _promote_next_locked(self) -> None:
+        """
+        把队首交给下一个未取消的请求；调用方必须持有条件锁。
+        """
+        while self._queue:
+            waiter = self._queue.popleft()
+            if waiter.state == "canceled":
+                continue
+            self._active = waiter
+            waiter.state = "leading"
+            waiter.event.set()
+            return
+        self._active = None
+
+    def _lead(self, waiter: _RateWaiter) -> None:
+        """
+        由队首请求等待自己的发送时段，并在结束时把队首交给下一个请求。
+
+        队首同时承担停止巡检：最多每 0.25 秒检查队首与队列里的停止信号，避免
+        暂停任务还卡在长时间等待里。
+
+        :param waiter: 当前队首请求
+        """
+        while True:
+            with self._condition:
+                if self._closed or waiter.state != "leading" or self._active is not waiter:
+                    return
+                self._cancel_stopped_locked()
+                if waiter.state != "leading":
+                    return
+                rate = self._bytes_per_second
+                if rate <= 0:
+                    waiter.state = "granted"
+                    self._active = None
+                    self._promote_next_locked()
+                    return
+                now = time.monotonic()
+                if waiter.deadline <= 0 or waiter.generation != self._generation:
+                    waiter.deadline = now + waiter.size / rate
+                    waiter.generation = self._generation
+                remaining = waiter.deadline - now
+                if remaining <= 0:
+                    waiter.state = "granted"
+                    self._active = None
+                    self._promote_next_locked()
+                    return
+                self._condition.wait(timeout=min(remaining, self._WAIT_POLL_SECONDS))
+
+    def _cancel_stopped_locked(self) -> None:
+        """
+        标记已停止的队首和排队请求；调用方必须持有条件锁。
+        """
+        if self._active is not None and self._active.stop_event is not None and self._active.stop_event.is_set():
+            self._active.state = "canceled"
+            self._active = None
+            self._promote_next_locked()
+        for waiter in self._queue:
+            if waiter.state == "queued" and waiter.stop_event is not None and waiter.stop_event.is_set():
+                waiter.state = "canceled"
+                waiter.event.set()
+
+    def _release_all_locked(self) -> None:
+        """
+        放行并清空全部等待者，用于关闭限速器或切换到不限速。
+        """
+        if self._active is not None:
+            self._active.state = "granted"
+            self._active = None
+        while self._queue:
+            waiter = self._queue.popleft()
+            waiter.state = "granted"
+            waiter.event.set()
+
+    def close(self) -> None:
+        """
+        关闭限速器并放行所有等待者，供测试隔离与进程退出使用。
+        """
+        with self._condition:
+            self._closed = True
+            self._release_all_locked()
+            self._condition.notify_all()
 
     def _refresh_limit(self) -> None:
         """
@@ -431,18 +554,19 @@ class _RateLimiter:
         provider = _RATE_LIMIT_PROVIDER
         if provider is None:
             return
-        now = time.monotonic()
-        if now - self._refreshed_at < self._REFRESH_SECONDS:
-            return
-        self._refreshed_at = now
-        try:
-            value = int(provider() or 0)
-        except Exception as error:  # noqa: BLE001 - 配置不可用时沿用当前值
-            logger.warning(f"全局限速读取失败，沿用当前值：{type(error).__name__}")
-            return
-        if value != self._bytes_per_second:
-            logger.info(f"全局限速调整为 {value / 1024 / 1024:.2f} MB/s（0 表示不限速）")
-        self.set_limit(value)
+        with self._refresh_lock:
+            now = time.monotonic()
+            if now - self._refreshed_at < self._REFRESH_SECONDS:
+                return
+            self._refreshed_at = now
+            try:
+                value = int(provider() or 0)
+            except Exception as error:  # noqa: BLE001 - 配置不可用时沿用当前值
+                logger.warning(f"全局限速读取失败，沿用当前值：{type(error).__name__}")
+                return
+            if value != self._bytes_per_second:
+                logger.info(f"全局限速调整为 {value / 1024 / 1024:.2f} MB/s（0 表示不限速）")
+            self.set_limit(value)
 
 
 def _is_too_many_files(error: BaseException) -> bool:
@@ -1229,7 +1353,7 @@ class ChunkedDownloader:
             chunk.digest.update(data)
             with self._lock:
                 self._written += len(data)
-            self.limiter.consume(len(data))
+            self.limiter.consume(len(data), self.stop_event)
             self._report()
             if chunk.done:
                 chunk.expected_digest = chunk.digest.hexdigest()
@@ -1385,7 +1509,7 @@ class ChunkedDownloader:
                 chunk.position = position
             with self._lock:
                 self._written = position
-            self.limiter.consume(len(data))
+            self.limiter.consume(len(data), self.stop_event)
             self._report()
         return position
 
@@ -1797,9 +1921,15 @@ class HlsDownloader:
                 raise LinkExpired(f"HLS 直链返回 HTTP {status}")
             if status != 200:
                 raise DownloadError(f"HLS 请求失败：HTTP {status}")
-            data = b"".join(response.iter_content(chunk_size=self.buffer_size))
-        # HLS 与分片下载共用同一个限速桶，否则单流平台会绕过全局限速。
-        self.limiter.consume(len(data))
+            chunks: List[bytes] = []
+            for data in response.iter_content(chunk_size=self.buffer_size):
+                if not data:
+                    continue
+                # HLS 与分片下载共用同一个限速桶；按块排队，不能整段读完再补睡。
+                self.limiter.consume(len(data), self.stop_event)
+                self._check_stop()
+                chunks.append(data)
+        data = b"".join(chunks)
         return data
 
     def _check_stop(self) -> None:

@@ -223,6 +223,151 @@ def test_rate_limit_is_shared_by_all_concurrent_files(
     assert 3 * len(payload) / elapsed <= RATE_TOLERANCE * LIMIT
 
 
+def test_rate_limit_caps_512_way_contention() -> None:
+    """
+    512 路并发也只能按全局限速放行，不能靠线程数把总量放大。
+
+    历史实现在锁外按每个调用各自 sleep(min(wait, 1.0))；线程一多就不再是
+    一个共享预算，而是每个线程各自在 1 秒后继续读，吞吐随连接数增长。
+    """
+    limit = 5 * 1024 * 1024
+    limiter = engine._RateLimiter.shared()
+    limiter.set_limit(limit)
+    workers = 512
+    chunk = 64 * 1024
+    start = threading.Barrier(workers + 1)
+    total = [0]
+    total_lock = threading.Lock()
+    errors: List[BaseException] = []
+
+    def consume() -> None:
+        """并发读取一个分片，验证共享桶不会按线程数放大。"""
+        try:
+            start.wait()
+            limiter.consume(chunk)
+            with total_lock:
+                total[0] += chunk
+        except BaseException as error:  # noqa: BLE001 - 用例内收集全部失败
+            errors.append(error)
+
+    threads = [threading.Thread(target=consume) for _ in range(workers)]
+    for thread in threads:
+        thread.start()
+    started = time.monotonic()
+    start.wait()
+    for thread in threads:
+        thread.join()
+    elapsed = max(time.monotonic() - started, 1e-6)
+    throughput = total[0] / elapsed
+
+    assert not errors
+    # 512 × 64KiB = 32MiB 的队列在 5MiB/s 下约需 6.4 秒；旧实现约 1 秒就放完。
+    assert throughput <= RATE_TOLERANCE * limit, f"高并发限速失守：{throughput / 1024 / 1024:.2f}MiB/s"
+    assert total[0] >= 5 * 1024 * 1024, f"限速疑似死锁：只放行 {total[0]} 字节"
+
+
+def test_rate_limit_holds_three_second_window_under_512_way_load() -> None:
+    """
+    512 路持续竞争时，3 秒窗口的总吞吐仍要落在限速值附近。
+    """
+    limit = 5 * 1024 * 1024
+    limiter = engine._RateLimiter.shared()
+    limiter.set_limit(limit)
+    workers = 512
+    chunk = 64 * 1024
+    start = threading.Barrier(workers + 1)
+    stop = threading.Event()
+    total = [0]
+    total_lock = threading.Lock()
+    errors: List[BaseException] = []
+
+    def consume() -> None:
+        """持续下载分片，直到主线程结束采样窗口。"""
+        try:
+            start.wait()
+            while not stop.is_set():
+                limiter.consume(chunk, stop)
+                if stop.is_set():
+                    break
+                with total_lock:
+                    total[0] += chunk
+        except BaseException as error:  # noqa: BLE001 - 用例内收集全部失败
+            errors.append(error)
+
+    threads = [threading.Thread(target=consume) for _ in range(workers)]
+    for thread in threads:
+        thread.start()
+    started = time.monotonic()
+    start.wait()
+    time.sleep(3.0)
+    stop.set()
+    stopped = time.monotonic()
+    for thread in threads:
+        thread.join()
+    elapsed = max(stopped - started, 1e-6)
+    throughput = total[0] / elapsed
+
+    assert not errors
+    assert total[0] >= 5 * 1024 * 1024, f"3 秒窗口只放行 {total[0]} 字节"
+    assert throughput <= RATE_TOLERANCE * limit, f"3 秒窗口限速失守：{throughput / 1024 / 1024:.2f}MiB/s"
+
+
+def test_rate_limit_wait_can_be_cancelled() -> None:
+    """
+    限速等待必须响应停止信号，不能让暂停一直卡到额度排完。
+    """
+    limiter = engine._RateLimiter.shared()
+    limiter.set_limit(LIMIT)
+    stop = threading.Event()
+    returned = threading.Event()
+    errors: List[BaseException] = []
+
+    def consume() -> None:
+        """请求一个远超当前额度的块，等待外部取消。"""
+        try:
+            limiter.consume(8 * 1024 * 1024, stop)
+            returned.set()
+        except BaseException as error:  # noqa: BLE001 - 用例内收集全部失败
+            errors.append(error)
+
+    thread = threading.Thread(target=consume)
+    thread.start()
+    time.sleep(0.1)
+    cancelled_at = time.monotonic()
+    stop.set()
+    thread.join(2.0)
+
+    assert not thread.is_alive()
+    assert returned.is_set()
+    assert not errors
+    assert time.monotonic() - cancelled_at < 2.0
+
+
+def test_rate_limit_increase_applies_to_active_wait() -> None:
+    """
+    运行中提高全局限速，当前等待也要按新速率重算，不能等旧额度走完。
+    """
+    limiter = engine._RateLimiter.shared()
+    limiter.set_limit(LIMIT)
+    finished = threading.Event()
+
+    def consume() -> None:
+        """请求一个按旧速率需要四秒的块。"""
+        limiter.consume(4 * 1024 * 1024)
+        finished.set()
+
+    thread = threading.Thread(target=consume)
+    thread.start()
+    time.sleep(0.2)
+    changed_at = time.monotonic()
+    limiter.set_limit(4 * LIMIT)
+    thread.join(2.0)
+
+    assert not thread.is_alive()
+    assert finished.is_set()
+    assert time.monotonic() - changed_at < 2.0
+
+
 def test_rate_limit_caps_single_file(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -287,6 +432,47 @@ def test_hls_download_obeys_rate_limit(
 
     assert (tmp_path / "hls.mp4").stat().st_size == 2 * len(segment)
     assert 2 * len(segment) / elapsed <= RATE_TOLERANCE * LIMIT
+
+
+def test_hls_streaming_obeys_shared_limit_for_concurrent_files(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """
+    两个 HLS 文件共用一个限速桶，且不能把整段先读进内存再一次性补睡。
+    """
+    segment = b"\x5a" * (4 * 1024 * 1024)
+    playlist = "#EXTM3U\n#EXTINF:1,\nseg0.ts\n"
+    http = _FakeHttp(segment, playlist)
+    _install_http(monkeypatch, http)
+    limit = 2 * 1024 * 1024
+    errors: List[BaseException] = []
+    start = threading.Barrier(3)
+
+    def run(index: int) -> None:
+        """并发下载一个 HLS 文件。"""
+        try:
+            start.wait()
+            engine.HlsDownloader(
+                target=tmp_path / f"hls-{index}.mp4",
+                links=_links("https://cdn.example.com/index.m3u8"),
+                rate_limit_bytes=limit,
+            ).run(_provider)
+        except BaseException as error:  # noqa: BLE001 - 用例内收集全部失败
+            errors.append(error)
+
+    threads = [threading.Thread(target=run, args=(index,)) for index in range(2)]
+    for thread in threads:
+        thread.start()
+    started = time.monotonic()
+    start.wait()
+    for thread in threads:
+        thread.join()
+    elapsed = max(time.monotonic() - started, 1e-6)
+    total = 2 * len(segment)
+
+    assert not errors
+    assert all((tmp_path / f"hls-{index}.mp4").stat().st_size == len(segment) for index in range(2))
+    assert total / elapsed <= RATE_TOLERANCE * limit
 
 
 def test_rate_limit_follows_config_provider(
