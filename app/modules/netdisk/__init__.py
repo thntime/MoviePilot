@@ -27,7 +27,7 @@ from app.application.netdisk.batch_judge import BatchDecision, judge_batch
 from app.application.netdisk.files import NetdiskFilesService
 from app.application.netdisk.registry import find_adapter
 from app.application.netdisk.resolve import NetdiskResolveService
-from app.application.netdisk.settings import enabled_platforms
+from app.application.netdisk.settings import enabled_platforms, schedule_limit_bytes as _schedule_limit_bytes
 from app.application.netdisk.share_blacklist import get_share_blacklist
 from app.domain.episode import episode_numbers, is_special_name
 from app.domain.netdisk import (
@@ -587,58 +587,6 @@ def _sample_task_speed(state: Dict[str, Any], done: float, now: float) -> Option
         state["speed"] = speed
         return speed
     return float(state["speed"]) or None
-
-
-_TIME_OF_DAY_PATTERN = re.compile(r"^(\d{1,2}):(\d{2})$")
-
-
-def _parse_clock(value: Any) -> Optional[int]:
-    """
-    把 "HH:MM" 解析为当天分钟数。
-
-    :param value: 时间文本
-    :return: 当天分钟数；格式非法返回空
-    """
-    match = _TIME_OF_DAY_PATTERN.match(_as_text(value))
-    if not match:
-        return None
-    hour, minute = int(match.group(1)), int(match.group(2))
-    if hour > 23 or minute > 59:
-        return None
-    return hour * 60 + minute
-
-
-def _schedule_limit_bytes(schedule: Any, now: Optional[datetime] = None) -> Optional[int]:
-    """
-    按时段表解析当前生效的限速。
-
-    时段项形如 ``{"start": "22:00", "end": "02:00", "limit": 5}``，``limit`` 单位为
-    MB/s；``start`` 晚于 ``end`` 视为跨零点。不在任何时段内时返回空，由调用方
-    回落到常驻限速。
-
-    :param schedule: 时段列表
-    :param now: 参考时间，默认取本机当前时间
-    :return: 命中时段的限速字节/秒；未命中返回空
-    """
-    if not isinstance(schedule, (list, tuple)):
-        return None
-    current = now or datetime.now()
-    minutes = current.hour * 60 + current.minute
-    for entry in schedule:
-        if not isinstance(entry, Mapping):
-            continue
-        start = _parse_clock(entry.get("start"))
-        end = _parse_clock(entry.get("end"))
-        try:
-            limit = float(entry.get("limit") or 0)
-        except (TypeError, ValueError):
-            continue
-        if start is None or end is None or limit <= 0:
-            continue
-        hit = start <= minutes < end if start <= end else (minutes >= start or minutes < end)
-        if hit:
-            return int(limit * 1024 * 1024)
-    return None
 
 
 def _downloader_config_snapshot() -> Dict[str, Any]:

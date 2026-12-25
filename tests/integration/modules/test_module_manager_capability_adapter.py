@@ -1493,3 +1493,165 @@ def test_global_music_switch_controls_music_module_activation(enabled):
         assert should_run_host_module(specs[module_id], snapshot) is enabled
         assert "MUSIC_ENABLE" in specs[module_id].watch
     assert should_run_host_module(specs["DoubanModule"], snapshot)
+
+
+def test_netdisk_rate_limit_change_skips_reload_and_keeps_task_alive(tmp_path: Path) -> None:
+    """
+    纯限速变更不得重载 NetdiskModule 或打断任务；结构字段变更仍须重载。
+    """
+    body = r"""
+import threading
+
+import app.application.configuration as configuration
+import app.runtime.extensions.module.manager as manager_module
+from app.db.oper.systemconfig import SystemConfigOper
+from app.modules.netdisk import _current_rate_limit_bytes, store
+from app.runtime.capabilities.registry import CapabilityRegistry
+from app.runtime.events import Event
+from app.runtime.extensions.module.adapter import (
+    HOST_MODULE_KIND,
+    HOST_MODULE_SELECTOR_SCHEMAS,
+    build_host_module_registry,
+)
+from app.runtime.extensions.service import configure_service_config_reader
+from app.schemas.event import ConfigChangeEventData
+from app.schemas.types import EventType
+
+full_registry = build_host_module_registry()
+netdisk_spec = full_registry.require_spec("NetdiskModule")
+registry = CapabilityRegistry(
+    {netdisk_spec.id: netdisk_spec},
+    kinds={HOST_MODULE_KIND},
+    selector_schemas=HOST_MODULE_SELECTOR_SCHEMAS,
+)
+manager_module.build_host_module_registry = lambda: registry
+
+config_values = {
+    "Downloaders": [{
+        "name": "网盘下载器",
+        "type": "netdisk",
+        "default": True,
+        "enabled": True,
+        "config": {
+            "rate_limit": 5120,
+            "speed_schedule": [],
+            "threads": 8,
+            "max_tasks": 3,
+        },
+        "path_mapping": [],
+    }],
+}
+
+
+def get_config(_self, key=None):
+    '''把配置读取限定在本用例的内存值。'''
+    key_value = getattr(key, "value", key)
+    if key_value is None:
+        return dict(config_values)
+    return config_values.get(key_value)
+
+
+class _ConfiguredReader:
+    '''为网盘限速 provider 提供同一份内存配置。'''
+
+    def get(self, key=None):
+        '''读取一份隔离的配置值。'''
+        return get_config(None, key)
+
+
+SystemConfigOper.get = get_config
+configure_service_config_reader(lambda key: SystemConfigOper().get(key))
+configuration.get_configured_system_config = lambda: _ConfiguredReader()
+
+manager = manager_module.ModuleManager()
+module = manager.get_running_module("NetdiskModule")
+assert module is not None
+
+task_names = ("task-a", "task-b")
+stop_events = []
+threads = []
+for task_name in task_names:
+    stop_event = threading.Event()
+    thread = threading.Thread(target=stop_event.wait, daemon=True)
+    thread.start()
+    module._stops[task_name] = stop_event
+    module._tasks[task_name] = {"stop": stop_event}
+    store.upsert_task(task_name, {"state": "downloading"})
+    stop_events.append(stop_event)
+    threads.append(thread)
+store.upsert_task("paused", {"state": "paused", "paused_reason": "user"})
+
+
+def save(**changes):
+    '''模拟已保存 Downloaders 后发出的真实配置事件。'''
+    config_values["Downloaders"][0]["config"].update(changes)
+    manager.handle_config_changed(
+        Event(
+            EventType.ConfigChanged,
+            ConfigChangeEventData(
+                key="Downloaders",
+                value=config_values["Downloaders"],
+            ),
+        )
+    )
+
+
+generation_before_rate = manager._runtime.snapshot("NetdiskModule").generation
+
+
+def assert_downloads_untouched() -> None:
+    '''确认两条活跃任务和暂停任务都没有被限速热更新影响。'''
+    assert manager.get_running_module("NetdiskModule") is module
+    assert manager._runtime.snapshot("NetdiskModule").generation == generation_before_rate
+    for task_name, stop_event, thread in zip(task_names, stop_events, threads):
+        assert module._stops.get(task_name) is stop_event
+        assert not stop_event.is_set()
+        assert thread.is_alive()
+        assert store.get_task(task_name)["state"] == "downloading"
+    assert store.get_task("paused")["state"] == "paused"
+
+
+save(rate_limit=2048)
+assert_downloads_untouched()
+assert _current_rate_limit_bytes() == 2048 * 1024
+
+save(rate_limit=8192)
+assert_downloads_untouched()
+assert _current_rate_limit_bytes() == 8192 * 1024
+
+save(speed_schedule=[{"start": "00:00", "end": "00:00", "limit": 1}])
+assert_downloads_untouched()
+assert _current_rate_limit_bytes() == 8192 * 1024
+
+save(rate_limit=5120)
+assert_downloads_untouched()
+assert _current_rate_limit_bytes() == 5120 * 1024
+
+save(threads=16)
+generation_after_threads = manager._runtime.snapshot("NetdiskModule").generation
+assert generation_after_threads > generation_before_rate
+for stop_event, thread in zip(stop_events, threads):
+    assert stop_event.is_set()
+    thread.join(timeout=2)
+    assert not thread.is_alive()
+assert manager.get_running_module("NetdiskModule") is module
+assert store.get_task("paused")["state"] == "paused"
+
+structural_stops = [threading.Event() for _ in task_names]
+for task_name, structural_stop in zip(task_names, structural_stops):
+    module._stops[task_name] = structural_stop
+save(rate_limit=20480, threads=8)
+assert manager._runtime.snapshot("NetdiskModule").generation > generation_after_threads
+assert all(stop_event.is_set() for stop_event in structural_stops)
+
+config_values["Downloaders"][0]["enabled"] = False
+manager.handle_config_changed(
+    Event(
+        EventType.ConfigChanged,
+        ConfigChangeEventData(key="Downloaders", value=config_values["Downloaders"]),
+    )
+)
+assert manager.get_running_module("NetdiskModule") is None
+manager.shutdown()
+"""
+    _run_real_host_module_check(tmp_path, body)

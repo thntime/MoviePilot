@@ -39,7 +39,10 @@ from app.schemas.types import (
     NotificationChannel,
     OtherModulesType,
     StorageSchema,
+    SystemConfigKey,
 )
+
+_NETDISK_HOT_RELOAD_FIELDS = frozenset({"rate_limit", "speed_schedule"})
 
 
 class ModuleManager(metaclass=Singleton):
@@ -71,6 +74,8 @@ class ModuleManager(metaclass=Singleton):
         self._lifecycle_lock = threading.RLock()
         self._modules: dict[str, type] = {}
         self._running_modules: dict[str, Any] = {}
+        self._last_downloaders_config_signature: Optional[Tuple[Any, ...]] = None
+        self._last_downloaders_reload_signature: Optional[Tuple[Any, ...]] = None
         registry = build_host_module_registry()
         self._runtime = CapabilityRuntime(
             registry,
@@ -228,6 +233,38 @@ class ModuleManager(metaclass=Singleton):
         errors = getter()
         return dict(errors) if isinstance(errors, dict) else {}
 
+    @staticmethod
+    def _downloaders_reload_signatures(
+        snapshot: Any,
+    ) -> Optional[Tuple[Tuple[Any, ...], Tuple[Any, ...]]]:
+        """
+        生成下载器配置的完整签名和重载签名。
+
+        只有网盘下载器的 rate_limit / speed_schedule 属于热字段；其他下载器
+        配置和网盘的结构配置仍参与比较，确保结构改动不会被误判成限速变更。
+
+        :param snapshot: 本轮宿主模块配置快照
+        :return: (完整签名, 剔除热字段后的签名)；本轮没有下载器配置时为 None
+        """
+        configs = snapshot.services.get(SystemConfigKey.Downloaders.value)
+        if configs is None:
+            return None
+        full: list[dict[str, Any]] = []
+        reloadable: list[dict[str, Any]] = []
+        for item in configs:
+            data = item.model_dump() if hasattr(item, "model_dump") else dict(item)
+            full.append(data)
+            if data.get("type") == "netdisk":
+                normalized = dict(data)
+                config = dict(normalized.get("config") or {})
+                for field in _NETDISK_HOT_RELOAD_FIELDS:
+                    config.pop(field, None)
+                normalized["config"] = config
+                reloadable.append(normalized)
+            else:
+                reloadable.append(data)
+        return tuple(full), tuple(reloadable)
+
     def _reconcile(
         self,
         *,
@@ -249,6 +286,21 @@ class ModuleManager(metaclass=Singleton):
         with self._lifecycle_lock:
             selected = self._select_reconcile_specs(changed_keys)
             snapshot = capture_host_module_config(selected)
+            downloaders_signatures = self._downloaders_reload_signatures(snapshot)
+            downloaders_signature = (
+                downloaders_signatures[1] if downloaders_signatures is not None else None
+            )
+            downloaders_hot_reload = (
+                reload_running
+                and changed_keys is not None
+                and SystemConfigKey.Downloaders.value in changed_keys
+                and downloaders_signatures is not None
+                and self._last_downloaders_config_signature is not None
+                and downloaders_signatures[0] != self._last_downloaders_config_signature
+                and downloaders_signature is not None
+                and downloaders_signature == self._last_downloaders_reload_signature
+            )
+            reconcile_failed = False
             for spec in selected:
                 desired = should_run_host_module(spec, snapshot)
                 running = self._runtime.get_running(spec.id)
@@ -266,6 +318,14 @@ class ModuleManager(metaclass=Singleton):
                         )
                         self._remember_materialized(spec.id, type(instance))
                     elif desired and running is not None and should_reload:
+                        if (
+                            downloaders_hot_reload
+                            and changed_keys is not None
+                            and changed_keys.intersection(spec.watch)
+                            == {SystemConfigKey.Downloaders.value}
+                        ):
+                            logger.info("Downloaders 仅变更限速字段，跳过 %s 重载", spec.id)
+                            continue
                         acted = True
                         instance = self._runtime.reload(spec.id, reason=reason)
                         self._remember_materialized(spec.id, type(instance))
@@ -274,7 +334,12 @@ class ModuleManager(metaclass=Singleton):
                         self._runtime.stop(spec.id, reason=reason)
                 except Exception:
                     # 单能力失败由 Runtime 完整记录；其它无依赖能力继续 reconcile。
+                    reconcile_failed = True
                     continue
+            if downloaders_signatures is not None and not reconcile_failed:
+                self._last_downloaders_config_signature = downloaders_signatures[0]
+                if acted and downloaders_signature is not None:
+                    self._last_downloaders_reload_signature = downloaders_signature
             if acted or not reload_degraded_only:
                 self._refresh_running_projection()
         return acted

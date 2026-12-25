@@ -268,6 +268,30 @@ class DownloadTaskUpdateRequest(BaseModel):
     seeding_time_limit: Optional[int] = Field(default=None, description="做种时间限制，单位为分钟；具体支持范围由下载器决定")
 
 
+class NetdiskRateLimitData(BaseModel):
+    """
+    网盘全局限速的基础值、当前生效值和时段覆盖状态。
+
+    :param rate_limit_kb: 下载器配置中的常驻限速，单位 KB/s；0 表示不限速
+    :param effective_limit_kb: 计入时段覆盖后的当前限速，单位 KB/s；0 表示不限速
+    :param scheduled: 当前是否命中时段限速
+    """
+
+    rate_limit_kb: int = Field(description="常驻限速，单位 KB/s；0 表示不限速")
+    effective_limit_kb: int = Field(description="当前生效限速，单位 KB/s；0 表示不限速")
+    scheduled: bool = Field(description="当前是否命中时段限速")
+
+
+class NetdiskRateLimitUpdateRequest(BaseModel):
+    """
+    更新网盘全局限速的请求。
+
+    :param rate_limit_kb: 新的常驻限速，单位 KB/s；0 表示不限速
+    """
+
+    rate_limit_kb: int = Field(ge=0, strict=True, description="常驻限速，单位 KB/s；0 表示不限速")
+
+
 class DownloadTaskMutationResult(BaseModel):
     """
     下载任务单个修改动作的执行结果。

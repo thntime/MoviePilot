@@ -500,6 +500,25 @@ def test_rate_limit_follows_config_provider(
     assert len(payload) / elapsed <= RATE_TOLERANCE * LIMIT
 
 
+def test_rate_limit_provider_change_applies_after_refresh_window() -> None:
+    """
+    配置来源换值后，下一次刷新窗口内的消费必须采用新限速，不需要重开任务。
+    """
+    values = {"limit": LIMIT}
+    engine.configure_rate_limit_provider(lambda: values["limit"])
+    limiter = engine._RateLimiter.shared()
+    limiter.set_limit(0)
+    limiter._refreshed_at = 0.0
+    limiter.consume(1)
+    assert limiter.bytes_per_second == LIMIT
+
+    values["limit"] = 4 * LIMIT
+    limiter._refreshed_at = time.monotonic() - engine._RateLimiter._REFRESH_SECONDS
+    limiter.consume(1)
+    assert limiter.bytes_per_second == 4 * LIMIT
+    assert engine._RateLimiter._REFRESH_SECONDS <= 2.0
+
+
 def test_schedule_limit_hits_inside_window_and_skips_outside() -> None:
     """
     时段表命中时用时段限速，未命中时返回空，由调用方回落到常驻限速。

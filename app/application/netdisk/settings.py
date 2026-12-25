@@ -6,6 +6,10 @@
 
 from __future__ import annotations
 
+import re
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Optional
 
 from app.application.configuration import get_configured_system_config
@@ -22,6 +26,7 @@ _RETRIES_MIN = 1
 _RETRIES_MAX = 10
 _BUFFER_MIN = 16 * 1024
 _BUFFER_MAX = 1024 * 1024
+_TIME_OF_DAY_PATTERN = re.compile(r"^(\d{1,2}):(\d{2})$")
 
 
 def _clamp(value: Any, default: int, minimum: int, maximum: int) -> int:
@@ -59,6 +64,230 @@ def _flag(value: Any, default: bool) -> bool:
     if text in {"0", "false", "no", "off"}:
         return False
     return default
+
+
+@dataclass(frozen=True, slots=True)
+class NetdiskRateLimitState:
+    """
+    网盘全局限速的基础值与当前生效值。
+
+    :param rate_limit_kb: 下载器配置中的常驻限速，单位 KB/s
+    :param effective_limit_kb: 计入时段覆盖后的当前限速，单位 KB/s
+    :param scheduled: 当前是否命中时段限速
+    """
+
+    rate_limit_kb: int
+    effective_limit_kb: int
+    scheduled: bool
+
+
+@dataclass(frozen=True, slots=True)
+class NetdiskRateLimitUpdateResult:
+    """
+    一次网盘限速保存的结果及待发布配置值。
+
+    :param state: 保存后的限速快照
+    :param changed: 持久化值是否发生变化
+    :param event_value: 已提交的完整下载器配置，仅供宿主发布变更事件
+    """
+
+    state: NetdiskRateLimitState
+    changed: bool
+    event_value: Any
+
+
+class NetdiskRateLimitNotFoundError(LookupError):
+    """未找到可修改的网盘下载器配置。"""
+
+
+def _non_negative_int(value: Any) -> int:
+    """
+    把配置值宽松转换为非负整数。
+
+    :param value: 原始配置值
+    :return: 非负整数；非法或负值按 0 处理
+    """
+    try:
+        return max(0, int(value or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _parse_clock(value: Any) -> Optional[int]:
+    """
+    把 "HH:MM" 解析为当天分钟数。
+
+    :param value: 时间文本
+    :return: 当天分钟数；格式非法返回空
+    """
+    match = _TIME_OF_DAY_PATTERN.match(str(value or "").strip())
+    if not match:
+        return None
+    hour, minute = int(match.group(1)), int(match.group(2))
+    if hour > 23 or minute > 59:
+        return None
+    return hour * 60 + minute
+
+
+def schedule_limit_bytes(schedule: Any, now: Optional[datetime] = None) -> Optional[int]:
+    """
+    按时段表解析当前生效的限速。
+
+    时段项形如 ``{"start": "22:00", "end": "02:00", "limit": 5}``，``limit`` 单位为
+    MB/s；``start`` 晚于 ``end`` 视为跨零点。不在任何时段内时返回空，由调用方
+    回落到常驻限速。
+
+    :param schedule: 时段列表
+    :param now: 参考时间，默认取本机当前时间
+    :return: 命中时段的限速字节/秒；未命中返回空
+    """
+    if not isinstance(schedule, (list, tuple)):
+        return None
+    current = now or datetime.now()
+    minutes = current.hour * 60 + current.minute
+    for entry in schedule:
+        if not isinstance(entry, Mapping):
+            continue
+        start = _parse_clock(entry.get("start"))
+        end = _parse_clock(entry.get("end"))
+        try:
+            limit = float(entry.get("limit") or 0)
+        except (TypeError, ValueError):
+            continue
+        if start is None or end is None or limit <= 0:
+            continue
+        hit = start <= minutes < end if start <= end else (minutes >= start or minutes < end)
+        if hit:
+            return int(limit * 1024 * 1024)
+    return None
+
+
+def _find_netdisk_config_index(items: list[Any]) -> Optional[int]:
+    """
+    返回限速器实际读取的首份网盘下载器配置下标。
+
+    :param items: 下载器配置列表
+    :return: 首个带有效 config 的网盘下载器下标；未配置时为空
+    """
+    for index, item in enumerate(items):
+        if isinstance(item, Mapping) and item.get("type") == "netdisk":
+            if isinstance(item.get("config"), Mapping):
+                return index
+    return None
+
+
+def _rate_limit_state_from_items(
+    items: Any,
+    now: Optional[datetime] = None,
+) -> Optional[NetdiskRateLimitState]:
+    """
+    从下载器配置列表计算基础限速、生效限速与时段覆盖状态。
+
+    :param items: 下载器配置列表
+    :param now: 参考时间，默认取本机当前时间
+    :return: 限速快照；没有网盘配置时为空
+    """
+    if not isinstance(items, (list, tuple)):
+        return None
+    index = _find_netdisk_config_index(list(items))
+    if index is None:
+        return None
+    raw = dict(items[index].get("config") or {})
+    base_kb = _non_negative_int(raw.get("rate_limit"))
+    scheduled_bytes = schedule_limit_bytes(raw.get("speed_schedule"), now)
+    if scheduled_bytes is not None:
+        return NetdiskRateLimitState(
+            rate_limit_kb=base_kb,
+            effective_limit_kb=scheduled_bytes // 1024,
+            scheduled=True,
+        )
+    if "rate_limit" in raw:
+        effective_bytes = base_kb * 1024
+    else:
+        effective_bytes = _non_negative_int(SystemNetdiskSettings().load().rate_limit)
+    return NetdiskRateLimitState(
+        rate_limit_kb=base_kb,
+        effective_limit_kb=effective_bytes // 1024,
+        scheduled=False,
+    )
+
+
+class NetdiskRateLimitService:
+    """
+    读写网盘全局限速的窄应用服务，只修改首个网盘下载器的 rate_limit。
+    """
+
+    def __init__(self, config: Any = None) -> None:
+        """
+        保存系统配置服务。
+
+        :param config: 可注入的系统配置服务；缺省使用已登记实例
+        """
+        self._config = config
+
+    def _config_service(self) -> Any:
+        """返回本次读写使用的系统配置服务。"""
+        return self._config or get_configured_system_config()
+
+    def snapshot(self, now: Optional[datetime] = None) -> NetdiskRateLimitState:
+        """
+        读取网盘全局限速的当前快照。
+
+        :param now: 参考时间，默认取本机当前时间
+        :return: 基础值、生效值与时段命中状态
+        :raises NetdiskRateLimitNotFoundError: 没有可用的网盘下载器配置
+        """
+        items = self._config_service().get(SystemConfigKey.Downloaders) or []
+        state = _rate_limit_state_from_items(items, now)
+        if state is None:
+            raise NetdiskRateLimitNotFoundError("未配置网盘下载器")
+        return state
+
+    async def update(
+        self,
+        rate_limit_kb: int,
+        now: Optional[datetime] = None,
+    ) -> NetdiskRateLimitUpdateResult:
+        """
+        原子更新首份网盘下载器配置的 rate_limit，并返回保存后的状态。
+
+        :param rate_limit_kb: 新的常驻限速，单位 KB/s；0 表示不限速
+        :param now: 参考时间，默认取本机当前时间
+        :return: 更新结果与待发布的完整下载器配置
+        :raises ValueError: 限速不是非负整数
+        :raises NetdiskRateLimitNotFoundError: 没有可用的网盘下载器配置
+        """
+        if isinstance(rate_limit_kb, bool) or not isinstance(rate_limit_kb, int) or rate_limit_kb < 0:
+            raise ValueError("rate_limit_kb 必须是非负整数")
+        config_service = self._config_service()
+
+        def mutate(current: Any) -> tuple[bool, list[Any]]:
+            """在配置写锁内仅替换网盘下载器的 rate_limit。"""
+            items = list(current or [])
+            index = _find_netdisk_config_index(items)
+            if index is None:
+                raise NetdiskRateLimitNotFoundError("未配置网盘下载器")
+            item = dict(items[index])
+            raw = dict(item.get("config") or {})
+            if "rate_limit" in raw and raw.get("rate_limit") == rate_limit_kb:
+                return False, items
+            raw["rate_limit"] = rate_limit_kb
+            item["config"] = raw
+            items[index] = item
+            return True, items
+
+        changed, event_value = await config_service.async_update_atomically_with_normalized_value(
+            SystemConfigKey.Downloaders,
+            mutate,
+        )
+        state = _rate_limit_state_from_items(event_value, now)
+        if state is None:
+            raise NetdiskRateLimitNotFoundError("未配置网盘下载器")
+        return NetdiskRateLimitUpdateResult(
+            state=state,
+            changed=bool(changed),
+            event_value=event_value,
+        )
 
 
 def enabled_platforms() -> frozenset[NetdiskPlatform]:

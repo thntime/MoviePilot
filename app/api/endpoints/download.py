@@ -9,7 +9,9 @@ from typing import Annotated, Any, List, Optional, Union
 import anyio
 from fastapi import Body, Depends, HTTPException
 
+from app.api.context import get_host_runtime
 from app.api.dependencies.auth import (
+    get_current_active_superuser_async,
     get_current_download_viewer,
     require_web_operation,
     require_web_operation_async,
@@ -30,6 +32,10 @@ from app.application.download.admission import DownloadAuthorizationError, scope
 from app.application.download.organization import organize_existing_source
 from app.application.download.tasks import DownloadTaskMutationService
 from app.application.history import scoped_download_owner
+from app.application.netdisk.settings import (
+    NetdiskRateLimitNotFoundError,
+    NetdiskRateLimitService,
+)
 from app.application.security.authorization import get_channel_authorization
 from app.application.security.url import SecurityUtils
 from app.application.site.query import (
@@ -58,6 +64,8 @@ from app.schemas.download import DownloadSourceClassificationData as _SchemaDown
 from app.schemas.download import DownloadSourceClassificationRequest as _SchemaDownloadSourceClassificationRequest
 from app.schemas.download import DownloadTaskUpdateData as _SchemaDownloadTaskUpdateData
 from app.schemas.download import DownloadTaskUpdateRequest as _SchemaDownloadTaskUpdateRequest
+from app.schemas.download import NetdiskRateLimitData as _SchemaNetdiskRateLimitData
+from app.schemas.download import NetdiskRateLimitUpdateRequest as _SchemaNetdiskRateLimitUpdateRequest
 from app.schemas.download import SubtitleDownloadData as _SchemaSubtitleDownloadData
 from app.schemas.file import FileURI as _SchemaFileURI
 from app.schemas.media import normalize_media_source, resolve_media_identity
@@ -73,6 +81,7 @@ from app.schemas.types import (
     MusicTargetEntityType,
     SystemConfigKey,
 )
+from app.startup.composition.context import HostRuntime
 
 router = ResponseAPIRouter()
 
@@ -874,6 +883,66 @@ async def clients(
     if downloaders:
         return [{"name": d.get("name"), "type": d.get("type")} for d in downloaders if d.get("enabled")]
     return []
+
+
+@router.get(
+    "/netdisk/rate-limit",
+    summary="查询网盘全局限速",
+    response_model=_SchemaResponse[_SchemaNetdiskRateLimitData],
+)
+async def get_netdisk_rate_limit(
+    _: ApiPrincipal = Depends(get_current_active_superuser_async),
+) -> _SchemaResponse[Any]:
+    """
+    查询网盘下载器的常驻限速、当前生效限速和时段覆盖状态（仅管理员）。
+    """
+    try:
+        state = NetdiskRateLimitService().snapshot()
+    except NetdiskRateLimitNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    return _SchemaResponse(
+        success=True,
+        data=_SchemaNetdiskRateLimitData(
+            rate_limit_kb=state.rate_limit_kb,
+            effective_limit_kb=state.effective_limit_kb,
+            scheduled=state.scheduled,
+        ),
+    )
+
+
+@router.put(
+    "/netdisk/rate-limit",
+    summary="更新网盘全局限速",
+    response_model=_SchemaResponse[_SchemaNetdiskRateLimitData],
+)
+async def update_netdisk_rate_limit(
+    payload: _SchemaNetdiskRateLimitUpdateRequest,
+    _: ApiPrincipal = Depends(get_current_active_superuser_async),
+    runtime: HostRuntime = Depends(get_host_runtime),
+) -> _SchemaResponse[Any]:
+    """
+    仅修改网盘下载器配置的 rate_limit（仅管理员）。
+
+    保存后发布统一的 Downloaders 配置变更事件；宿主模块管理器会识别纯限速
+    变更并热更新限速器，不重载 NetdiskModule。
+    """
+    try:
+        result = await NetdiskRateLimitService().update(payload.rate_limit_kb)
+    except NetdiskRateLimitNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    if result.changed:
+        await runtime.system.publish_config_changed(
+            SystemConfigKey.Downloaders.value,
+            result.event_value,
+        )
+    return _SchemaResponse(
+        success=True,
+        data=_SchemaNetdiskRateLimitData(
+            rate_limit_kb=result.state.rate_limit_kb,
+            effective_limit_kb=result.state.effective_limit_kb,
+            scheduled=result.state.scheduled,
+        ),
+    )
 
 
 @router.get("/paths", summary="查询可用下载路径", response_model=List[_SchemaDownloadDirectory])
