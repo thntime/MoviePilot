@@ -33,7 +33,7 @@ def can_union(ours, theirs):
     return False
 
 
-def union(ours, theirs):
+def dedupe(ours, theirs):
     seen = set()
     out = []
     for line in list(ours) + list(theirs):
@@ -43,6 +43,26 @@ def union(ours, theirs):
         if key:
             seen.add(key)
         out.append(line)
+    return out
+
+
+def union(ours, theirs):
+    o = [line for line in ours if line.strip()]
+    t = [line for line in theirs if line.strip()]
+    if not o:
+        return list(theirs)
+    if not t:
+        return list(ours)
+    if all(IMPORT_RE.match(line) for line in o) and all(IMPORT_RE.match(line) for line in t):
+        return dedupe(ours, theirs)
+    if all(KV_RE.match(line) for line in o) and all(KV_RE.match(line) for line in t):
+        return dedupe(ours, theirs)
+    # 不同名称的函数/类定义是两个独立代码块：必须原样保留两侧全部行。
+    # 不能按行去重，否则 try/except/continue 等两侧相同的行会被误删。
+    out = list(ours)
+    if out and out[-1].strip() and theirs and theirs[0].strip():
+        out.append("\r\n" if out[-1].endswith("\r\n") else "\n")
+    out.extend(theirs)
     return out
 
 

@@ -521,6 +521,7 @@ class SiteChain(InteractionChainMixin, ChainBase):
         按站点配置的刷新间隔重新获取 CD 站点的 CloudSaver 令牌。
 
         调度器按固定节拍触发，只有到达各自间隔的站点才会重新登录；单个站点失败不影响其他站点。
+        """
         try:
             snapshots = self.site_repository.list_active()
         except Exception as err:
@@ -532,22 +533,32 @@ class SiteChain(InteractionChainMixin, ChainBase):
                 continue
             site_id = getattr(snapshot, "id", None)
             if site_id is None:
+                continue
+            try:
                 interval = int(getattr(snapshot, "auth_refresh_interval", None) or 300) * 60
             except (TypeError, ValueError):
                 interval = 300 * 60
             last_refreshed = _netdisk_token_refreshed_at.get(site_id, 0.0)
             if last_refreshed and now - last_refreshed < max(interval, 60):
+                continue
             site = _netdisk_site_dict(snapshot)
+            try:
                 refreshed = self.refresh_netdisk_token(site)
+            except Exception as err:
                 logger.warn(f"CD 站点 {site.get('name')} 令牌刷新失败：{err}")
+                continue
             if refreshed:
                 _netdisk_token_refreshed_at[site_id] = now
             else:
                 logger.warn(f"CD 站点 {site.get('name')} 令牌刷新失败，保留上次结果等待下轮")
+
     def _recover_site_icon(self, site_id: int) -> None:
+        """
         仅从当前站点首页重新发现图标，单站失败不影响后续站点数据刷新。
 
         :param site_id: 本轮尚未缓存图标内容的站点主键
+        """
+        try:
             site = self.site_repository.get(site_id)
             if site and site.is_active and site.domain and site_url_access_allowed(site.url):
                 self._cache_site_icon(site, site.domain, site.name, site.url)
