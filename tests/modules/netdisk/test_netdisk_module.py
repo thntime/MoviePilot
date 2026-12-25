@@ -4,6 +4,7 @@
 
 import asyncio
 import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
@@ -14,7 +15,6 @@ import app.modules.netdisk as netdisk_module
 from app.adapters.external.netdisk.pan115 import Pan115Adapter
 from app.api.endpoints import netdisk as netdisk_api
 from app.application.netdisk import registry, share_blacklist
-from app.application.netdisk.batch_judge import BatchDecision
 from app.application.netdisk.contract import NetdiskTuning
 from app.application.netdisk.resolve import ResolvedShare
 from app.application.netdisk.share_blacklist import ShareBlacklistStore
@@ -953,7 +953,7 @@ def test_run_task_isolates_file_failure(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """
-    单个文件下载失败不应拖垮整个任务：删除残片，其余文件正常入库并标记部分完成。
+    单个文件下载失败不应拖垮整个任务：删除残片，保留有效文件并排程自动补缺。
     """
     files = [ShareFile(file_id=str(i), name=f"{i:02d}.mkv", size=1) for i in range(3)]
     links = tuple(DirectLink(url=f"https://cdn/{i}", headers={}, size=1) for i in range(3))
@@ -979,8 +979,13 @@ def test_run_task_isolates_file_failure(
     )
     record = store.get_task("t-partial")
     assert record is not None
-    assert record["state"] == "completed"
+    assert record["state"] == "retry_wait"
     assert record["partial"] is True
+    assert record["retryable"] is True
+    assert record["retry_count"] == 0
+    assert record["next_retry_at"] > 0
+    assert record["progress"] < 100
+    assert record["error"] and "待补" in record["error"]
     assert record["failed_files"][0]["name"] == "02.mkv"
     assert not (tmp_path / "02.mkv").exists()
 
@@ -1746,21 +1751,41 @@ def _partial_three_file_resolver(
     return module
 
 
+def _wait_for_task_state(task_hash: str, states: set[str], timeout: float = 3.0) -> Dict[str, Any]:
+    """
+    等待后台补缺线程把任务推进到目标状态。
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        record = store.get_task(task_hash)
+        if record is not None and record.get("state") in states:
+            return record
+        time.sleep(0.01)
+    raise AssertionError(f"任务 {task_hash} 未进入 {sorted(states)}")
+
+
+@pytest.mark.parametrize("ai_verdict", ["raise", "organize_now", "invalid"])
 def test_run_task_partial_records_ai_decision(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, ai_verdict: str,
 ) -> None:
     """
-    部分完成时调用批次 AI 决策并落库，订阅来源保留 retry_missing 建议。
+    AI 抛异常、organize_now 或非法值都不参与决策，订阅来源直接排程自动补缺。
     """
     module = _partial_three_file_resolver(monkeypatch)
-    captured: Dict[str, Any] = {}
+    ai_calls: List[str] = []
 
-    def fake_judge(summary: Dict[str, Any]) -> BatchDecision:
-        """记录摘要并返回补下缺失集的建议。"""
-        captured.update(summary)
-        return BatchDecision("retry_missing", "缺 2 集", [2])
+    def fake_judge(_summary: Dict[str, Any]) -> Any:
+        """若被调用则模拟三种 AI 结果，并记录调用次数。"""
+        ai_calls.append(ai_verdict)
+        if ai_verdict == "raise":
+            raise RuntimeError("AI unavailable")
+        if ai_verdict == "organize_now":
+            return SimpleNamespace(decision="organize_now", reason="先整理", missing_episodes=[])
+        return SimpleNamespace(decision="not-a-valid-decision", reason="bad", missing_episodes=[999])
 
-    monkeypatch.setattr(netdisk_module, "judge_batch", fake_judge)
+    monkeypatch.setattr(
+        "app.application.netdisk.batch_judge.judge_batch", fake_judge, raising=False
+    )
 
     module._run_task(  # pylint: disable=protected-access
         "t-partial", NetdiskPlatform.QUARK, "https://pan.quark.cn/s/abc", "abc", "",
@@ -1770,26 +1795,23 @@ def test_run_task_partial_records_ai_decision(
 
     record = store.get_task("t-partial")
     assert record is not None
+    assert record["state"] == "retry_wait"
     assert record["partial"] is True
     assert record["missing_episodes"] == [2]
-    assert record["ai_decision"]["decision"] == "retry_missing"
+    assert record["ai_decision"] is None
+    assert record["retryable"] is True
     assert record["warning"].startswith("部分完成")
-    assert captured["source"] == "Subscribe|test"
-    assert captured["failed_files"] == [{"name": "02.mkv", "reason": "模拟损坏"}]
+    assert record["failed_files"] == [{"name": "02.mkv", "reason": "模拟损坏"}]
+    assert ai_calls == []
 
 
 def test_run_task_manual_downgrades_retry_missing(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """
-    手动来源不接受 retry_missing，必须降级为只做说明。
+    手动来源与订阅来源一样自动补缺，不能再把缺集降级成已说明。
     """
     module = _partial_three_file_resolver(monkeypatch)
-    monkeypatch.setattr(
-        netdisk_module,
-        "judge_batch",
-        lambda summary: BatchDecision("retry_missing", "缺 2 集", [2]),
-    )
 
     module._run_task(  # pylint: disable=protected-access
         "t-partial-manual", NetdiskPlatform.QUARK, "https://pan.quark.cn/s/abc", "abc", "",
@@ -1798,8 +1820,250 @@ def test_run_task_manual_downgrades_retry_missing(
 
     record = store.get_task("t-partial-manual")
     assert record is not None
-    assert record["ai_decision"]["decision"] == "explain_only"
-    assert record["ai_decision"]["reason"] == "缺 2 集"
+    assert record["state"] == "retry_wait"
+    assert record["missing_episodes"] == [2]
+    assert record["retryable"] is True
+    assert record["warning"].startswith("部分完成")
+
+
+@pytest.mark.parametrize("source", [None, 'Subscribe|{"id": 7}'])
+def test_partial_retry_only_requests_missing_after_restart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, source: Optional[str],
+) -> None:
+    """
+    重启后自动补缺只请求缺失文件，完成后清掉部分完成与重试标记。
+    """
+    files = [ShareFile(file_id=str(i), name=f"{i:02d}.mkv", size=1) for i in range(1, 4)]
+    links = tuple(DirectLink(url=f"https://cdn/{i}", headers={}, size=1) for i in range(1, 4))
+    resolver = FakeResolver(files, links)
+    monkeypatch.setattr(netdisk_module, "NetdiskResolveService", lambda **kwargs: resolver)
+    module = NetdiskModule()
+    calls: List[str] = []
+    failed_once = {"done": False}
+
+    def fake_download(*args: Any, **kwargs: Any) -> None:
+        """首次 02.mkv 失败，补缺时同一文件成功；记录实际请求的文件名。"""
+        del kwargs
+        item = args[4]
+        target = Path(args[5]) / item.name
+        calls.append(item.name)
+        if item.name == "02.mkv" and not failed_once["done"]:
+            failed_once["done"] = True
+            raise DownloadError("账号冷却中，可重试")
+        target.write_bytes(b"x")
+        target.with_name(target.name + ".done").write_text("1", encoding="utf-8")
+
+    monkeypatch.setattr(module, "_download_one", fake_download)
+    store.upsert_task("t-auto-retry", {
+        "hash": "t-auto-retry", "netdisk_platform": "quark",
+        "share_url": "https://pan.quark.cn/s/abc", "share_code": "abc",
+        "save_path": str(tmp_path), "path": str(tmp_path), "source": source,
+    })
+    module._run_task(  # pylint: disable=protected-access
+        "t-auto-retry", NetdiskPlatform.QUARK, "https://pan.quark.cn/s/abc", "abc", "",
+        tmp_path, None, None, "", NetdiskTuning(max_tasks=1), source=source,
+    )
+    first = store.get_task("t-auto-retry")
+    assert first is not None
+    assert first["state"] == "retry_wait"
+    assert first["progress"] < 100
+    assert first["missing_episodes"] == [2]
+    assert first["retryable"] is True
+    assert first["retry_count"] == 0
+    assert first["next_retry_at"] > 0
+    assert sorted(calls) == ["01.mkv", "02.mkv", "03.mkv"]
+
+    calls.clear()
+    store.upsert_task("t-auto-retry", {"next_retry_at": 0})
+    restarted = NetdiskModule()
+    monkeypatch.setattr(restarted, "_download_one", fake_download)
+    assert restarted.start_torrents(["t-auto-retry"]) is True
+    final = _wait_for_task_state("t-auto-retry", {"completed", "error"})
+    assert final["state"] == "completed"
+    assert final["progress"] == 100
+    assert final["error"] is None
+    assert final["partial"] is False
+    assert final["missing_episodes"] == []
+    assert final["warning"] is None
+    assert final["retryable"] is False
+    assert final["next_retry_at"] is None
+    assert calls == ["02.mkv"]
+    assert all((tmp_path / f"{i:02d}.mkv.done").exists() for i in range(1, 4))
+
+
+def test_partial_retry_stops_after_three_rounds(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """
+    同一缺集自动补三轮仍失败时停在可重试错误态，不再无限排程也不假成功。
+    """
+    module = _partial_three_file_resolver(monkeypatch)
+    store.upsert_task("t-retry-limit", {
+        "hash": "t-retry-limit", "netdisk_platform": "quark",
+        "share_url": "https://pan.quark.cn/s/abc", "share_code": "abc",
+        "save_path": str(tmp_path), "path": str(tmp_path),
+    })
+    module._run_task(  # pylint: disable=protected-access
+        "t-retry-limit", NetdiskPlatform.QUARK, "https://pan.quark.cn/s/abc", "abc", "",
+        tmp_path, None, None, "", NetdiskTuning(max_tasks=1),
+    )
+
+    for attempt in range(1, 4):
+        record = store.get_task("t-retry-limit")
+        assert record is not None
+        assert record["state"] == "retry_wait", (
+            record["state"], record.get("retry_count"), record.get("error"),
+            record.get("next_retry_at"), record.get("missing_episodes"),
+        )
+        assert record["retry_count"] == attempt - 1, record
+        store.upsert_task("t-retry-limit", {"next_retry_at": 0})
+        assert module.start_torrents(["t-retry-limit"]) is True
+        _wait_for_task_state("t-retry-limit", {"retry_wait", "error"})
+
+    final = store.get_task("t-retry-limit")
+    assert final is not None
+    assert final["state"] == "error"
+    assert final["retry_count"] == 3
+    assert final["next_retry_at"] is None
+    assert final["partial"] is True
+    assert final["retryable"] is True
+    assert final["missing_episodes"] == [2]
+
+
+@pytest.mark.parametrize("source", [None, 'Subscribe|{"id": 7}'])
+def test_153_episode_partial_only_retries_47_missing_after_restart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, source: Optional[str],
+) -> None:
+    """
+    153 集缺 47 集的部分失败经重启恢复后，只补这 47 集并最终全量完成。
+    """
+    missing_eps = set(range(29, 59)) | {60} | set(range(138, 154))
+    assert len(missing_eps) == 47
+    files = [
+        ShareFile(file_id=str(episode), name=f"{episode:03d}.mkv", size=1)
+        for episode in range(1, 154)
+    ]
+    links = tuple(DirectLink(url=f"https://cdn/{i}", headers={}, size=1) for i in range(153))
+    resolver = FakeResolver(files, links)
+    monkeypatch.setattr(netdisk_module, "NetdiskResolveService", lambda **kwargs: resolver)
+    module = NetdiskModule()
+    for episode in set(range(1, 154)) - missing_eps:
+        target = tmp_path / f"{episode:03d}.mkv"
+        target.write_bytes(b"x")
+        target.with_name(target.name + ".done").write_text("1", encoding="utf-8")
+
+    cooled = {"value": True}
+    requested: List[str] = []
+
+    def fake_download(*args: Any, **kwargs: Any) -> None:
+        """冷却时 47 个缺集都失败；解除后逐个请求并写出完成标记。"""
+        del kwargs
+        item = args[4]
+        requested.append(item.name)
+        if cooled["value"]:
+            raise NetdiskError(
+                NetdiskErrorCode.RATE_LIMITED,
+                "quark 账号冷却中，约 30 分钟后可重试（17:37:24）",
+            )
+        resolver.resolve_file(args[2], args[3], item, args[1])
+        target = Path(args[5]) / item.name
+        target.write_bytes(b"x")
+        target.with_name(target.name + ".done").write_text("1", encoding="utf-8")
+
+    monkeypatch.setattr(module, "_download_one", fake_download)
+    store.upsert_task("t-153", {
+        "hash": "t-153", "netdisk_platform": "quark",
+        "share_url": "https://pan.quark.cn/s/abc", "share_code": "abc",
+        "save_path": str(tmp_path), "path": str(tmp_path), "source": source,
+    })
+    module._run_task(  # pylint: disable=protected-access
+        "t-153", NetdiskPlatform.QUARK, "https://pan.quark.cn/s/abc", "abc", "",
+        tmp_path, None, None, "", NetdiskTuning(max_tasks=16), source=source,
+    )
+    first = store.get_task("t-153")
+    assert first is not None
+    assert first["state"] == "retry_wait"
+    assert first["progress"] < 100
+    assert first["error"]
+    assert first["missing_episodes"] == sorted(missing_eps)
+    assert set(requested) == {item.name for item in files if int(item.file_id) in missing_eps}
+    assert len(requested) == 47
+
+    requested.clear()
+    resolver.resolve_calls.clear()
+    cooled["value"] = False
+    store.upsert_task("t-153", {"next_retry_at": 0})
+    restarted = NetdiskModule()
+    monkeypatch.setattr(restarted, "_download_one", fake_download)
+    assert restarted.start_torrents(["t-153"]) is True
+    final = _wait_for_task_state("t-153", {"completed", "error"}, timeout=10.0)
+    assert final["state"] == "completed"
+    assert final["progress"] == 100
+    assert final["error"] is None
+    assert final["missing_episodes"] == []
+    assert final["partial"] is False
+    assert final["warning"] is None
+    assert final["retryable"] is False
+    assert len(requested) == 47
+    assert set(requested) == {item.name for item in files if int(item.file_id) in missing_eps}
+    assert {item["name"] for item in resolver.resolve_calls} == set(requested)
+    assert all((tmp_path / f"{episode:03d}.mkv.done").exists() for episode in range(1, 154))
+
+
+def test_partial_retry_reschedules_when_account_still_cooled(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """
+    补缺轮次在 walk 阶段撞上账号冷却时仍要排下一轮，不能把任务写成终态失败。
+    """
+    files = [ShareFile(file_id=str(i), name=f"{i:02d}.mkv", size=1) for i in range(1, 4)]
+    links = tuple(DirectLink(url=f"https://cdn/{i}", headers={}, size=1) for i in range(1, 4))
+    resolver = FakeResolver(files, links)
+    original_walk = resolver.walk
+    walks = {"count": 0}
+
+    def walk(*args: Any, **kwargs: Any) -> ResolvedShare:
+        """首次可读；模拟第二次补缺时账号仍在冷却。"""
+        walks["count"] += 1
+        if walks["count"] == 2:
+            raise NetdiskError(NetdiskErrorCode.RATE_LIMITED, "quark 账号冷却中，约 1 分钟后可重试")
+        return original_walk(*args, **kwargs)
+
+    monkeypatch.setattr(resolver, "walk", walk)
+    monkeypatch.setattr(netdisk_module, "NetdiskResolveService", lambda **kwargs: resolver)
+    module = NetdiskModule()
+
+    def fake_download(*args: Any, **kwargs: Any) -> None:
+        """除 02.mkv 外正常写完成标记，02.mkv 始终失败。"""
+        del kwargs
+        item = args[4]
+        target = Path(args[5]) / item.name
+        if item.name == "02.mkv":
+            raise DownloadError("账号冷却中，可重试")
+        target.write_bytes(b"x")
+        target.with_name(target.name + ".done").write_text("1", encoding="utf-8")
+
+    monkeypatch.setattr(module, "_download_one", fake_download)
+    store.upsert_task("t-retry-cool", {
+        "hash": "t-retry-cool", "netdisk_platform": "quark",
+        "share_url": "https://pan.quark.cn/s/abc", "share_code": "abc",
+        "save_path": str(tmp_path), "path": str(tmp_path),
+    })
+    module._run_task(  # pylint: disable=protected-access
+        "t-retry-cool", NetdiskPlatform.QUARK, "https://pan.quark.cn/s/abc", "abc", "",
+        tmp_path, None, None, "", NetdiskTuning(max_tasks=1),
+    )
+    first = store.get_task("t-retry-cool")
+    assert first is not None and first["state"] == "retry_wait"
+    store.upsert_task("t-retry-cool", {"next_retry_at": 0})
+    assert module.start_torrents(["t-retry-cool"]) is True
+    after = _wait_for_task_state("t-retry-cool", {"retry_wait", "error"})
+
+    assert after["state"] == "retry_wait"
+    assert after["retry_count"] == 1
+    assert after["missing_episodes"] == [2]
+    assert after["next_retry_at"] > time.time()
+    assert "本轮补缺失败" in after["error"] and "冷却" in after["error"]
 
 
 def test_run_task_all_share_level_failures_blacklist(
@@ -1857,11 +2121,6 @@ def test_run_task_partial_share_level_failure_blacklists_share(
         original(*args, **kwargs)
 
     monkeypatch.setattr(module, "_download_one", share_level_failure)
-    monkeypatch.setattr(
-        netdisk_module,
-        "judge_batch",
-        lambda summary: BatchDecision("retry_missing", "缺 2 集", [2]),
-    )
 
     module._run_task(  # pylint: disable=protected-access
         "t-partial-share-level", NetdiskPlatform.QUARK,
@@ -1871,8 +2130,9 @@ def test_run_task_partial_share_level_failure_blacklists_share(
 
     record = store.get_task("t-partial-share-level")
     assert record is not None
-    assert record["state"] == "completed"
+    assert record["state"] == "retry_wait"
     assert record["partial"] is True
+    assert record["retryable"] is True
     assert blacklist.is_blacklisted("quark", "abc") is not None
 
 
@@ -1902,15 +2162,18 @@ def test_run_task_empty_share_blacklists_share(
 
 def test_list_torrents_projects_partial_fields() -> None:
     """
-    任务列表必须透传部分完成标记、缺失集与 AI 决策，任务页才能看出差别。
+    任务列表必须透传缺集、重试轮次与下次补缺时间，任务页才能看出差别。
     """
     store.upsert_task("t-partial-projection", {
-        "state": "completed",
+        "state": "retry_wait",
         "netdisk_platform": "quark",
         "share_code": "abc",
         "partial": True,
         "warning": "部分完成：10 个有效，2 个失败",
         "missing_episodes": [2, 7],
+        "retryable": True,
+        "retry_count": 2,
+        "next_retry_at": 1234.5,
         "ai_decision": {"decision": "retry_missing", "reason": "缺 2 集"},
     })
 
@@ -1921,6 +2184,10 @@ def test_list_torrents_projects_partial_fields() -> None:
     assert task.partial is True
     assert task.warning == "部分完成：10 个有效，2 个失败"
     assert task.missing_episodes == [2, 7]
+    assert task.retryable is True
+    assert task.retry_count == 2
+    assert task.next_retry_at == 1234.5
+    assert task.state == "retry_wait"
     assert task.ai_decision is not None
     assert task.ai_decision.decision == "retry_missing"
     assert task.ai_decision.reason == "缺 2 集"
@@ -1930,24 +2197,24 @@ def test_run_task_resume_reads_source_from_task_record(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """
-    进程重启后的恢复任务没有内存来源，应从任务记录还原订阅来源，保留补集建议。
+    进程重启后的恢复任务没有内存来源，应从任务记录还原订阅来源。
     """
     module = _partial_three_file_resolver(monkeypatch)
     store.upsert_task("t-partial-resume", {"source": "Subscribe|test"})
-    monkeypatch.setattr(
-        netdisk_module,
-        "judge_batch",
-        lambda summary: BatchDecision("retry_missing", "缺 2 集", [2]),
-    )
+    captured: Dict[str, Any] = {}
+
+    def capture_partial(**kwargs: Any) -> None:
+        """截住部分完成记录调用，核对恢复出来的 source。"""
+        captured.update(kwargs)
+
+    monkeypatch.setattr(module, "_record_partial_outcome", capture_partial)
 
     module._run_task(  # pylint: disable=protected-access
         "t-partial-resume", NetdiskPlatform.QUARK, "https://pan.quark.cn/s/abc", "abc", "",
         tmp_path, None, None, "", NetdiskTuning(max_tasks=1),
     )
 
-    record = store.get_task("t-partial-resume")
-    assert record is not None
-    assert record["ai_decision"]["decision"] == "retry_missing"
+    assert captured["source"] == "Subscribe|test"
 
 
 def test_platform_info_exposes_pan115_recycle_bin(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -4,6 +4,7 @@
 
 import json
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
@@ -60,6 +61,28 @@ class _ReconcileChain(DownloadFailureReconcileOwner):
     def is_download_file_transferred(self, fullpath: str) -> bool:
         """复用真实实现。"""
         return DownloadFailureReconcileOwner.is_download_file_transferred(self, fullpath)
+
+
+def test_retry_wait_only_starts_due_missing_retry() -> None:
+    """
+    对账只拉起到期的 retry_wait 任务，未到期的不重复触发，也不做订阅回滚。
+    """
+    now = time.time()
+    due = SimpleNamespace(
+        netdisk_platform="quark", state="retry_wait", hash="retry-due",
+        reconciled=False, partial=True, missing_episodes=[2], retry_count=0,
+        next_retry_at=now - 1,
+    )
+    later = SimpleNamespace(
+        netdisk_platform="quark", state="retry_wait", hash="retry-later",
+        reconciled=False, partial=True, missing_episodes=[2], retry_count=0,
+        next_retry_at=now + 60,
+    )
+    chain = _ReconcileChain([due, later], None)
+    chain.module_result = True
+
+    assert chain.reconcile_netdisk_failures() == 1
+    assert chain.marked == [("start_torrents", {"hashs": ["retry-due"]})]
 
 
 def test_failed_netdisk_episodes_reads_history() -> None:

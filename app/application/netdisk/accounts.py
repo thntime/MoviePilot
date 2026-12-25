@@ -7,7 +7,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, List, Mapping, Optional, Sequence
 
 from app.application.netdisk import registry, selection
@@ -608,13 +608,15 @@ class NetdiskAccountService:
         按状态、剩余容量、近期速度与主账号顺序选择可用账号。
 
         提供 ``required_bytes`` 时优先返回剩余空间足以容纳该需求的账号；
-        配额未知的账号无法判断容量，仍参与选择。冷却中的账号直接跳过。
+        配额未知的账号无法判断容量，仍参与选择。冷却中的账号不参与选择；
+        若只剩冷却账号则抛可重试的 RATE_LIMITED。
 
         :param platform: 平台标识
         :param exclude_ids: 需要跳过的账号主键
         :param required_bytes: 本次操作预计需要的字节数；0 表示不限制
         :return: 可用账号记录
-        :raises NetdiskError: 没有可用账号时抛出 AUTH_EXPIRED；账号存在但都放不下时抛出 SPACE_INSUFFICIENT
+        :raises NetdiskError: 没配置账号时抛出 AUTH_EXPIRED，全部冷却时抛出
+            RATE_LIMITED，账号存在但都放不下时抛出 SPACE_INSUFFICIENT
         """
         resolved = self._require_platform(platform)
         excluded = set(exclude_ids)
@@ -674,6 +676,25 @@ class NetdiskAccountService:
                 NetdiskErrorCode.SPACE_INSUFFICIENT,
                 f"{resolved.value} 账号剩余空间不足：需要 {required} 字节，可用 {available} 字节",
                 platform=resolved,
+            )
+        cooling = [
+            view for view in views
+            if view.status == "active"
+            and view.id not in excluded
+            and selection.is_account_cooled(view.id)
+        ]
+        if cooling:
+            # 冷却与「没配账号」必须分开：前者稍后就能重试，不能降级成游客取链。
+            view = max(cooling, key=lambda item: selection.account_cooldown_remaining(item.id))
+            remaining = selection.account_cooldown_remaining(view.id)
+            retry_time = (datetime.now() + timedelta(seconds=remaining)).strftime("%H:%M:%S")
+            minutes = max(1, (int(remaining) + 59) // 60)
+            account_label = view.name or f"#{view.id}"
+            raise NetdiskError(
+                NetdiskErrorCode.RATE_LIMITED,
+                f"{resolved.value} 账号 {account_label} 冷却中，约 {minutes} 分钟后可重试（{retry_time}）",
+                platform=resolved,
+                account_name=view.name,
             )
         raise NetdiskError(
             NetdiskErrorCode.AUTH_EXPIRED,

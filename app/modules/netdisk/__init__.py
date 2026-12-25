@@ -23,11 +23,12 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple, Un
 
 from app.application.netdisk import selection
 from app.application.netdisk.accounts import NetdiskAccountService
-from app.application.netdisk.batch_judge import BatchDecision, judge_batch
+from app.application.netdisk.batch_judge import BatchDecision
 from app.application.netdisk.files import NetdiskFilesService
 from app.application.netdisk.registry import find_adapter
 from app.application.netdisk.resolve import NetdiskResolveService
-from app.application.netdisk.settings import enabled_platforms, schedule_limit_bytes as _schedule_limit_bytes
+from app.application.netdisk.settings import enabled_platforms
+from app.application.netdisk.settings import schedule_limit_bytes as _schedule_limit_bytes
 from app.application.netdisk.share_blacklist import get_share_blacklist
 from app.domain.episode import episode_numbers, is_special_name
 from app.domain.netdisk import (
@@ -78,6 +79,9 @@ _PLATFORM_CONCURRENCY_CAP = {NetdiskPlatform.XUNLEI: 8}
 # 因此把单个任务的总连接数夹在 8 路（并发文件数 × 每文件连接数）。
 _PLATFORM_TOTAL_CONCURRENCY_CAP = {NetdiskPlatform.XUNLEI: 8}
 _MAX_WALK_DEPTH = 12
+# 部分文件失败后在同一分享上补缺的退避秒数；三轮仍失败才交回失败对账。
+# 后两轮留足账号 30 分钟冷却的恢复时间，避免三轮都在冷却中空转。
+_MISSING_RETRY_DELAYS = (60.0, 600.0, 1800.0)
 # 任务目录标记文件：只有带该标记的目录才允许被定时孤儿清理删除，避免误删用户目录。
 _TASK_MARKER = ".netdisk-task"
 # 文件名中的明确季集标记，用于按目标季过滤，避免跨季误下。
@@ -164,6 +168,21 @@ def _utc_now_iso() -> str:
     :return: ISO8601 时间字符串
     """
     return datetime.now(timezone.utc).isoformat()
+
+
+def _next_missing_retry_at(record: Mapping[str, Any], retry_count: int) -> float:
+    """
+    返回下一轮缺集补缺的时间；账号仍在冷却时至少等到冷却结束。
+
+    :param record: 当前任务记录
+    :param retry_count: 已消耗的自动补缺轮次
+    :return: 下次自动补缺的 Unix 秒时间戳
+    """
+    delay = _MISSING_RETRY_DELAYS[retry_count]
+    account_id = int(record.get("account_id") or 0)
+    if account_id > 0:
+        delay = max(delay, selection.account_cooldown_remaining(account_id) + 5.0)
+    return time.time() + delay
 
 
 def _platform_enabled(platform: NetdiskPlatform) -> bool:
@@ -952,7 +971,7 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
                 "同一分享的任务正在下载其他集数，请等待其完成后再试",
             )
         existing = store.find_by_share_code(code)
-        if existing and _as_text(existing.get("state")) in {"downloading", "paused"}:
+        if existing and _as_text(existing.get("state")) in {"downloading", "paused", "retry_wait"}:
             # 空 episodes 表示整包：它已经覆盖所有单集请求，必须复用同一任务，
             # 否则两个任务会写同一个分享目录并互相截断。
             if _task_covers_request(existing, target_episodes, targets):
@@ -1399,6 +1418,9 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
                 store.upsert_task(task_key, {
                     "state": "completed", "progress": 100.0,
                     "error": None, "dlspeed": None, "dlspeed_bytes": 0,
+                    "partial": False, "failed_files": [], "missing_episodes": [],
+                    "warning": None, "ai_decision": None, "retryable": False,
+                    "retry_count": 0, "next_retry_at": None,
                 })
             return
         if len(missing) == len(entries):
@@ -1743,7 +1765,13 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
                     file_exceptions=file_exceptions,
                     task_dir=task_dir,
                 )
-                logger.info(f"网盘下载完成：{platform.value}:{share_code}")
+                if missing:
+                    logger.warning(
+                        f"网盘下载本轮结束但缺 {len(missing)} 个文件："
+                        f"{platform.value}:{share_code}"
+                    )
+                else:
+                    logger.info(f"网盘下载完成：{platform.value}:{share_code}")
             except Exception as err:  # noqa: BLE001
                 self._handle_task_failure(task_key, platform, share_code, stop_event, err)
             finally:
@@ -1926,12 +1954,30 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
                 store.upsert_task(task_key, {
                     "state": "completed", "progress": 100.0,
                     "error": None, "dlspeed": None, "dlspeed_bytes": 0,
+                    "partial": False, "failed_files": [], "missing_episodes": [],
+                    "warning": None, "ai_decision": None, "retryable": False,
+                    "retry_count": 0, "next_retry_at": None,
                 })
             return
-        if any(
-            _is_completed_file(task_dir / item.name, int(item.size or 0))
-            for item in pending
-        ):
+        record = store.get_task(task_key) or {}
+        record_files = [
+            item for item in record.get("files") or [] if isinstance(item, dict)
+        ]
+        # 补缺轮次的 pending 只剩缺失文件；是否“部分完成”必须按整任务的有效文件判断。
+        has_completed = (
+            any(
+                _is_completed_file(
+                    task_dir / _as_text(item.get("name")), int(item.get("size") or 0),
+                )
+                for item in record_files
+            )
+            if record_files
+            else any(
+                _is_completed_file(task_dir / item.name, int(item.size or 0))
+                for item in pending
+            )
+        )
+        if has_completed:
             self._record_partial_outcome(
                 task_key=task_key,
                 platform=platform,
@@ -1981,7 +2027,7 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
         task_dir: Path,
     ) -> None:
         """
-        至少有一个有效文件时按部分完成入库，并拉黑分享级失败。
+        部分文件失败时安排有界补缺，并拉黑分享级失败。
 
         :param task_key: 任务标识
         :param platform: 网盘平台
@@ -2014,52 +2060,70 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
             item for item in pending
             if _is_completed_file(task_dir / item.name, int(item.size or 0))
         ]
+        record = store.get_task(task_key) or {}
+        task_files = [
+            item for item in record.get("files") or [] if isinstance(item, dict)
+        ]
+        completed_count = 0
+        completed_bytes = 0.0
+        total_bytes = float(record.get("size") or 0.0)
+        for item in task_files:
+            size = int(item.get("size") or 0)
+            if _is_completed_file(task_dir / _as_text(item.get("name")), size):
+                completed_count += 1
+                completed_bytes += size
+        if not task_files:
+            completed_count = len(valid_files)
+            completed_bytes = float(sum(int(item.size or 0) for item in valid_files))
+            total_bytes = float(sum(int(item.size or 0) for item in pending))
+        progress = (
+            round(completed_bytes / total_bytes * 100.0, 2)
+            if total_bytes > 0
+            else 0.0
+        )
         missing_episodes = sorted({
             number for item in missing
             for number in episode_numbers(item.name)
         })
-        target_episodes = set(episodes or ())
-        if not target_episodes:
-            target_episodes = set().union(
-                *(_normalize_episode_targets(episode_targets) or {}).values()
+        failed_files = [
+            {"name": item.name, "reason": file_errors.get(item.name, "未完成")}
+            for item in missing
+        ]
+        retry_count = int(record.get("retry_count") or 0)
+        retry_limit = len(_MISSING_RETRY_DELAYS)
+        if retry_count < retry_limit:
+            next_retry_at = _next_missing_retry_at(record, retry_count)
+            retry_label = f"{retry_count + 1}/{retry_limit}"
+            retry_time = datetime.fromtimestamp(next_retry_at).strftime("%H:%M:%S")
+            state = "retry_wait"
+            error_text = (
+                f"下载未完成：{len(missing)} 个文件待补，"
+                f"第 {retry_label} 轮自动补缺将在 {retry_time} 开始"
             )
-        summary = {
-            "media": {
-                "title": title or label or share_code,
-                "season": season,
-            },
-            "target_episodes": sorted(target_episodes),
-            "valid_files": [
-                {"name": item.name, "size": int(item.size or 0)}
-                for item in valid_files
-            ],
-            "failed_files": [
-                {"name": item.name, "reason": file_errors.get(item.name, "未完成")}
-                for item in missing
-            ],
-            "missing_episodes": missing_episodes,
-            "source": source or "",
-        }
-        decision = judge_batch(summary)
-        is_subscription = bool(
-            source and str(source).startswith("Subscribe|")
-        )
-        if decision.decision == "retry_missing" and not is_subscription:
-            # 手动下载没有下一次订阅搜索，补下建议只会造成误导。
-            decision = BatchDecision("explain_only", decision.reason, [])
+            warning = (
+                f"部分完成：{completed_count} 个有效，{len(missing)} 个失败；"
+                f"已安排第 {retry_label} 轮自动补缺"
+            )
+        else:
+            next_retry_at = None
+            state = "error"
+            error_text = f"下载未完成：自动补缺 {retry_limit} 轮后仍缺 {len(missing)} 个文件"
+            warning = (
+                f"部分完成：{completed_count} 个有效，{len(missing)} 个失败；"
+                f"自动补缺 {retry_limit} 轮后仍缺集"
+            )
         store.upsert_task(task_key, {
-            "state": "completed", "progress": 100.0,
-            "error": None, "dlspeed": None, "dlspeed_bytes": 0,
+            "state": state, "progress": progress,
+            "error": error_text, "dlspeed": None, "dlspeed_bytes": 0,
             "partial": True,
-            "failed_files": summary["failed_files"],
-            # 补集只信本地确定性解析；AI 给出的集数仅保留在 ai_decision 展示。
+            "failed_files": failed_files,
             "missing_episodes": missing_episodes,
-            "ai_decision": {
-                "decision": decision.decision,
-                "reason": decision.reason,
-                "missing_episodes": list(decision.missing_episodes),
-            },
-            "warning": f"部分完成：{len(valid_files)} 个有效，{len(missing)} 个失败",
+            "warning": warning,
+            # 补缺由本地确定性状态驱动，AI 结果既不参与排程也不否决重试。
+            "ai_decision": None,
+            "retryable": True,
+            "retry_count": retry_count,
+            "next_retry_at": next_retry_at,
         })
 
     def _handle_task_failure(
@@ -2086,10 +2150,40 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
             self._mark_task_paused(task_key)
             return
         error_text = _friendly_download_error(err)
-        if is_share_level_error(err):
+        share_level = is_share_level_error(err)
+        if share_level:
             # 分享本身不可用（失效、仅预览流等）时拉黑，
             # 避免订阅反复重试同一个坏分享。
             get_share_blacklist().add(platform.value, share_code, error_text)
+        record = store.get_task(task_key) or {}
+        retry_count = int(record.get("retry_count") or 0)
+        retry_limit = len(_MISSING_RETRY_DELAYS)
+        if (
+            record.get("retryable")
+            and not share_level
+            and retry_count < retry_limit
+            and task_key not in self._discarded
+        ):
+            # 补缺轮次可能在 walk 阶段就撞上账号冷却：这一轮失败也要继续退避，
+            # 不能把任务直接改成终态 error 而丢掉剩余补缺机会。
+            next_retry_at = _next_missing_retry_at(record, retry_count)
+            retry_label = f"{retry_count + 1}/{retry_limit}"
+            retry_time = datetime.fromtimestamp(next_retry_at).strftime("%H:%M:%S")
+            store.upsert_task(task_key, {
+                "state": "retry_wait",
+                "error": (
+                    f"本轮补缺失败：{error_text}；"
+                    f"第 {retry_label} 轮自动补缺将在 {retry_time} 开始"
+                ),
+                "dlspeed": None, "dlspeed_bytes": 0,
+                "next_retry_at": next_retry_at,
+                "warning": f"部分完成：自动补缺第 {retry_label} 轮将在 {retry_time} 重试",
+                "partial": True, "retryable": True,
+            })
+            logger.warning(f"网盘补缺本轮失败，已排下一轮：{share_code} - {error_text}")
+            return
+        if record.get("retryable") and retry_count >= retry_limit:
+            error_text = f"自动补缺 {retry_limit} 轮后仍失败：{error_text}"
         capacity_error = error_text if (
             isinstance(err, NetdiskError)
             and err.code is NetdiskErrorCode.SPACE_INSUFFICIENT
@@ -2774,6 +2868,9 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
                 partial=bool(record.get("partial")),
                 warning=record.get("warning"),
                 missing_episodes=record.get("missing_episodes"),
+                retryable=bool(record.get("retryable")),
+                retry_count=record.get("retry_count"),
+                next_retry_at=record.get("next_retry_at"),
                 ai_decision=record.get("ai_decision"),
                 save_path=record.get("save_path"),
                 content_path=record.get("path"),
@@ -2981,6 +3078,14 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
         payload = dict(fields)
         payload["state"] = "downloading"
         payload["reconciled"] = False
+        payload.setdefault("partial", False)
+        payload.setdefault("failed_files", [])
+        payload.setdefault("missing_episodes", [])
+        payload.setdefault("warning", None)
+        payload.setdefault("ai_decision", None)
+        payload.setdefault("retryable", False)
+        payload.setdefault("retry_count", 0)
+        payload.setdefault("next_retry_at", None)
         store.upsert_task(task_key, payload)
 
     def mark_reconciled(self, hashs: Union[str, list[str]],
@@ -3058,10 +3163,28 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
                 self._tasks[task_hash] = {"stop": stop_event}
             config = self._select_config(_as_text(record.get("downloader")) or None)
             tuning = self._instance_tuning(config, platform) if config is not None else None
-            store.upsert_task(task_hash, {
+            start_fields: Dict[str, Any] = {
                 "state": "downloading", "error": None,
                 "dlspeed": None, "dlspeed_bytes": 0,
-            })
+            }
+            if record.get("retryable"):
+                retry_limit = len(_MISSING_RETRY_DELAYS)
+                retry_count = int(record.get("retry_count") or 0)
+                if _as_text(record.get("state")) == "retry_wait":
+                    retry_count = min(retry_count + 1, retry_limit)
+                elif _as_text(record.get("state")) == "error":
+                    # 自动轮次耗尽后的手动重试给一轮新机会，仍受同一上限约束。
+                    retry_count = 0
+                start_fields.update({
+                    "retry_count": retry_count,
+                    "next_retry_at": None,
+                    "reconciled": False,
+                    "warning": (
+                        f"正在自动补缺第 {retry_count}/{retry_limit} 轮"
+                        if retry_count > 0 else "正在重试缺失文件"
+                    ),
+                })
+            store.upsert_task(task_hash, start_fields)
             thread = threading.Thread(
                 target=self._run_task,
                 args=(task_hash, platform, share_url, share_code,

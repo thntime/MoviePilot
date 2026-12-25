@@ -2,12 +2,15 @@
 网盘取链编排的单元测试：策略分支、缓存、多源、刷新与清理。
 """
 
+import re
+from dataclasses import replace
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 
 from app.adapters.external.netdisk.base import BaseNetdiskAdapter
-from app.application.netdisk import registry
+from app.application.netdisk import registry, selection
 from app.application.netdisk.accounts import NetdiskAccountService, mask_credential
 from app.application.netdisk.contract import (
     NetdiskAccountRecord,
@@ -429,6 +432,65 @@ def test_resolve_file_with_account_skips_guest(env):
     assert len(links) == 1
     assert links[0].account_id == account.id
     assert adapter.resolve_calls == [(account.id, True)]
+
+
+def test_cooled_account_does_not_fall_back_to_guest(env, tmp_path: Path):
+    """
+    同账号 active 时可取链；被冷却后必须报可重试错误，不能改走游客或记完成。
+    """
+    service, adapter, store, settings = env
+    adapter.guest_supported = True
+    account = _account(NetdiskAccountService(store))
+    file = ShareFile(file_id="f1", name="a.mp4", size=100)
+    selection.clear_selection_state()
+
+    try:
+        warm = service.resolve_file("https://pan.quark.cn/s/abc123", None, file)
+        assert warm[0].account_id == account.id
+        assert adapter.resolve_calls == [(account.id, True)]
+        calls_before = len(adapter.resolve_calls)
+        selection.cool_account(account.id)
+
+        with pytest.raises(NetdiskError) as error:
+            service.resolve_file("https://pan.quark.cn/s/abc123", None, file)
+        assert error.value.code is NetdiskErrorCode.RATE_LIMITED
+        assert "冷却" in error.value.message and "可重试" in error.value.message
+        assert "quark" in error.value.message and account.name in error.value.message
+        assert re.search(r"\d{2}:\d{2}:\d{2}", error.value.message)
+        assert len(adapter.resolve_calls) == calls_before
+        assert not (tmp_path / file.name).exists()
+        assert not (tmp_path / f"{file.name}.done").exists()
+
+        selection.clear_selection_state()
+        resumed = ShareFile(file_id="f2", name="b.mp4", size=100)
+        links = service.resolve_file("https://pan.quark.cn/s/abc123", None, resumed)
+        assert links[0].account_id == account.id
+        assert adapter.resolve_calls[-1] == (account.id, True)
+        assert len(adapter.resolve_calls) == calls_before + 1
+    finally:
+        selection.clear_selection_state()
+
+
+def test_disabled_accounts_may_use_guest_but_expired_do_not(env):
+    """
+    只有用户明确停用全部账号才回落游客；登录态过期仍须报错。
+    """
+    service, adapter, store, settings = env
+    adapter.guest_supported = True
+    account = _account(NetdiskAccountService(store))
+    file = ShareFile(file_id="f1", name="a.mp4", size=100)
+
+    store.views[0] = replace(store.views[0], status="expired")
+    with pytest.raises(NetdiskError) as error:
+        service.resolve_file("https://pan.quark.cn/s/abc123", None, file)
+    assert error.value.code is NetdiskErrorCode.AUTH_EXPIRED
+    assert adapter.resolve_calls == []
+
+    store.views[0] = replace(store.views[0], status="disabled")
+    links = service.resolve_file("https://pan.quark.cn/s/abc123", None, file)
+    assert links[0].account_id == 0
+    assert adapter.resolve_calls == [(0, True)]
+    assert account.id > 0
 
 
 def test_account_space_error_is_not_treated_as_guest(env, monkeypatch):

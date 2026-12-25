@@ -125,3 +125,23 @@
 - 待用户确认：MoviePilot 当前电影规则是 /media/downloads/电影 → /media/movies，按 动画电影/华语电影/外语电影/未分类 分类（下载与媒体库均按分类目录），重命名模板为 `{{title}}{% if year %} ({{year}}){% endif %}/{{title}}{% if year %} ({{year}}){% endif %}{% if part %}-{{part}}{% endif %}{% if videoFormat %} - {{videoFormat}}{% endif %}{{fileExt}}`，重命名/刮削/通知开启；Emby 影片库 `/data/movies` 已对应。用户所说“movie 整理规则啥的”具体要改哪项（分类/命名/路径/其他）尚未明确，未改任何电影规则。
 - 用户回复“1 2 都弄一下”后处理：已将 `/media/important/周杰伦/范特西 (2005)` 整目录改名为 `/media/important/周杰伦/11月的萧邦 (2005)`，夜曲.mp3/.lrc/.jpg/.lyricsfile.yaml 四个文件 sha256 移动前后完全一致；Emby 刷新后《夜曲》条目路径已变为 `/data/important/周杰伦/11月的萧邦 (2005)/夜曲.mp3`，Album=11月的萧邦、Artists=周杰伦、Primary 封面保留，旧路径不再出现在音乐库列表。MoviePilot 的 transferhistory id=2312 保留原历史 dest（只读历史记录，未改）。
 - Movie 整理规则复查：`电影` 目录配置已是 /media/downloads/电影 → /media/movies，download_category_folder 与 library_category_folder 均为 true，renaming/scraping/notify 均为 true，transfer_type=move、overwrite_mode=latest；分类规则 动画电影(priority0，genre animation) → 华语电影(priority1，language zh/cn/bo/za) → 外语电影(priority2，language not_in 同集合)，fallback movie.uncategorized；重命名模板与项目默认推荐值一致；Emby `影片` 库 CollectionType=movies、路径 `/data/movies`、实测 51 部电影。规则完整且与 Emby 已对齐，本次未改动电影配置。
+
+## 2026-12-25 龙珠断集修复
+- 目标：账号冷却/暂不可用时不降级游客；部分失败不冒充完成，手动与订阅都只补缺、跨重启可续、不依赖 AI，原 148 用例保留并全过、补 ≥2 回归。
+- 顺序：基线 148 passed（本次实测 3.35s）→ 写冷却降游客失败测试 → 任务1 修选号与可观测性 → 任务2 补缺队列/状态/通知 → 任务0 合并回归与反向验证。
+- 最大风险：旧用例把部分失败 state=completed / organize_now 不补当契约，需按任务书同名改写并保留原覆盖；重试可能重下已完成文件，必须只补 missing 且跨重启。
+- 实现完成（后端 worktree，未提交/未 push/未部署）：
+  - 冷却不再降级游客：`NetdiskAccountService.select` 在 active 账号全部冷却时抛 `RATE_LIMITED`，错误含平台、账号名、约 N 分钟与可重试时刻 `HH:MM:SS`（不含 token）；`NetdiskResolveService._resolve_accounts` 仅在没有账号配置或全部 disabled 时回落游客，expired/冷却一律上抛，multi_source 也跳过冷却账号。
+  - 部分失败改 `state=retry_wait`（不再 completed）：`_record_partial_outcome` 不再调用 `judge_batch`，清除旧 `ai_decision`；保留 partial、missing_episodes、failed_files、warning，新增 retryable/retry_count/next_retry_at，progress 按整任务已完成文件重算（<100），error 写明待补数量与下次补缺时刻。
+  - 同分享有界自动补缺：3 轮退避 `(60s, 600s, 1800s)`，账号有剩余冷却时至少等到冷却结束+5s；`start_torrents` 对 retry_wait 消耗轮次并只下载 pending 的缺失文件，对耗尽后的手动重试重置轮次；成功时清空 partial/failed_files/missing_episodes/warning/ai_decision/retryable/retry_count/next_retry_at。补缺轮次在 walk 阶段遇冷却等非分享级错误也继续下一轮，不会直接写成终态；分享级失败仍拉黑并终态失败。`retry_wait` 加入同分享去重活跃态。
+  - 自动续跑：`reconcile_netdisk_failures` 在任何 AI/订阅回滚/换源逻辑前，对 `retry_wait` 且 `next_retry_at<=now` 的任务调用 `start_torrents`（未到期跳过）；进程重启后记录仍在，5 分钟对账可继续。`DownloaderTorrent` 与 `list_torrents` 透传 retryable/retry_count/next_retry_at。
+- 旧用例改写（仅旧缺陷断言；原 148 条均同名保留）：
+  - `test_run_task_isolates_file_failure`：`state=="completed"` → `state=="retry_wait"`，并断言 retryable、retry_count==0、next_retry_at>0、progress<100、error 含待补；原残片删除/有效文件保留覆盖不变。
+  - `test_run_task_partial_records_ai_decision`（沿用历史名）：旧断言 `ai_decision.decision=="retry_missing"`、captured summary/source → 断言 `state=="retry_wait"`、`ai_decision is None`、retryable、missing_episodes==[2]、failed_files 与 warning 不变；参数化 AI 抛异常/organize_now/非法值三种结果并断言 `ai_calls==[]`（根本不再询问 AI）。
+  - `test_run_task_manual_downgrades_retry_missing`（沿用历史名）：旧 `explain_only` → 手动来源同样 `retry_wait`、missing [2]、retryable、warning。
+  - `test_run_task_partial_share_level_failure_blacklists_share`：旧 `state=="completed"` → `state=="retry_wait"`，仍断言拉黑分享；新增 retryable 断言。
+  - `test_run_task_resume_reads_source_from_task_record`：旧 `ai_decision.decision=="retry_missing"` → 截获 `_record_partial_outcome` 并断言恢复出的 `source=="Subscribe|test"`；`test_list_torrents_projects_partial_fields` 改为 retry_wait 并新增 3 个重试字段投影断言。
+- 新增 11 个回归用例（总 159）：冷却账号不降游客（先 active 成功→cool 后 RATE_LIMITED 且游客调用增量为 0、无 .done→解冷恢复）、expired 不游客而全部 disabled 才游客；重启后只请求缺失文件并清空字段（手动/订阅参数化 2 条）；153 集预置 106 .done、缺 47 集经重启只请求这 47 集后 153 全完成（手动/订阅 2 条）；3 轮耗尽停在 error 保留缺集；walk 阶段冷却会重排；对账只拉起到期 retry_wait；AI 三结果参数化 2 个额外节点。全部使用临时 CONFIG_DIR 与假 adapter/下载器，不触真实网盘。
+- 红→绿：临时 `git apply -R` 仅回滚 5 个生产文件（新测试保留）→ 9 个新增/规模回归用例 9 failed（冷却游客、自动补缺、153 集、对账）；`git apply` 恢复后文件 SHA256 全部一致。最终指定 5 文件：159 passed in 4.07s（0 failed/0 skipped）；红测试命令同范围 9 failed, 121 deselected in 2.30s。对照 HEAD 与工作树 `def test_*`：原 148 个测试函数名全部仍存在（新增 7 个函数；参数化后总用例 159）。
+- 宽回归/门禁：网盘相关与 API 目录 1281 passed, 1 deselected in 70.48s（排除 `test_netdisk_engine.py`：Windows 无 os.pwrite 的既有环境限制；deselect `cleanup_orphans_edge_branches`：WinError 1314 无 symlink 权限）；架构依赖 109 passed；ruff check 改动 8 文件通过；mypy 5 生产文件 no issues；pylint 5 生产文件 0 消息（仅缓存目录权限提示，exit 0）。
+- 未做：未提交、未 push、未部署；生产 v3.3.9.5 未动；未调用真实网盘。全仓全量测试未跑（本轮按任务书做指定基线与宽网盘回归）。

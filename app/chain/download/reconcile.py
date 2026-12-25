@@ -193,9 +193,9 @@ class DownloadFailureReconcileOwner(_DownloadOwnerBase):
 
     def reconcile_netdisk_failures(self) -> int:
         """
-        对账网盘失败任务：回滚订阅集数、冷却账号、发送容量告警并触发重新搜索。
+        对账网盘失败任务：到期补缺先拉起，其余失败任务再回滚订阅集数、冷却账号并触发换源。
 
-        :return: 本次处理的失败任务数
+        :return: 本次处理的失败或到期待补任务数
         """
         from app.chain.subscribe.facade import SubscribeChain
 
@@ -206,12 +206,18 @@ class DownloadFailureReconcileOwner(_DownloadOwnerBase):
             if getattr(torrent, "reconciled", False):
                 continue
             state = str(getattr(torrent, "state", ""))
+            task_hash = str(getattr(torrent, "hash", "") or "")
+            if state == "retry_wait":
+                retry_at = getattr(torrent, "next_retry_at", None)
+                if retry_at is not None and float(retry_at) <= time.time():
+                    if self.run_module("start_torrents", hashs=[task_hash]):
+                        processed += 1
+                continue
             partial_missing = self._partial_retry_episodes(torrent, state)
             is_partial = partial_missing is not None
             # 失败任务与「部分完成且需要补集」的订阅任务都走同一套回滚/换源流程。
             if state != "error" and not is_partial:
                 continue
-            task_hash = str(getattr(torrent, "hash", "") or "")
             platform = normalize_platform(getattr(torrent, "netdisk_platform", None))
             account_id = int(getattr(torrent, "account_id", 0) or 0)
             history = self.download_history_repository.get_by_hash(task_hash) if task_hash else None

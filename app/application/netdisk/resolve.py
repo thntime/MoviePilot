@@ -701,7 +701,7 @@ class NetdiskResolveService:
         :param adapter: 平台适配器
         :param account_id: 指定账号
         :param multi_source: 是否启用多源
-        :param allow_guest: 无账号时是否允许游客取链
+        :param allow_guest: 确实没有账号配置或全部账号被停用时是否允许游客取链
         :return: 账号列表，游客链路为单个 None
         """
         if account_id:
@@ -709,8 +709,11 @@ class NetdiskResolveService:
         try:
             primary = self._select_primary(adapter)
         except NetdiskError as error:
-            # 只有「无可用账号」才能回落游客；空间不足、限流等必须交给上层恢复链路。
+            # 冷却已是独立的 RATE_LIMITED；这里只允许确实未配置账号或全部被停用时游客。
             if not allow_guest or error.code is not NetdiskErrorCode.AUTH_EXPIRED:
+                raise
+            views = self._accounts.list(adapter.platform)
+            if views and not all(view.status == "disabled" for view in views):
                 raise
             primary = None
         if primary is None:
@@ -720,7 +723,7 @@ class NetdiskResolveService:
         selected: list[Optional[NetdiskAccountRecord]] = [primary]
         excluded = {primary.id}
         for view in self._accounts.list(adapter.platform):
-            if view.id in excluded or view.status != "active":
+            if view.id in excluded or view.status != "active" or selection.is_account_cooled(view.id):
                 continue
             record = self._accounts.store.get_record(view.id)
             if record is not None:
