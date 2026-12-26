@@ -1,5 +1,9 @@
 # 待裁决清单
 
+## 2026-12-26 任务 0 基线数字与任务书不一致（继续做不受影响部分）
+
+- 任务书说「上轮核心回归 159 passed」，并要求在当前 worktree 跑三文件。实测：WSL Debian + 独立 Linux 测试环境（Python 3.14.7、uv 0.12.5、`uv sync --locked --no-install-project`）三文件为 **151 passed in 16.37s**；Windows 工作区 Python 3.14.10 因无 `os.pread/os.pwrite` 为 21 failed / 130 passed（既有环境限制）。当前 HEAD 254d67128 只改 version.py，a236122be 未改这三文件；差 8 条的原因待查，不能把 151 谎报为 159。后续按“旧行为不降、新增全绿、最终实数照实报告”继续做，保留原始日志。
+
 ## 1. 多喜一家人两个 E27 文件互相覆盖（任务书要求记录，本次不修）
 生产上 `/media/downloads/国产剧/c218780864aa/` 里有 `S01E027 27 DV.mkv`（3.07GB）与 `S01E027 27.mkv`（1.53GB），
 两者都解析为第 27 集，会整理到同一目标 `多喜一家人 - S01E027.mkv`；目录配置 `overwrite_mode=latest`，

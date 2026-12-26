@@ -207,6 +207,12 @@ class DownloadCancelled(Exception):
     """
 
 
+class SingleStreamTimeout(DownloadError):
+    """
+    单流回退长时间没有新字节，看门狗已关闭挂死连接。
+    """
+
+
 class LinkExpired(Exception):
     """
     直链失效（403/412 或返回 HTML），需要刷新会话后重新取链。
@@ -695,6 +701,10 @@ class ChunkedDownloader:
         self._error: Optional[Exception] = None
         self._started_at = time.monotonic()
         self._fd: Optional[int] = None
+        # 单流回退也要登记在飞响应并记录最后进展时间，供 watchdog 做无进展超时。
+        self._single_stream_active: Optional[_Chunk] = None
+        self._single_stream_progress_at = 0.0
+        self._single_stream_stalled = threading.Event()
 
     # ---- 计划与恢复 ----
 
@@ -921,8 +931,8 @@ class ChunkedDownloader:
             self._restore()
             self._report()
             watchdog = threading.Thread(target=self._watchdog, daemon=True)
-            if self.preempt or self.single_stream:
-                watchdog.start()
+            # 即使关闭慢连接抢占，也要有 watchdog 处理取消与单流回退挂死。
+            watchdog.start()
             try:
                 if self.single_stream:
                     self._run_single_stream(url_provider)
@@ -1019,12 +1029,27 @@ class ChunkedDownloader:
 
         :param url_provider: 直链回调
         """
+        # 单流回退从文件头顺序重写整个文件，原主池/弹性区分片账本不再代表真实覆盖；
+        # 重建为一个覆盖 [0,total) 的分片，成功后才能通过覆盖与摘要校验。
+        self._chunks = (
+            [_Chunk(0, 0, self.total - 1)] if self.total > 0 else []
+        )
+        self._restored = []
+        self._written = 0
+        chunk = self._chunks[0] if self._chunks else None
         attempts = 0
         while attempts < RANGE_IGNORED_TOLERANCE:
             attempts += 1
             try:
-                self._single_stream(url_provider)
+                self._single_stream(url_provider, chunk)
                 self._error = None
+                break
+            except DownloadCancelled as err:
+                self._error = err
+                break
+            except SingleStreamTimeout as err:
+                self._error = err
+                self._discard_stalled_single_stream()
                 break
             except Exception as err:  # noqa: BLE001
                 self._error = err
@@ -1051,6 +1076,10 @@ class ChunkedDownloader:
                 return
             except DownloadCancelled as err:
                 self._error = err
+                return
+            except SingleStreamTimeout as err:
+                self._error = err
+                self._discard_stalled_single_stream()
                 return
             except Exception as err:  # noqa: BLE001
                 self._error = err
@@ -1373,48 +1402,83 @@ class ChunkedDownloader:
         :param url_provider: 直链回调
         :param chunk: 需要登记在飞响应的整文件区间；为 None 表示不参与 watchdog 抢占
         """
+        if chunk is not None:
+            chunk.position = 0
+            chunk.response = None
+            chunk.expected_digest = ""
+            chunk.digest = hashlib.sha256()
+            chunk.preempts = 0
+            chunk.last_preempt = 0.0
+            chunk.started_at = time.monotonic()
+            chunk.last_bytes = 0
+            chunk.last_at = chunk.started_at
+            chunk.speed = 0.0
+            self._single_stream_active = chunk
+            self._single_stream_progress_at = chunk.started_at
+        self._single_stream_stalled.clear()
         retries = 0
         position = 0
         last_max = -1
-        while True:
-            if self._halted:
-                # 挂死连接被 watchdog 关闭或外部取消后，不要在下一轮重新发起请求。
-                if self.stop_event.is_set():
-                    raise DownloadCancelled("下载已取消")
-                raise DownloadError("单流回退被内部异常中止")
-            link = self.links[0] if self.links else None
-            if link is None:
-                raise DownloadError("单流回退失败：没有可用直链")
-            try:
-                position = self._stream_attempt(link, position, chunk)
-                if chunk is not None:
-                    chunk.response = None
-                if position >= self.total:
-                    break
-                if position <= last_max:
-                    # 同一位置反复拿到同样长度的错误页，继续重试只会写坏文件。
-                    raise DownloadError(
-                        f"单流回退无进展：{position}/{self.total} 字节"
+        try:
+            while True:
+                if self._halted:
+                    # 挂死连接被 watchdog 关闭或外部取消后，不要在下一轮重新发起请求。
+                    if self.stop_event.is_set():
+                        raise DownloadCancelled("下载已取消")
+                    raise DownloadError("单流回退被内部异常中止")
+                link = self.links[0] if self.links else None
+                if link is None:
+                    raise DownloadError("单流回退失败：没有可用直链")
+                try:
+                    position = self._stream_attempt(link, position, chunk)
+                    if chunk is not None:
+                        chunk.response = None
+                    if self._single_stream_stalled.is_set():
+                        raise SingleStreamTimeout("单流回退无进展超时")
+                    if position >= self.total:
+                        break
+                    if position <= last_max:
+                        # 同一位置反复拿到同样长度的错误页，继续重试只会写坏文件。
+                        raise DownloadError(
+                            f"单流回退无进展：{position}/{self.total} 字节"
+                        )
+                    last_max = max(last_max, position)
+                    retries += 1
+                    if retries > self.retries:
+                        raise DownloadError("单流回退下载长度不足")
+                    logger.warn(
+                        f"单流回退提前结束：已写 {position}/{self.total} 字节，准备续传"
                     )
-                last_max = max(last_max, position)
-                retries += 1
-                if retries > self.retries:
-                    raise DownloadError("单流回退下载长度不足")
-                logger.warn(
-                    f"单流回退提前结束：已写 {position}/{self.total} 字节，准备续传"
-                )
-                self._refresh_links(url_provider)
-            except (DownloadCancelled, DownloadError):
-                raise
-            except Exception as err:  # noqa: BLE001
-                retries += 1
-                if retries > self.retries:
-                    raise DownloadError(f"单流回退失败：{err}")
-                logger.warn(f"单流回退异常，准备续传：{type(err).__name__}")
-                self._refresh_links(url_provider)
-        for chunk in self._chunks:
-            chunk.position = chunk.end + 1
-            chunk.expected_digest = self._digest_range(chunk.start, chunk.end)
+                    self._refresh_links(url_provider)
+                except (DownloadCancelled, DownloadError):
+                    raise
+                except Exception as err:  # noqa: BLE001
+                    if self._single_stream_stalled.is_set():
+                        raise SingleStreamTimeout("单流回退无进展超时") from err
+                    retries += 1
+                    if retries > self.retries:
+                        raise DownloadError(f"单流回退失败：{err}")
+                    logger.warn(f"单流回退异常，准备续传：{type(err).__name__}")
+                    self._refresh_links(url_provider)
+            for item in self._chunks:
+                item.position = item.end + 1
+                item.expected_digest = self._digest_range(item.start, item.end)
+        finally:
+            if chunk is not None:
+                chunk.response = None
+                if self._single_stream_active is chunk:
+                    self._single_stream_active = None
+
+    def _discard_stalled_single_stream(self) -> None:
+        """
+        单流无进展超时后保留 .plan 证据，清理残缺目标与 .done，下次重试重新取链。
+        """
+        self._save_plan()
+        for path in (self.target, self.done_path):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
     def _stream_attempt(self, link: DirectLink, position: int,
                         chunk: Optional[_Chunk]) -> int:
@@ -1436,6 +1500,7 @@ class ChunkedDownloader:
             if chunk is not None:
                 # 登记在飞响应：watchdog 才能关闭挂死的连接并触发续传。
                 chunk.response = response
+                self._single_stream_progress_at = time.monotonic()
             position = self._validate_stream_response(response, position)
             return self._write_stream_body(response, position, chunk)
 
@@ -1507,6 +1572,7 @@ class ChunkedDownloader:
             if chunk is not None:
                 # watchdog 按区间进度计算速度，必须同步已写位置。
                 chunk.position = position
+                self._single_stream_progress_at = time.monotonic()
             with self._lock:
                 self._written = position
             self.limiter.consume(len(data), self.stop_event)
@@ -1528,15 +1594,33 @@ class ChunkedDownloader:
         周期性采样分片速度并抢占慢连接。
         """
         while not self._done_event.wait(WATCHDOG_INTERVAL):
-            if self._halted:
-                if self.single_stream:
-                    # 单流只有一条连接：取消时必须主动关闭挂死的响应，否则 run 无法返回。
-                    self._close_inflight_responses()
+            if self.stop_event.is_set():
+                # 单流只有一条连接：取消时必须主动关闭挂死的响应，否则 run 无法返回。
+                self._close_inflight_responses()
                 return
+            if self._abort.is_set():
+                # 内部异常中止会被 _refill_missing / _fallback_single_stream 清除，
+                # watchdog 不能像外部取消那样退出，否则回退单流会失去无进展超时保护。
+                continue
+            now = time.monotonic()
+            single = self._single_stream_active
+            if single is not None and single.response is not None and not single.done:
+                timeout = (
+                    min(PREEMPT_TAIL_ELAPSED, self.preempt_age)
+                    if self.preempt_age > 0 else PREEMPT_TAIL_ELAPSED
+                )
+                if now - self._single_stream_progress_at >= timeout:
+                    if not self._single_stream_stalled.is_set():
+                        self._single_stream_stalled.set()
+                        logger.warning(
+                            f"单流回退无进展超时，关闭挂死连接："
+                            f"{self.target.name}（{timeout:g}s 未推进）"
+                        )
+                    self._close_inflight_responses()
+                    continue
             if not self.preempt:
                 # 单流也会启动 watchdog 以便取消时关闭挂死连接，但不做慢连接抢占。
                 continue
-            now = time.monotonic()
             active = [
                 chunk for chunk in self._chunks
                 if chunk.response is not None and not chunk.done

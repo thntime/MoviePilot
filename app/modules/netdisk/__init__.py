@@ -264,8 +264,16 @@ def _validate_video_duration(target: Path, expected: Optional[float] = None) -> 
     """
     duration = _probe_video_duration(target)
     if duration is None:
-        logger.warning(f"无法读取视频时长，跳过校验：{target.name}")
-        return
+        # 容器损坏或全零文件可能连时长都读不到；再给一次机会后必须拒绝。
+        duration = _probe_video_duration(target)
+    if duration is None:
+        logger.warning(
+            f"无法读取视频时长（已重试 1 次），拒绝完成并清理：{target.name}"
+        )
+        _discard_invalid_video(target)
+        raise NetdiskError(
+            NetdiskErrorCode.UNSUPPORTED, f"无法读取视频时长：{target.name}"
+        )
     if expected:
         # 同集不同清晰度与片头片尾差异都会影响时长，允许 ±30% 偏差。
         valid = 0.7 * expected <= duration <= 1.3 * expected
@@ -273,13 +281,25 @@ def _validate_video_duration(target: Path, expected: Optional[float] = None) -> 
         valid = duration >= _MIN_VIDEO_DURATION_SECONDS
     if valid:
         return
-    for path in (target, target.with_name(target.name + ".done"),
-                 target.with_suffix(target.suffix + ".plan.json")):
+    _discard_invalid_video(target)
+    raise NetdiskError(NetdiskErrorCode.UNSUPPORTED, f"时长异常：{duration:.0f}s")
+
+
+def _discard_invalid_video(target: Path) -> None:
+    """
+    清理未通过时长校验的下载产物与完成标记。
+
+    :param target: 待清理的目标文件
+    """
+    for path in (
+        target,
+        target.with_name(target.name + ".done"),
+        target.with_suffix(target.suffix + ".plan.json"),
+    ):
         try:
             path.unlink(missing_ok=True)
         except OSError:
             pass
-    raise NetdiskError(NetdiskErrorCode.UNSUPPORTED, f"时长异常：{duration:.0f}s")
 
 
 def _cap_platform_workers(platform: NetdiskPlatform, workers: int, threads: int) -> int:
@@ -2116,6 +2136,7 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
             "state": state, "progress": progress,
             "error": error_text, "dlspeed": None, "dlspeed_bytes": 0,
             "partial": True,
+            "reconciled": False,
             "failed_files": failed_files,
             "missing_episodes": missing_episodes,
             "warning": warning,
@@ -2179,6 +2200,7 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
                 "next_retry_at": next_retry_at,
                 "warning": f"部分完成：自动补缺第 {retry_label} 轮将在 {retry_time} 重试",
                 "partial": True, "retryable": True,
+                "reconciled": False,
             })
             logger.warning(f"网盘补缺本轮失败，已排下一轮：{share_code} - {error_text}")
             return
@@ -2194,6 +2216,7 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
                 "state": "error", "error": error_text,
                 "capacity_error": capacity_error,
                 "dlspeed": None, "dlspeed_bytes": 0,
+                "reconciled": False,
             })
 
     @staticmethod
