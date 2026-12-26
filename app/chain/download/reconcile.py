@@ -205,11 +205,9 @@ class DownloadFailureReconcileOwner(_DownloadOwnerBase):
                 continue
             state = str(getattr(torrent, "state", ""))
             task_hash = str(getattr(torrent, "hash", "") or "")
-            if state == "retry_wait":
-                retry_at = getattr(torrent, "next_retry_at", None)
-                if retry_at is not None and float(retry_at) <= time.time():
-                    if self.run_module("start_torrents", hashs=[task_hash]):
-                        processed += 1
+            retry_processed = self._retry_wait_processed(torrent, state, task_hash)
+            if retry_processed is not None:
+                processed += int(retry_processed)
                 continue
             # 旧版本可能在 retry_wait 上遗留 reconciled=True；到期补缺必须先拉起，
             # 其余终态才按已对账去重，避免重复回滚/换源。
@@ -246,11 +244,8 @@ class DownloadFailureReconcileOwner(_DownloadOwnerBase):
                     continue
             # 容量不足只冷却实际使用的账号；解析、网络或鉴权失败不冷却任何对象，
             # 让一次代码异常演变成整个平台在冷却期内全部无法提交是不可接受的。
-            if (
-                not is_partial
-                and platform is not None
-                and account_id > 0
-                and self._is_capacity_error(getattr(torrent, "error", ""))
+            if self._should_cool_netdisk_account(
+                torrent, platform, account_id, is_partial,
             ):
                 selection.cool_account(account_id)
             if history is not None and parsed and episodes:
@@ -281,12 +276,61 @@ class DownloadFailureReconcileOwner(_DownloadOwnerBase):
                     daemon=True,
                     name=f"netdisk-reconcile-search-{subscribe_id}",
                 ).start()
-            if task_hash:
-                self.run_module("mark_reconciled", hashs=[task_hash])
+            self._mark_reconciled(task_hash)
             processed += 1
         if processed:
             logger.info(f"网盘失败任务对账完成：{processed} 个")
         return processed
+
+    def _retry_wait_processed(
+        self, torrent: Any, state: str, task_hash: str,
+    ) -> Optional[bool]:
+        """
+        处理等待重试的网盘任务，到期后重新拉起。
+
+        :param torrent: 下载器任务投影
+        :param state: 任务当前状态
+        :param task_hash: 任务哈希
+        :return: 非 retry_wait 返回 None；到期并成功拉起返回 True，否则 False
+        """
+        if state != "retry_wait":
+            return None
+        retry_at = getattr(torrent, "next_retry_at", None)
+        if retry_at is None or float(retry_at) > time.time():
+            return False
+        return bool(self.run_module("start_torrents", hashs=[task_hash]))
+
+    def _should_cool_netdisk_account(
+        self,
+        torrent: Any,
+        platform: Optional[NetdiskPlatform],
+        account_id: int,
+        is_partial: bool,
+    ) -> bool:
+        """
+        判断失败任务是否应冷却实际使用的网盘账号。
+
+        :param torrent: 下载器任务投影
+        :param platform: 任务所属网盘平台
+        :param account_id: 任务使用的账号主键
+        :param is_partial: 是否为部分完成后的缺失集补全
+        :return: 非补全任务的平台账号可用且错误属于容量不足时返回 True
+        """
+        return (
+            not is_partial
+            and platform is not None
+            and account_id > 0
+            and self._is_capacity_error(getattr(torrent, "error", ""))
+        )
+
+    def _mark_reconciled(self, task_hash: str) -> None:
+        """
+        标记网盘失败任务已对账，空哈希任务不调用模块。
+
+        :param task_hash: 任务哈希
+        """
+        if task_hash:
+            self.run_module("mark_reconciled", hashs=[task_hash])
 
     def _try_existing_files(
         self,

@@ -1402,20 +1402,7 @@ class ChunkedDownloader:
         :param url_provider: 直链回调
         :param chunk: 需要登记在飞响应的整文件区间；为 None 表示不参与 watchdog 抢占
         """
-        if chunk is not None:
-            chunk.position = 0
-            chunk.response = None
-            chunk.expected_digest = ""
-            chunk.digest = hashlib.sha256()
-            chunk.preempts = 0
-            chunk.last_preempt = 0.0
-            chunk.started_at = time.monotonic()
-            chunk.last_bytes = 0
-            chunk.last_at = chunk.started_at
-            chunk.speed = 0.0
-            self._single_stream_active = chunk
-            self._single_stream_progress_at = chunk.started_at
-        self._single_stream_stalled.clear()
+        self._begin_single_stream(chunk)
         retries = 0
         position = 0
         last_max = -1
@@ -1464,10 +1451,39 @@ class ChunkedDownloader:
                 item.position = item.end + 1
                 item.expected_digest = self._digest_range(item.start, item.end)
         finally:
-            if chunk is not None:
-                chunk.response = None
-                if self._single_stream_active is chunk:
-                    self._single_stream_active = None
+            self._finish_single_stream(chunk)
+
+    def _begin_single_stream(self, chunk: Optional[_Chunk]) -> None:
+        """
+        初始化单流回退登记与无进展计时状态。
+
+        :param chunk: 需要登记在飞响应的整文件区间；为 None 表示不参与 watchdog 抢占
+        """
+        if chunk is not None:
+            chunk.position = 0
+            chunk.response = None
+            chunk.expected_digest = ""
+            chunk.digest = hashlib.sha256()
+            chunk.preempts = 0
+            chunk.last_preempt = 0.0
+            chunk.started_at = time.monotonic()
+            chunk.last_bytes = 0
+            chunk.last_at = chunk.started_at
+            chunk.speed = 0.0
+            self._single_stream_active = chunk
+            self._single_stream_progress_at = chunk.started_at
+        self._single_stream_stalled.clear()
+
+    def _finish_single_stream(self, chunk: Optional[_Chunk]) -> None:
+        """
+        清理单流回退的飞响应登记，不改变已写入文件。
+
+        :param chunk: 本次单流回退使用的整文件区间
+        """
+        if chunk is not None:
+            chunk.response = None
+            if self._single_stream_active is chunk:
+                self._single_stream_active = None
 
     def _discard_stalled_single_stream(self) -> None:
         """
