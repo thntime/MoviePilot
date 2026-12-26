@@ -19,6 +19,7 @@ def test_site_statistic_accepts_full_site_url_path(monkeypatch):
     完整站点地址经路径编码后仍应命中统计接口，并完整传入域名解析。
     """
     query = SimpleNamespace(
+        get_by_domain=AsyncMock(return_value=None),
         statistic=AsyncMock(return_value=SiteStatistic(domain="site.example")),
     )
     received = []
