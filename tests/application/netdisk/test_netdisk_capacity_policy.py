@@ -185,7 +185,7 @@ class _QuotaAdapter:
 
 def test_ensure_space_uses_peak_concurrency() -> None:
     """
-    峰值需求按单文件大小乘以并发数计算；并发过高时拒绝转存。
+    峰值需求按单文件大小乘以并发数计算；并发过高时拒绝转存，但不冷却账号。
     """
     from app.application.netdisk.resolve import NetdiskResolveService
 
@@ -199,7 +199,7 @@ def test_ensure_space_uses_peak_concurrency() -> None:
 
     assert error.value.code is NetdiskErrorCode.SPACE_INSUFFICIENT
     assert "需要" in error.value.message and "可用" in error.value.message
-    assert selection.is_account_cooled(1) is True
+    assert selection.is_account_cooled(1) is False
     assert selection.is_platform_cooled(NetdiskPlatform.QUARK) is False
 
     service._ensure_space(adapter, file, account, concurrency=1)
@@ -348,7 +348,7 @@ def test_capacity_fallback_to_direct() -> None:
 
 def test_capacity_fallback_required_platform_fails() -> None:
     """
-    A3：必须转存且所有账号都放不下时失败，只冷却账号。
+    A3：必须转存且所有账号都放不下时失败，但不冷却账号。
     """
     from app.application.netdisk.resolve import NetdiskResolveService
 
@@ -367,8 +367,50 @@ def test_capacity_fallback_required_platform_fails() -> None:
 
     assert error.value.code is NetdiskErrorCode.SPACE_INSUFFICIENT
     assert "需要" in error.value.message and "可用" in error.value.message
-    assert selection.is_account_cooled(1) is True
+    assert selection.is_account_cooled(1) is False
     assert selection.is_platform_cooled(NetdiskPlatform.QUARK) is False
+
+
+def test_transfer_reservations_subtract_from_most_free_bytes(monkeypatch) -> None:
+    """
+    其他任务已预占的转存峰值要从最空闲账号的剩余空间里扣掉。
+    """
+    from app.modules import netdisk as netdisk_module
+
+    views = [_view(1, used=20, total=100)]
+    monkeypatch.setattr(
+        netdisk_module, "NetdiskAccountService",
+        lambda: SimpleNamespace(list=lambda platform: views),
+    )
+
+    assert netdisk_module.NetdiskModule._most_free_bytes(NetdiskPlatform.QUARK) == 80
+    selection.reserve_transfer_bytes(NetdiskPlatform.QUARK, 50)
+    assert netdisk_module.NetdiskModule._most_free_bytes(NetdiskPlatform.QUARK) == 30
+    selection.release_transfer_bytes(NetdiskPlatform.QUARK, 50)
+    assert netdisk_module.NetdiskModule._most_free_bytes(NetdiskPlatform.QUARK) == 80
+
+
+def test_ensure_space_excludes_own_reservation_but_subtracts_others() -> None:
+    """
+    本任务预占不算其他任务占用；别的任务预占必须扣掉，避免同启超卖。
+    """
+    from app.application.netdisk.resolve import NetdiskResolveService
+
+    adapter = _QuotaAdapter(total=100, used=20)
+    service = NetdiskResolveService(settings=NetdiskTuning(auto_transfer=True))
+    file = ShareFile(file_id="f", name="a.mkv", size=40)
+    account = SimpleNamespace(id=1, platform=NetdiskPlatform.QUARK, status="active")
+
+    service.reserved_bytes = 30
+    selection.reserve_transfer_bytes(NetdiskPlatform.QUARK, 30)
+    service._ensure_space(adapter, file, account, peak_bytes=40)
+
+    selection.reserve_transfer_bytes(NetdiskPlatform.QUARK, 40)
+    with pytest.raises(NetdiskError) as error:
+        service._ensure_space(adapter, file, account, peak_bytes=40)
+
+    assert error.value.code is NetdiskErrorCode.SPACE_INSUFFICIENT
+    assert selection.is_account_cooled(1) is False
 
 
 def test_capacity_fallback_single_file_too_large() -> None:
@@ -479,3 +521,42 @@ def test_cleanup_skips_active_temp_dirs() -> None:
     )
 
     assert [item.name for item in adapter.deleted] == ["mp_tr_idle"]
+
+
+def test_runtime_space_shortfall_falls_back_to_direct_without_cooling() -> None:
+    """转存到一半才发现放不下时，支持直链的平台改走 direct_fallback 且不冷却账号。"""
+    from app.application.netdisk.resolve import NetdiskResolveService
+
+    class _RuntimeSpaceAdapter(_FakeAdapter):
+        """前两次转存请求返回容量不足，之后才按平台策略正常响应。"""
+
+        def __init__(self) -> None:
+            """只给一个账号且空间充足，确保进入运行期容量分支。"""
+            super().__init__({1: 50})
+            self.space_errors = 2
+
+        def resolve(self, ref, file, account, *, allow_transfer=True, transfer_first=False):
+            """模拟运行期配额变化触发的 SPACE_INSUFFICIENT。"""
+            if allow_transfer and transfer_first and self.space_errors > 0:
+                self.space_errors -= 1
+                raise NetdiskError(NetdiskErrorCode.SPACE_INSUFFICIENT, "转存失败")
+            return super().resolve(
+                ref, file, account,
+                allow_transfer=allow_transfer, transfer_first=transfer_first,
+            )
+
+    adapter = _RuntimeSpaceAdapter()
+    accounts = _accounts({1: 50})
+    service = NetdiskResolveService(
+        accounts=accounts,
+        settings=NetdiskTuning(auto_transfer=True, transfer_first=True),
+    )
+    account = accounts.store.get_record(1)
+
+    link = service._resolve_one(
+        adapter, _ref(), _file(10), account, force_refresh=False, concurrency=1,
+    )
+
+    assert link.strategy == "direct_fallback"
+    assert adapter.resolve_calls[-1]["allow_transfer"] is False
+    assert selection.is_account_cooled(1) is False

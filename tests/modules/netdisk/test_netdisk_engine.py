@@ -1285,3 +1285,192 @@ def test_plan_roundtrip_keeps_elastic_progress(tmp_path: Path) -> None:
     second = restore_once()
 
     assert second == first
+
+
+def test_concurrent_response_close_is_serialized(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """watchdog 与读取线程并发 close 时串行化，不能再抛 NoneType.close 竞态。"""
+    entered = threading.Event()
+    release = threading.Event()
+    errors: List[BaseException] = []
+
+    class _RaceResponse:
+        """模拟 HTTPResponse.close 非并发安全：第二个进入者会抛 NoneType.close。"""
+
+        status_code = 206
+        headers = {"Content-Range": "bytes 0-3/4", "Content-Type": "video/mp4"}
+
+        def __init__(self) -> None:
+            """初始化关闭状态。"""
+            self.closed = False
+            self._closing = False
+
+        def close(self) -> None:
+            """第一次关闭会等待竞态窗口，窗口内第二次关闭抛 AttributeError。"""
+            if self.closed:
+                return
+            if self._closing:
+                raise AttributeError("'NoneType' object has no attribute 'close'")
+            self._closing = True
+            entered.set()
+            release.wait(2.0)
+            self.closed = True
+            self._closing = False
+
+        def iter_content(self, chunk_size: int = 8192):
+            """产出固定内容。"""
+            del chunk_size
+            yield b"abcd"
+
+    response = _RaceResponse()
+
+    class _Http:
+        """返回一个在退出时调用 response.close 的流上下文。"""
+
+        def get_stream(self, url: str, headers=None, **kwargs: Any):
+            """构造与真实 get_stream 相同的最小上下文。"""
+            del url, headers, kwargs
+
+            @contextlib.contextmanager
+            def stream():
+                """模拟 requests 的 get_stream 退出时自动 close。"""
+                try:
+                    yield response
+                finally:
+                    response.close()
+
+            return stream()
+
+    monkeypatch.setattr(engine, "RequestUtils", lambda **kwargs: _Http())
+    closer = getattr(engine, "_close_response", None)
+
+    def watchdog_close() -> None:
+        """模拟 watchdog 关闭响应，旧实现没有锁时直接调用 close。"""
+        try:
+            if closer is None:
+                response.close()
+            else:
+                closer(response)
+        except BaseException as err:  # noqa: BLE001
+            errors.append(err)
+
+    with engine._open_direct_stream("https://cdn/file", {}) as got:
+        assert got is response
+        thread = threading.Thread(target=watchdog_close)
+        thread.start()
+        assert entered.wait(2)
+        threading.Timer(0.05, release.set).start()
+    thread.join(2)
+
+    assert not errors
+    assert response.closed is True
+
+
+def test_resolve_download_error_repeats_refill_before_single_stream(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """主池失败后补缺成功、弹性区又失败时必须继续补缺，三次不成功才回退单流。"""
+    downloader = engine.ChunkedDownloader(
+        tmp_path / "video.mp4", 100, _links("https://cdn/file"), threads=1,
+    )
+    downloader._chunks = [engine._Chunk(0, 0, 59)]  # pylint: disable=protected-access
+    downloader._error = engine.DownloadError("主池失败")  # pylint: disable=protected-access
+    events: List[str] = []
+
+    def fake_refill(provider) -> None:
+        """第一次补缺成功，后续补缺模拟再次失败。"""
+        del provider
+        events.append("refill")
+        downloader._error = None
+        if events.count("refill") == 1:
+            downloader._chunks[0].position = 60
+        else:
+            downloader._error = engine.DownloadError("补缺仍失败")
+
+    def fake_elastic(provider, cursor: int) -> None:
+        """模拟补齐主池后弹性区再次失败。"""
+        del provider
+        events.append(f"elastic:{cursor}")
+        downloader._chunks.append(engine._Chunk(1, cursor, 99))
+        downloader._error = engine.DownloadError("弹性区失败")
+
+    def fake_fallback(provider) -> None:
+        """模拟最终单流回退成功。"""
+        del provider
+        events.append("fallback")
+        downloader._error = None
+
+    monkeypatch.setattr(downloader, "_refill_missing", fake_refill)
+    monkeypatch.setattr(downloader, "_run_elastic", fake_elastic)
+    monkeypatch.setattr(downloader, "_fallback_single_stream", fake_fallback)
+
+    downloader._resolve_download_error(lambda refresh=False: _links("https://cdn/file"))  # pylint: disable=protected-access
+
+    assert events == ["refill", "elastic:60", "refill", "refill", "fallback"]
+    assert downloader._error is None  # pylint: disable=protected-access
+
+def test_two_tasks_twelve_files_512_threads_stay_within_thread_cap(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """2 任务 × 12 文件 × 512 配置的慢流仍只允许进程级上限内的下载线程。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    payload = b"s" * (6 * 1024 * 1024)
+    http = FakeHttp(payload)
+    install_http(monkeypatch, http)
+    original_iter = FakeStreamResponse.iter_content
+
+    def slow_iter(self, chunk_size: int = 8192):
+        """每 64KiB 慢一拍，让并发窗口真正重叠。"""
+        for data in original_iter(self, chunk_size):
+            time.sleep(0.001)
+            yield data
+
+    monkeypatch.setattr(FakeStreamResponse, "iter_content", slow_iter)
+    stop_monitor = threading.Event()
+    peak = {"total": threading.active_count(), "chunk": 0}
+    baseline = peak["total"]
+
+    def monitor() -> None:
+        """持续采样活跃总线程与下载工作线程峰值。"""
+        while not stop_monitor.is_set():
+            active = list(threading.enumerate())
+            peak["total"] = max(peak["total"], len(active))
+            peak["chunk"] = max(
+                peak["chunk"],
+                sum(thread.name == "netdisk-download-chunk" for thread in active),
+            )
+            time.sleep(0.002)
+
+    watcher = threading.Thread(target=monitor, daemon=True)
+    watcher.start()
+    targets = []
+    try:
+        def download(path: Path) -> None:
+            """一个文件的 512 线程配置下载。"""
+            engine.ChunkedDownloader(
+                path, len(payload), _links("https://cdn/file"), threads=512,
+                retries=1, refresh_seconds=0,
+            ).run(lambda refresh=False: _links("https://cdn/file"))
+
+        tasks = []
+        for task in range(2):
+            task_dir = tmp_path / f"task{task}"
+            task_dir.mkdir()
+            files = [task_dir / f"{index:02d}.mp4" for index in range(12)]
+            targets.extend(files)
+            pool = ThreadPoolExecutor(max_workers=12)
+            tasks.append(pool)
+            for path in files:
+                pool.submit(download, path)
+        for pool in tasks:
+            pool.shutdown(wait=True)
+    finally:
+        stop_monitor.set()
+        watcher.join(1.0)
+
+    assert peak["chunk"] <= engine._DOWNLOAD_THREAD_LIMIT  # pylint: disable=protected-access
+    assert engine._DOWNLOAD_THREAD_LIMIT <= 256
+    assert peak["total"] <= 256
+    assert peak["total"] > baseline
+    assert all(path.stat().st_size == len(payload) for path in targets)
+    assert all(path.with_name(path.name + ".done").exists() for path in targets)

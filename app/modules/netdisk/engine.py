@@ -63,6 +63,8 @@ PREEMPT_TAIL_INFLIGHT = 3
 PREEMPT_MAX_PER_CHUNK = 3
 PREEMPT_COOLDOWN = 10.0
 PREEMPT_MAX_PER_ROUND = 2
+# 一轮分片失败后最多补缺几次；仍不成功才回退单流。
+REFILL_MAX_ROUNDS = 3
 # Range 被忽略的容忍次数，超过后整任务回退单流。
 RANGE_IGNORED_TOLERANCE = 3
 # 读缓冲。
@@ -89,6 +91,67 @@ def inflight_limit(available_bytes: int, buffer_size: int = READ_BUFFER) -> int:
     safe_buffer = max(int(buffer_size), 1)
     budget = int(int(available_bytes) * 0.25 // safe_buffer)
     return max(_INFLIGHT_MIN, min(_INFLIGHT_MAX, budget))
+
+
+# 下载线程的进程级上限；还要给每文件 watchdog、文件池与任务线程留余量。
+_DOWNLOAD_THREAD_MAX = 160
+
+
+def download_thread_limit() -> int:
+    """
+    按 CPU 与当前可用内存推导进程级下载线程上限。
+
+    不读取用户配置：512 线程/文件是单文件参数，不能直接变成进程线程数。
+    结果夹在 8–160 之间，给 watchdog、文件池线程与任务线程留出余量。
+
+    :return: 下载工作线程上限
+    """
+    try:
+        cpu = max(int(os.cpu_count() or 4), 1)
+    except Exception:  # noqa: BLE001 - CPU 信息不可用时按 4 核
+        cpu = 4
+    try:
+        available = int(psutil.virtual_memory().available)
+    except Exception:  # noqa: BLE001 - 内存信息不可用时只用 CPU 约束
+        available = 0
+    by_cpu = max(8, cpu * 24)
+    by_memory = max(8, available // (8 * 1024 * 1024)) if available > 0 else _DOWNLOAD_THREAD_MAX
+    return max(8, min(_DOWNLOAD_THREAD_MAX, by_cpu, by_memory))
+
+
+_DOWNLOAD_THREAD_LIMIT = download_thread_limit()
+_DOWNLOAD_THREAD_SLOTS = threading.BoundedSemaphore(_DOWNLOAD_THREAD_LIMIT)
+
+
+def _start_download_thread(target: Callable[..., None], *args: Any) -> threading.Thread:
+    """
+    先取得进程级下载线程名额再启动线程，线程退出时归还名额。
+
+    名额在 ``start()`` 之前获取，避免 12 文件 × 512 线程先创建 6000 个
+    阻塞线程再靠信号量限流；同时保证真正活跃的下载线程不超过上限。
+
+    :param target: 线程入口
+    :param args: 传给入口的位置参数
+    :return: 已启动的线程
+    """
+    _DOWNLOAD_THREAD_SLOTS.acquire()
+
+    def run() -> None:
+        """运行入口并在退出时释放进程级线程名额。"""
+        try:
+            target(*args)
+        finally:
+            _DOWNLOAD_THREAD_SLOTS.release()
+
+    thread = threading.Thread(
+        target=run, name="netdisk-download-chunk", daemon=True,
+    )
+    try:
+        thread.start()
+    except BaseException:
+        _DOWNLOAD_THREAD_SLOTS.release()
+        raise
+    return thread
 
 
 class _ChunkSlots:
@@ -597,6 +660,34 @@ def _is_too_many_files(error: BaseException) -> bool:
     return False
 
 
+def _is_concurrent_close_error(error: BaseException) -> bool:
+    """
+    判断是否是并发关闭 response 触发的 ``NoneType.close`` 竞态。
+
+    :param error: 待判断异常
+    :return: 命中并发关闭竞态时返回 True
+    """
+    return isinstance(error, AttributeError) and "NoneType" in str(error) and "close" in str(error)
+
+
+# watchdog 的抢占关闭与读取线程的 with 退出可能同时发生。http.client 的
+# HTTPResponse.close 不是并发安全的：先拿 fp 再置 None，另一线程会拿到 None
+# 并报 ``'NoneType' object has no attribute 'close'``。用一把锁让关闭串行。
+_RESPONSE_CLOSE_LOCK = threading.Lock()
+
+
+def _close_response(response: Any) -> None:
+    """
+    串行关闭流式响应，避免 watchdog 与读取线程并发 close。
+
+    :param response: requests 响应对象
+    """
+    if response is None:
+        return
+    with _RESPONSE_CLOSE_LOCK:
+        response.close()
+
+
 @contextmanager
 def _open_direct_stream(
     url: str, headers: Dict[str, str]
@@ -610,10 +701,29 @@ def _open_direct_stream(
     """
     with _CHUNK_SLOTS:
         try:
-            with RequestUtils(timeout=30, proxies=_DIRECT_PROXIES).get_stream(
+            stream = RequestUtils(timeout=30, proxies=_DIRECT_PROXIES).get_stream(
                 _sanitize_url(url), headers=headers, raise_exception=True
-            ) as response:
+            )
+            response = stream.__enter__()
+            try:
                 yield response
+            except BaseException as error:
+                try:
+                    with _RESPONSE_CLOSE_LOCK:
+                        stream.__exit__(type(error), error, error.__traceback__)
+                except Exception as close_error:  # noqa: BLE001
+                    if not _is_concurrent_close_error(close_error):
+                        raise
+                    logger.debug(f"流式响应已被并发关闭：{close_error}")
+                raise
+            else:
+                try:
+                    with _RESPONSE_CLOSE_LOCK:
+                        stream.__exit__(None, None, None)
+                except Exception as close_error:  # noqa: BLE001
+                    if not _is_concurrent_close_error(close_error):
+                        raise
+                    logger.debug(f"流式响应已被并发关闭：{close_error}")
         except Exception as error:  # noqa: BLE001
             if _is_too_many_files(error):
                 raise DownloadError(
@@ -970,21 +1080,34 @@ class ChunkedDownloader:
             return
         if self._error is None or isinstance(self._error, DownloadCancelled):
             return
-        # 单片失败不再直接判整个文件失败：先按缺失区间补一轮，
-        # 仍失败再回退单流，与 YunX 的降级顺序一致。
-        logger.warn(f"分片下载未完成，补齐缺失区间：{self._error}")
-        self._refill_missing(url_provider)
+        # 单片失败不再直接判整个文件失败：补缺一轮后可能恢复，也可能在弹性区
+        # 再次失败；必须循环到成功或补缺轮数用尽，最后才回退单流。
+        for _ in range(REFILL_MAX_ROUNDS):
+            if self._error is None or isinstance(self._error, DownloadCancelled):
+                return
+            if isinstance(self._error, RangeIgnored):
+                self._error = None
+                self._abort.clear()
+                self._fallback_single_stream(url_provider)
+                return
+            logger.warn(f"分片下载未完成，补齐缺失区间：{self._error}")
+            self._refill_missing(url_provider)
+            if self._error is None:
+                covered = self._covered_end()
+                if covered < self.total:
+                    self._run_elastic(url_provider, covered)
+            missing = [chunk for chunk in self._chunks if not chunk.done]
+            if not missing and self._error is None:
+                return
+            if self._error is None:
+                self._error = DownloadError(f"补齐缺失区间后仍有 {len(missing)} 个分片未完成")
+        if isinstance(self._error, DownloadCancelled):
+            return
         if self._error is not None:
             logger.warn(f"补齐缺失区间失败，回退单流：{self._error}")
             self._error = None
             self._abort.clear()
             self._fallback_single_stream(url_provider)
-            return
-        # 主池失败会中止当轮的弹性区下载，补齐后必须从断点续跑一次；
-        # 否则尾部整段不会进入分片列表，校验环节也看不到缺口。
-        covered = self._covered_end()
-        if covered < self.total:
-            self._run_elastic(url_provider, covered)
 
     def _finalize_download(self) -> None:
         """
@@ -1111,12 +1234,7 @@ class ChunkedDownloader:
                     chunk = queue.pop(0)
                 self._worker(chunk, url_provider)
 
-        threads = [
-            threading.Thread(target=drain, daemon=True)
-            for _ in range(workers)
-        ]
-        for thread in threads:
-            thread.start()
+        threads = [_start_download_thread(drain) for _ in range(workers)]
         for thread in threads:
             thread.join()
 
@@ -1150,11 +1268,7 @@ class ChunkedDownloader:
                 chunk = _Chunk(len(self._chunks), position, end)
                 self._chunks.append(chunk)
                 position = chunk.end + 1
-                thread = threading.Thread(
-                    target=self._worker, args=(chunk, url_provider), daemon=True,
-                )
-                threads.append(thread)
-                thread.start()
+                threads.append(_start_download_thread(self._worker, chunk, url_provider))
             for thread in threads:
                 thread.join()
 
@@ -1197,11 +1311,9 @@ class ChunkedDownloader:
                 self._worker(chunk, url_provider)
 
         threads = [
-            threading.Thread(target=drain, daemon=True)
+            _start_download_thread(drain)
             for _ in range(min(self.threads, len(queue)))
         ]
-        for thread in threads:
-            thread.start()
         for thread in threads:
             thread.join()
         # 分片再次失败会让所有 drain 线程提前退出，队列里剩下的一并丢弃；
@@ -1619,8 +1731,14 @@ class ChunkedDownloader:
                 # watchdog 不能像外部取消那样退出，否则回退单流会失去无进展超时保护。
                 continue
             now = time.monotonic()
+            rate_limited = self.limiter.bytes_per_second > 0
             single = self._single_stream_active
-            if single is not None and single.response is not None and not single.done:
+            if (
+                not rate_limited
+                and single is not None
+                and single.response is not None
+                and not single.done
+            ):
                 timeout = (
                     min(PREEMPT_TAIL_ELAPSED, self.preempt_age)
                     if self.preempt_age > 0 else PREEMPT_TAIL_ELAPSED
@@ -1636,6 +1754,11 @@ class ChunkedDownloader:
                     continue
             if not self.preempt:
                 # 单流也会启动 watchdog 以便取消时关闭挂死连接，但不做慢连接抢占。
+                continue
+            if rate_limited:
+                # 全局限速由整个进程的 FIFO 队列分配预算：分片会被 12KiB/s 的绝对线
+                # 误杀，单流的 3 秒无进展也可能只是排队等预算，不是连接挂死。
+                # 限速期间不做这些超时判断，只保留 stop_event 的取消关闭；恢复不限速后恢复。
                 continue
             active = [
                 chunk for chunk in self._chunks
@@ -1661,7 +1784,7 @@ class ChunkedDownloader:
             if response is None:
                 continue
             try:
-                response.close()
+                _close_response(response)
             except Exception:  # noqa: BLE001
                 pass
 
@@ -1713,7 +1836,7 @@ class ChunkedDownloader:
             response = chunk.response
             if response is not None:
                 try:
-                    response.close()
+                    _close_response(response)
                 except Exception:  # noqa: BLE001
                     pass
 

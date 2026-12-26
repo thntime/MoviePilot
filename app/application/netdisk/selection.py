@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import threading
 import time
-from typing import Dict, Optional
+from contextlib import contextmanager
+from typing import Dict, Iterator, Optional
 
 from app.application.netdisk.contract import NetdiskSpeedStore
 from app.domain.netdisk import NetdiskPlatform
@@ -23,6 +24,8 @@ _SPEED_LOADED = False
 _COOLDOWN_UNTIL: Dict[NetdiskPlatform, float] = {}
 _ACCOUNT_COOLDOWN_UNTIL: Dict[int, float] = {}
 _LAST_ALERT: Dict[object, float] = {}
+# 正在转存的任务已预占的峰值空间；同一平台内所有任务共享这一份账面。
+_TRANSFER_RESERVED: Dict[NetdiskPlatform, int] = {}
 _SPEED_ALPHA = 0.3
 # 容量类失败默认冷却账号 30 分钟；期间换用同平台其他账号仍可继续。
 ACCOUNT_COOLDOWN_SECONDS = 30 * 60
@@ -209,6 +212,58 @@ def should_alert(account_id: object, window_seconds: float = 6 * 60 * 60) -> boo
         return True
 
 
+@contextmanager
+def transfer_reservation_lock() -> Iterator[None]:
+    """
+    串行化“按可用空间选并发 + 预占峰值”的临界区，避免多个任务同时超卖。
+
+    :return: 持有进程内选择锁的上下文
+    """
+    with _LOCK:
+        yield
+
+
+def transfer_reserved_bytes(platform: NetdiskPlatform) -> int:
+    """
+    返回该平台所有在跑任务已预占的转存峰值字节数。
+
+    :param platform: 网盘平台
+    :return: 已预占字节数
+    """
+    with _LOCK:
+        return int(_TRANSFER_RESERVED.get(platform, 0))
+
+
+def reserve_transfer_bytes(platform: NetdiskPlatform, amount: int) -> None:
+    """
+    登记一笔本轮转存的峰值预占；调用方应先在预留锁内确认放得下。
+
+    :param platform: 网盘平台
+    :param amount: 预占字节数
+    """
+    if amount <= 0:
+        return
+    with _LOCK:
+        _TRANSFER_RESERVED[platform] = _TRANSFER_RESERVED.get(platform, 0) + int(amount)
+
+
+def release_transfer_bytes(platform: NetdiskPlatform, amount: int) -> None:
+    """
+    释放本轮转存的峰值预占，不把账面减成负数。
+
+    :param platform: 网盘平台
+    :param amount: 释放字节数
+    """
+    if amount <= 0:
+        return
+    with _LOCK:
+        left = _TRANSFER_RESERVED.get(platform, 0) - int(amount)
+        if left > 0:
+            _TRANSFER_RESERVED[platform] = left
+        else:
+            _TRANSFER_RESERVED.pop(platform, None)
+
+
 def clear_selection_state() -> None:
     """
     清空进程内速度、持久化端口、平台/账号冷却与告警状态，供测试隔离使用。
@@ -220,4 +275,5 @@ def clear_selection_state() -> None:
         _SPEED_LOADED = False
         _COOLDOWN_UNTIL.clear()
         _ACCOUNT_COOLDOWN_UNTIL.clear()
+        _TRANSFER_RESERVED.clear()
         _LAST_ALERT.clear()

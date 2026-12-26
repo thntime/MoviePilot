@@ -316,3 +316,26 @@ def test_scheduler_config_reports_cookiecloud_configuration(values, expected) ->
     from app.startup.composition.configuration import build_scheduler_runtime_config
 
     assert build_scheduler_runtime_config(Settings(**values)).cookiecloud_configured is expected
+
+
+def test_netdisk_failure_reconcile_runs_every_30_seconds(monkeypatch) -> None:
+    """网盘补缺到期检查必须每 30 秒一次，不能等 5 分钟一轮。"""
+    scheduler = _scheduler()
+    scheduler._services = Mock()
+    background_scheduler = Mock()
+    monkeypatch.setattr(scheduler_catalog, "BackgroundScheduler", lambda **_kwargs: background_scheduler)
+    monkeypatch.setattr(scheduler_catalog, "get_plugin_manager", lambda: Mock())
+    monkeypatch.setattr(scheduler_catalog, "get_mediaserver_configs", lambda **_kwargs: [])
+    monkeypatch.setattr(scheduler, "init_workflow_jobs", lambda: None)
+    monkeypatch.setattr(scheduler, "init_agent_task_jobs", lambda: None)
+    monkeypatch.setattr(scheduler, "init_plugin_jobs", lambda: None)
+
+    scheduler_catalog.SchedulerCatalogOwner._initialize_catalog(scheduler, _config())
+
+    calls = [
+        call for call in background_scheduler.add_job.call_args_list
+        if call.kwargs.get("id") == "netdisk_failure_reconcile"
+    ]
+    assert len(calls) == 1
+    assert calls[0].kwargs.get("seconds") == 30
+    assert "minutes" not in calls[0].kwargs

@@ -90,6 +90,8 @@ class NetdiskResolveService:
         # 滚动转存的峰值预算由下载侧按实际待下载文件算出后写入，
         # 每个任务一份服务实例，不需要额外加锁。
         self.peak_bytes = 0
+        # 本任务在 selection 预占的峰值字节；容量判断时只扣除其他任务的预占。
+        self.reserved_bytes = 0
 
     @property
     def tuning(self) -> NetdiskTuning:
@@ -403,6 +405,18 @@ class NetdiskResolveService:
                         adapter, current, required, exclude_directories,
                     )
                     continue
+                if (
+                    error.code is NetdiskErrorCode.SPACE_INSUFFICIENT
+                    and allow_transfer
+                    and current is not None
+                    and adapter.link_policy is not LinkPolicy.TRANSFER_REQUIRED
+                ):
+                    # 运行期才撞上容量不足：清理/换号后仍失败时，改走免转存直链，
+                    # 不再把整账号冷却 30 分钟，也不让后续文件接连失败。
+                    allow_transfer = False
+                    transfer_first = False
+                    strategy = "direct_fallback"
+                    continue
                 raise
         else:  # pragma: no cover - 循环内已 raise 或 break
             raise NetdiskError(NetdiskErrorCode.UNKNOWN, "网盘取链重试次数耗尽")
@@ -491,13 +505,15 @@ class NetdiskResolveService:
         """
         取链时才撞上容量不足：先换账号，其次清理临时目录后重试原账号。
 
+        容量不足是这一轮转存放不下，不是账号被平台限流；这里不再冷却账号，
+        避免一个任务的空间判断把同账号的其他任务一起拖进 30 分钟冷却。
+
         :param adapter: 平台适配器
         :param account: 当前账号
         :param required: 峰值需求字节数
         :param exclude_directories: 惰性返回正在被其他任务使用的临时目录标识
         :return: 下一次尝试使用的账号
         """
-        selection.cool_account(account.id)
         next_account = self._select_fitting(adapter.platform, required, {account.id})
         if next_account is not None:
             return next_account
@@ -629,7 +645,8 @@ class NetdiskResolveService:
 
         需求按「待转存文件集合的峰值字节」估算；拿不到集合信息时回退到
         「单文件大小 × 并发文件数」。两者都预留 20% 余量。
-        容量不足只冷却当前账号，不牵连整个平台。
+        容量不足只让本任务本轮转存不成立，不冷却账号；其他任务的已预占峰值
+        先从可用空间里扣掉，避免并发任务各自按同一份余额超卖。
 
         :param adapter: 平台适配器
         :param file: 待转存文件
@@ -643,7 +660,9 @@ class NetdiskResolveService:
         total, used = self._quota_for(adapter, account)
         if total <= 0:
             return
-        free = max(total - used, 0)
+        own_reserved = int(getattr(self, "reserved_bytes", 0) or 0)
+        other_reserved = max(selection.transfer_reserved_bytes(adapter.platform) - own_reserved, 0)
+        free = max(total - used - other_reserved, 0)
         if int(peak_bytes or 0) > 0:
             # 滚动转存下网盘里同时只放这几个文件，按真实峰值而不是最坏单文件估算。
             required = int(peak_bytes)
@@ -654,7 +673,6 @@ class NetdiskResolveService:
         # 预留 20% 余量，避免转存后账号写满影响后续文件。
         if free >= required * 1.2:
             return
-        selection.cool_account(account.id)
         raise NetdiskError(
             NetdiskErrorCode.SPACE_INSUFFICIENT,
             f"{adapter.platform.value} 账号剩余空间不足：需要 {required} 字节，可用 {free} 字节",

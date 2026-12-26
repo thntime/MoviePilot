@@ -2377,3 +2377,40 @@ def test_run_existing_partial_writes_retry_decision(
     assert record["partial"] is True
     assert record["missing_episodes"] == [2]
     assert record["ai_decision"]["decision"] == "retry_missing"
+
+
+def test_partial_outcome_keeps_progress_monotonic_and_clears_speed(tmp_path: Path) -> None:
+    """部分完成进入 retry_wait 时进度不得从上一轮高水位倒退，速度必须清空。"""
+    files = [
+        ShareFile(file_id="1", name="01.mkv", size=4),
+        ShareFile(file_id="2", name="02.mkv", size=4),
+    ]
+    target = tmp_path / "01.mkv"
+    target.write_bytes(b"good")
+    target.with_name(target.name + ".done").write_text("4", encoding="utf-8")
+    store.upsert_task("t-progress-floor", {
+        "state": "downloading",
+        "files": [{"name": item.name, "size": item.size} for item in files],
+        "size": 8,
+        "progress": 94.53,
+        "dlspeed": "8 MiB/s",
+        "dlspeed_bytes": 8 * 1024 * 1024,
+        "retryable": True,
+        "retry_count": 0,
+    })
+
+    NetdiskModule()._record_partial_outcome(  # pylint: disable=protected-access
+        task_key="t-progress-floor", platform=NetdiskPlatform.QUARK,
+        share_code="abc", label=None, season=None, episodes=None,
+        episode_targets=None, source=None, title="测试", pending=files,
+        missing=[files[1]], file_errors={"02.mkv": "模拟失败"},
+        file_exceptions={}, task_dir=tmp_path,
+    )
+
+    record = store.get_task("t-progress-floor") or {}
+    assert record["state"] == "retry_wait"
+    assert record["progress"] == 94.53
+    assert record["dlspeed"] is None
+    assert record["dlspeed_bytes"] == 0
+    torrent = (NetdiskModule().list_torrents(hashs="t-progress-floor") or [])[0]
+    assert torrent.dlspeed is None

@@ -564,7 +564,7 @@ class SchedulerCatalogOwner(_SchedulerOwnerBase):
             "interval",
             id="netdisk_failure_reconcile",
             name="网盘下载失败对账",
-            minutes=5,
+            seconds=30,
             kwargs={"job_id": "netdisk_failure_reconcile"},
         )
 

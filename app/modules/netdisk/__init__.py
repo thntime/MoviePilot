@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections import deque
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace
@@ -145,9 +146,33 @@ class _TaskSlots:
 
 
 _TASK_SLOTS = _TaskSlots()
+
+
+class _AccountCoolingAbort(Exception):
+    """本轮因网盘账号冷却中止；只排下一次自动继续，不把待下载文件记失败。"""
+
+
+def _max_account_cooldown_remaining(platform: NetdiskPlatform) -> float:
+    """
+    返回该平台账号中剩余最长的冷却秒数。
+
+    :param platform: 网盘平台
+    :return: 剩余秒数；读不到账号时按 0 处理
+    """
+    try:
+        views = NetdiskAccountService().list(platform)
+    except Exception as error:  # noqa: BLE001 - 冷却读取失败不阻断下载
+        logger.debug(f"读取网盘账号冷却失败：{platform.value} - {type(error).__name__}")
+        return 0.0
+    return max((selection.account_cooldown_remaining(view.id) for view in views), default=0.0)
+
+
 # 进度写入最小间隔与最小百分比变化，避免每个网络分片都全量重写任务索引。
 _PROGRESS_INTERVAL_SECONDS = 1.0
 _PROGRESS_DELTA_PERCENT = 0.5
+# 速度看最近 5 秒实际新增字节的滑动窗口；连续 3 秒没有新字节就报 0。
+_SPEED_WINDOW_SECONDS = 5.0
+_SPEED_IDLE_SECONDS = 3.0
 # 没有期望时长时只要求视频至少 5 分钟，过滤预告片、花絮与空壳文件。
 _MIN_VIDEO_DURATION_SECONDS = 300.0
 
@@ -602,30 +627,54 @@ def _build_runtimes(
 
 def _sample_task_speed(state: Dict[str, Any], done: float, now: float) -> Optional[float]:
     """
-    采样任务级下载速度：不足一秒时沿用上一次的平滑值。
+    采样任务级下载速度：取最近 5 秒实际新增字节的滑动窗口。
 
-    速度采样必须和写库节流解耦：写库可能几秒才发生一次，若只在「恰好跨过
-    一秒」的那次回调里带速度，多数写入会传空值，store 会一直保留早期采样，
-    前端就永远停在那个数字上。
+    输入应是累计实际写入字节（或等价的高水位），不是
+    ``completed + sum(active)`` 的瞬时差值；这样 discard、回退清 ``_written``
+    与校验空档都不会把速度拉低。连续 3 秒没有新增字节时返回 0，让前端清空。
 
-    :param state: 任务级进度状态，需含 at／done／speed 三个键
-    :param done: 当前累计完成字节数
+    :param state: 任务级速度状态
+    :param done: 当前累计实际新增字节数
     :param now: 当前单调时钟
-    :return: 平滑后的速度，单位字节每秒；尚无任何采样时为空
+    :return: 滑动窗口速度，单位字节每秒；尚无任何采样时为空
     """
-    elapsed = now - float(state["at"])
-    if elapsed >= 1.0:
-        # 续传/重启后 done 里含磁盘上已有的字节，首帧只记基线，避免报出天文数字。
-        instant = min(max(done - float(state["done"]), 0.0) / elapsed, 1024 * 1024 * 1024)
-        state["at"], state["done"] = now, done
-        if not state.get("sampled"):
+    window = state.get("speed_window")
+    if window is None:
+        if state.get("sampled"):
+            baseline_done = float(state.get("done", done))
+            window = deque([(float(state.get("at", now)), baseline_done)])
+            state["speed_window"] = window
+            state["speed_last_done"] = baseline_done
+            state["speed_last_write_at"] = now
+        else:
+            # 续传/重启后累计值含磁盘上已有字节，首帧只记基线，避免报出天文数字。
             state["sampled"] = True
+            state["speed_window"] = deque([(now, float(done))])
+            state["speed_last_done"] = float(done)
+            state["speed_last_write_at"] = now
+            state["at"], state["done"] = now, float(done)
             return None
-        previous = float(state["speed"])
-        speed = instant if previous <= 0 else previous * 0.7 + instant * 0.3
-        state["speed"] = speed
-        return speed
-    return float(state["speed"]) or None
+    last_done = float(state.get("speed_last_done", window[-1][1] if window else 0.0))
+    if done > last_done:
+        window.append((now, float(done)))
+        state["speed_last_done"] = float(done)
+        state["speed_last_write_at"] = now
+    cutoff = now - _SPEED_WINDOW_SECONDS
+    while len(window) > 2 and window[1][0] <= cutoff:
+        window.popleft()
+    if now - float(state.get("speed_last_write_at", now)) >= _SPEED_IDLE_SECONDS:
+        state["speed"] = 0.0
+    elif len(window) >= 2:
+        elapsed = float(window[-1][0] - window[0][0])
+        state["speed"] = (
+            max(float(window[-1][1] - window[0][1]), 0.0)
+            / min(elapsed, _SPEED_WINDOW_SECONDS)
+            if elapsed > 0 else 0.0
+        )
+    else:
+        state["speed"] = 0.0
+    state["at"], state["done"] = now, float(done)
+    return float(state["speed"])
 
 
 def _downloader_config_snapshot() -> Dict[str, Any]:
@@ -709,15 +758,29 @@ class _FileProgressWriter:
         :param file_size: 单文件总字节数
         """
         with self.lock:
-            self.state["active"][name] = (
-                file_size * max(min(float(percent), 100.0), 0.0) / 100.0
-            )
-            done = self.state["completed"] + sum(self.state["active"].values())
+            clamped = max(min(float(percent), 100.0), 0.0)
+            raw = file_size * clamped / 100.0
+            active = self.state.setdefault("active", {})
+            previous = float(active.get(name, 0.0))
+            if raw > previous:
+                # 只有正向的实际新增字节才进入速度窗口；回退/丢弃不会产生负流量。
+                self.state["written_total"] = (
+                    float(self.state.get("written_total", 0.0)) + (raw - previous)
+                )
+            active[name] = raw
+            seen = self.state.setdefault("seen", {})
+            if raw > float(seen.get(name, 0.0)):
+                seen[name] = raw
             now = time.monotonic()
-            # 分片并发会把字节成批送达，瞬时值会在 10MB/s 与几百 KB/s 间跳变；
-            # 用平滑值展示速度，且每次写库都带上最近一次结果，避免长期停在旧值。
-            speed = _sample_task_speed(self.state, done, now)
+            speed = _sample_task_speed(
+                self.state, float(self.state.get("written_total", 0.0)), now,
+            )
+            done = float(self.state.get("completed", 0.0)) + sum(
+                float(value) for value in seen.values()
+            )
             overall = (done / self.total_size * 100.0) if self.total_size > 0 else 0.0
+            # 上一轮已经展示过的进度是下限：失败重试时不能从 94.53 掉回 90.50。
+            overall = max(overall, float(self.state.get("floor_percent", 0.0) or 0.0))
             if (
                 now - float(self.state["write_at"]) < _PROGRESS_INTERVAL_SECONDS
                 and abs(overall - float(self.state["percent"])) < _PROGRESS_DELTA_PERCENT
@@ -745,6 +808,8 @@ class _FileProgressWriter:
         with self.lock:
             self.state["completed"] += float(size)
             self.state["active"].pop(name, None)
+            # seen 只用于把未完成文件的进度保持为只增；完成后改由 completed 记账。
+            self.state.setdefault("seen", {}).pop(name, None)
 
 
 class NetdiskModule(_DownloaderModuleBase[Any]):
@@ -1336,6 +1401,7 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
             "at": time.monotonic(),
             "done": 0.0,
             "speed": 0.0,
+            "floor_percent": float((store.get_task(task_key) or {}).get("progress") or 0.0),
         }
 
         def on_progress(_name: str, percent: float, size: int) -> None:
@@ -1345,6 +1411,8 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
             overall = (done / total_size * 100.0) if total_size > 0 else 0.0
             now = time.monotonic()
             with progress_lock:
+                overall = max(overall, float(progress_state.get("floor_percent", 0.0) or 0.0))
+                progress_state["floor_percent"] = overall
                 speed = _sample_task_speed(progress_state, done, now)
                 if (
                     now - float(progress_state["write_at"]) < _PROGRESS_INTERVAL_SECONDS
@@ -1734,6 +1802,8 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
                     "write_at": 0.0,
                     "percent": -100.0,
                 }
+                previous_progress = float((store.get_task(task_key) or {}).get("progress") or 0.0)
+                progress_state["floor_percent"] = previous_progress
                 progress_writer = _FileProgressWriter(
                     task_key, total_size, progress_state, threading.Lock(),
                 )
@@ -1744,7 +1814,10 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
                     # 重试时先按已存在文件回写进度，避免任务失败前一直显示 0%。
                     store.update_progress(
                         task_key,
-                        cast(float, progress_state["completed"]) / total_size * 100.0,
+                        max(
+                            cast(float, progress_state["completed"]) / total_size * 100.0,
+                            previous_progress,
+                        ),
                     )
 
                 file_errors, file_exceptions = self._download_pending_files(
@@ -1792,6 +1865,8 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
                     )
                 else:
                     logger.info(f"网盘下载完成：{platform.value}:{share_code}")
+            except _AccountCoolingAbort as err:
+                self._schedule_account_cooldown_retry(task_key, platform, str(err))
             except Exception as err:  # noqa: BLE001
                 self._handle_task_failure(task_key, platform, share_code, stop_event, err)
             finally:
@@ -1866,54 +1941,109 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
         :param media_runtime: 单集时长（分钟）
         :return: 文件名到失败原因的映射，以及文件名到原始异常的映射
         """
-        workers = max(1, min(int(task_tuning.max_tasks), len(pending))) if pending else 1
-        workers = self._limit_workers_for_task(workers, pending, platform, task_tuning)
+        runtimes = _build_runtimes(episode_runtimes, media_runtime, files)
         account_map = self._assign_accounts(platform, pending)
         per_file_threads = max(1, int(task_tuning.threads))
-        workers = _cap_platform_workers(platform, workers, per_file_threads)
-        # 滚动转存的实际峰值：网盘里同时只放最大的 workers 个文件。
-        # 取链服务每个任务一份实例，直接写预算，避免改动取链调用签名。
-        resolver.peak_bytes = _peak_transfer_bytes(pending, workers)
-        runtimes = _build_runtimes(episode_runtimes, media_runtime, files)
-        with ThreadPoolExecutor(
-            max_workers=workers, thread_name_prefix=f"netdisk-file-{task_key}"
-        ) as pool:
-            futures = {
-                pool.submit(
-                    self._download_one,
+        reserved = 0
+        # “按余额选并发 + 预占峰值”必须是一个临界区：否则多个任务会读到同一份
+        # 余额各自放行，实际转存时再次超卖。锁内只做内存计算与登记。
+        with selection.transfer_reservation_lock():
+            workers = max(1, min(int(task_tuning.max_tasks), len(pending))) if pending else 1
+            workers = self._limit_workers_for_task(workers, pending, platform, task_tuning)
+            workers = _cap_platform_workers(platform, workers, per_file_threads)
+            peak_bytes = _peak_transfer_bytes(pending, workers)
+            # 滚动转存的实际峰值：网盘里同时只放最大的 workers 个文件。
+            # 取链服务每个任务一份实例，直接写预算，避免改动取链调用签名。
+            resolver.peak_bytes = peak_bytes
+            resolver.reserved_bytes = 0
+            if peak_bytes > 0 and task_tuning.auto_transfer:
+                try:
+                    adapter = find_adapter(platform)
+                    can_transfer = (
+                        getattr(adapter, "link_policy", LinkPolicy.DIRECT)
+                        is not LinkPolicy.DIRECT
+                    )
+                except Exception:  # noqa: BLE001 - 适配器不可用时不预占
+                    can_transfer = False
+                if can_transfer and self._most_free_bytes(platform) >= peak_bytes * 1.2:
+                    selection.reserve_transfer_bytes(platform, peak_bytes)
+                    resolver.reserved_bytes = peak_bytes
+                    reserved = peak_bytes
+        cooling_abort = threading.Event()
+
+        def download_one(item: ShareFile) -> bool:
+            """账号冷却一旦确认就停止排队中的文件，不再让它们逐个撞冷却。"""
+            if cooling_abort.is_set():
+                return False
+            try:
+                self._download_one(
                     resolver, platform, share_url, passcode, item, task_dir,
                     task_key, stop_event, share_token, task_tuning,
                     progress_writer, threads=per_file_threads,
                     concurrency=workers,
                     account_id=account_map.get(item.name),
                     episode_runtimes=runtimes,
-                ): item
-                for item in pending
-            }
-            file_errors: Dict[str, str] = {}
-            # 保留原始异常，全批失败时用 `raise ... from` 保住分享级错误的判定链。
-            file_exceptions: Dict[str, Exception] = {}
-            for future in as_completed(futures):
-                item = futures[future]
-                try:
-                    future.result()
-                except DownloadCancelled:
-                    # 用户暂停：保持 paused，不能被后续的「内部异常」分支记成失败。
-                    for pending_future in futures:
-                        pending_future.cancel()
-                    raise
-                except Exception as err:  # noqa: BLE001
-                    # 单文件失败只记账，不打断其他文件，也不让整个任务失败。
-                    file_errors[item.name] = _friendly_download_error(err)
-                    file_exceptions[item.name] = err
-                    logger.warning(
-                        f"网盘文件失败，继续其他文件：{item.name} - "
-                        f"{file_errors[item.name]}"
-                    )
-                    progress_writer.discard(item.name)
-                    continue
-                progress_writer.complete(item.name, int(item.size or 0))
-        return file_errors, file_exceptions
+                )
+            except NetdiskError as err:
+                if (
+                    err.code is NetdiskErrorCode.RATE_LIMITED
+                    and _max_account_cooldown_remaining(platform) > 0
+                ):
+                    cooling_abort.set()
+                raise
+            return True
+
+        try:
+            with ThreadPoolExecutor(
+                max_workers=workers, thread_name_prefix=f"netdisk-file-{task_key}"
+            ) as pool:
+                futures = {
+                    pool.submit(download_one, item): item
+                    for item in pending
+                }
+                file_errors: Dict[str, str] = {}
+                # 保留原始异常，全批失败时用 `raise ... from` 保住分享级错误的判定链。
+                file_exceptions: Dict[str, Exception] = {}
+                for future in as_completed(futures):
+                    item = futures[future]
+                    try:
+                        downloaded = future.result()
+                    except DownloadCancelled:
+                        # 用户暂停：保持 paused，不能被后续的「内部异常」分支记成失败。
+                        for pending_future in futures:
+                            pending_future.cancel()
+                        raise
+                    except Exception as err:  # noqa: BLE001
+                        if (
+                            isinstance(err, NetdiskError)
+                            and err.code is NetdiskErrorCode.RATE_LIMITED
+                            and _max_account_cooldown_remaining(platform) > 0
+                        ):
+                            # 账号冷却不是单文件失败：停掉还没开始的任务，整轮只排一次
+                            # retry_wait，不把剩下的文件逐个写成 failed_files。
+                            cooling_abort.set()
+                            for pending_future in futures:
+                                pending_future.cancel()
+                            raise _AccountCoolingAbort(str(err)) from err
+                        # 单文件失败只记账，不打断其他文件，也不让整个任务失败。
+                        file_errors[item.name] = _friendly_download_error(err)
+                        file_exceptions[item.name] = err
+                        logger.warning(
+                            f"网盘文件失败，继续其他文件：{item.name} - "
+                            f"{file_errors[item.name]}"
+                        )
+                        progress_writer.discard(item.name)
+                        continue
+                    if downloaded is False:
+                        # 冷却中止后排队线程直接跳过，不能把未下载文件误记完成。
+                        continue
+                    progress_writer.complete(item.name, int(item.size or 0))
+            return file_errors, file_exceptions
+        finally:
+            if reserved:
+                selection.release_transfer_bytes(platform, reserved)
+            resolver.reserved_bytes = 0
+            resolver.peak_bytes = 0
 
     @staticmethod
     def _discard_partial_outputs(task_dir: Path, missing: Sequence[ShareFile]) -> None:
@@ -2101,6 +2231,8 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
             if total_bytes > 0
             else 0.0
         )
+        # 进度只增：上一轮展示过的高水位不能因为这一轮只剩已完成文件而倒退。
+        progress = max(progress, float(record.get("progress") or 0.0))
         missing_episodes = sorted({
             number for item in missing
             for number in episode_numbers(item.name)
@@ -2146,6 +2278,36 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
             "retry_count": retry_count,
             "next_retry_at": next_retry_at,
         })
+
+    def _schedule_account_cooldown_retry(
+        self, task_key: str, platform: NetdiskPlatform, detail: str,
+    ) -> None:
+        """
+        账号冷却中止一轮时只排一次 retry_wait，等待冷却到期再自动继续。
+
+        不把待下载文件逐个写入 failed_files，也不消耗补缺轮次；已有的
+        failed_files / retry_count 保持不变。
+
+        :param task_key: 任务标识
+        :param platform: 网盘平台
+        :param detail: 账号冷却的错误文本
+        """
+        if task_key in self._discarded:
+            return
+        remaining = max(_max_account_cooldown_remaining(platform), 0.0)
+        next_retry_at = time.time() + remaining + 1.0
+        retry_time = datetime.fromtimestamp(next_retry_at).strftime("%H:%M:%S")
+        store.upsert_task(task_key, {
+            "state": "retry_wait",
+            "error": f"网盘账号冷却中，本轮已停止：{detail}；将在 {retry_time} 自动继续",
+            "warning": f"账号冷却中，本轮已停止；{retry_time} 自动继续补缺",
+            "dlspeed": None,
+            "dlspeed_bytes": 0,
+            "next_retry_at": next_retry_at,
+            "retryable": True,
+            "reconciled": False,
+        })
+        logger.warning(f"网盘账号冷却，本轮停止并等待自动继续：{task_key} - {detail}")
 
     def _handle_task_failure(
         self,
@@ -2611,7 +2773,7 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
     @staticmethod
     def _most_free_bytes(platform: NetdiskPlatform) -> int:
         """
-        返回平台内最空闲账号的剩余字节数；无法判断时返回 0。
+        返回平台内最空闲账号扣除其他任务已预占后的剩余字节数；无法判断时返回 0。
 
         :param platform: 网盘平台
         :return: 剩余字节数
@@ -2621,8 +2783,9 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
         except Exception as error:  # noqa: BLE001 - 配额不可用不影响下载
             logger.debug(f"读取网盘账号配额失败：{platform.value} - {type(error).__name__}")
             return 0
+        reserved = selection.transfer_reserved_bytes(platform)
         frees = [
-            max(int(view.quota_total or 0) - int(view.quota_used or 0), 0)
+            max(int(view.quota_total or 0) - int(view.quota_used or 0) - reserved, 0)
             for view in views
             if int(view.quota_total or 0) > 0
         ]
@@ -2898,7 +3061,8 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
                 save_path=record.get("save_path"),
                 content_path=record.get("path"),
                 category=record.get("category"),
-                dlspeed=record.get("dlspeed"),
+                # retry_wait 是等待态，不展示上一轮残留的速度。
+                dlspeed=None if state == "retry_wait" else record.get("dlspeed"),
             ))
         return results
 

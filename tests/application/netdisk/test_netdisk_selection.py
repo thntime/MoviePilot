@@ -98,7 +98,7 @@ def test_select_uses_speed_when_capacity_equal() -> None:
 
 def test_ensure_space_raises_when_quota_insufficient() -> None:
     """
-    转存前发现剩余容量不足时抛出 SPACE_INSUFFICIENT，并只冷却该账号。
+    转存前发现剩余容量不足时抛出 SPACE_INSUFFICIENT，但不冷却账号。
     """
     adapter = SimpleNamespace(
         platform=NetdiskPlatform.QUARK,
@@ -109,7 +109,7 @@ def test_ensure_space_raises_when_quota_insufficient() -> None:
     with pytest.raises(NetdiskError) as error:
         service._ensure_space(adapter, ShareFile(file_id="f", name="a.mkv", size=10), SimpleNamespace(id=1))
     assert error.value.code is NetdiskErrorCode.SPACE_INSUFFICIENT
-    assert selection.is_account_cooled(1)
+    assert not selection.is_account_cooled(1)
     assert not selection.is_platform_cooled(NetdiskPlatform.QUARK)
 
 

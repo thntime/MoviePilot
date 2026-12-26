@@ -625,3 +625,155 @@ def test_progress_writer_reports_speed_on_every_write(
     assert len(writes) - first_speed >= 3
     assert writes[-1] is not None
     assert 10.8 * 1024 * 1024 <= writes[-1] <= 13.2 * 1024 * 1024
+
+
+def test_rate_limited_watchdog_does_not_preempt_slow_chunks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """限速开启时不能按绝对 12KiB/s 阈值误杀正常连接。"""
+    class _CloseCountingResponse:
+        """记录 close 次数，用于断言限速期间 watchdog 不关正常连接。"""
+
+        def __init__(self) -> None:
+            """初始化关闭计数。"""
+            self.closed = 0
+
+        def close(self) -> None:
+            """累加关闭次数。"""
+            self.closed += 1
+
+    monkeypatch.setattr(engine, "WATCHDOG_INTERVAL", 0.01)
+    downloader = engine.ChunkedDownloader(
+        tmp_path / "video.mp4", 100, _links(), threads=512, preempt=True,
+        preempt_age_seconds=0.0,
+    )
+    chunk = engine._Chunk(0, 0, 99)
+    chunk.started_at = time.monotonic() - 5
+    response = _CloseCountingResponse()
+    chunk.response = response
+    downloader._chunks = [chunk]  # pylint: disable=protected-access
+    limiter = engine._RateLimiter.shared()
+    limiter.set_limit(5 * 1024 * 1024)
+    thread = threading.Thread(target=downloader._watchdog, daemon=True)
+    thread.start()
+    try:
+        time.sleep(0.15)
+        assert chunk.preempts == 0
+        assert response.closed == 0
+        limiter.set_limit(0)
+        deadline = time.monotonic() + 2.0
+        while chunk.preempts == 0 and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert chunk.preempts >= 1
+    finally:
+        downloader._done_event.set()  # pylint: disable=protected-access
+        thread.join(1.0)
+
+def test_speed_window_and_progress_stay_stable_across_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """稳定 10MiB/s 时穿插完成/失败/校验空档，速度仍在 8–12MiB/s 且进度只增。"""
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(time, "monotonic", lambda: clock["now"])
+    writes: List[Any] = []
+
+    def fake_update_progress(task_key: str, progress: float, state: Any = None,
+                             size: Any = None, dlspeed: Optional[float] = None) -> None:
+        """记录每次落库的进度与速度。"""
+        del task_key, state, size
+        writes.append((clock["now"], progress, dlspeed))
+
+    monkeypatch.setattr(store, "update_progress", fake_update_progress)
+    files = [f"f{index}.mp4" for index in range(6)]
+    size = 100 * 1024 * 1024
+    total = size * len(files)
+    state: Dict[str, Any] = {
+        "completed": 0.0, "active": {}, "at": 1000.0, "done": 0.0,
+        "speed": 0.0, "write_at": 0.0, "percent": -100.0,
+    }
+    writer = _FileProgressWriter("task", total, state, threading.Lock())
+    written = {name: 0.0 for name in files}
+    active = set(files)
+
+    for step in range(80):
+        clock["now"] = 1000.0 + step * 0.1
+        if step == 10:
+            active.discard("f0.mp4")
+            writer.complete("f0.mp4", size)
+        if step == 20:
+            writer("f1.mp4", 0.0, size)  # 回退重置的假回调，不能让进度倒退
+            writer.discard("f1.mp4")
+            active.discard("f1.mp4")
+        if step == 40:
+            active.discard("f2.mp4")
+            writer.complete("f2.mp4", size)
+        if step == 50:
+            writer("f3.mp4", 0.0, size)
+            writer.discard("f3.mp4")
+            active.discard("f3.mp4")
+        if 30 <= step < 35:
+            continue  # 0.5 秒校验空档
+        if not active:
+            break
+        share = (1024 * 1024) / len(active)
+        for name in sorted(active):
+            written[name] += share
+            writer(name, min(written[name] / size * 100.0, 100.0), size)
+
+    progress_values = [item[1] for item in writes]
+    assert all(b >= a for a, b in zip(progress_values, progress_values[1:])), writes
+    steady = [item[2] for item in writes
+              if item[2] is not None and 1005.0 <= item[0] < 1008.0]
+    assert steady, writes
+    assert all(8 * 1024 * 1024 <= speed <= 12 * 1024 * 1024 for speed in steady), steady
+
+    # 3 秒没有任何新写入后，再回调一次应显示 0；总进度仍不倒退。
+    clock["now"] = 1000.0 + 7.9 + 3.1
+    before = progress_values[-1]
+    name = sorted(active)[0]
+    writer(name, written[name] / size * 100.0, size)
+    assert writes[-1][2] == 0.0
+    assert writes[-1][1] >= before
+
+def test_rate_limited_watchdog_does_not_timeout_single_stream(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """限速时共享 FIFO 的等待可能超过 3 秒，单流无进展不能按固定 3 秒误杀。"""
+    class _SingleResponse:
+        """记录 close 次数的最小响应。"""
+
+        def __init__(self) -> None:
+            """初始化关闭计数。"""
+            self.closed = 0
+
+        def close(self) -> None:
+            """累加关闭次数。"""
+            self.closed += 1
+
+    monkeypatch.setattr(engine, "WATCHDOG_INTERVAL", 0.01)
+    downloader = engine.ChunkedDownloader(
+        tmp_path / "video.mp4", 100, _links(), threads=512, preempt=True,
+        preempt_age_seconds=15.0,
+    )
+    chunk = engine._Chunk(0, 0, 99)
+    response = _SingleResponse()
+    chunk.response = response
+    downloader._chunks = [chunk]  # pylint: disable=protected-access
+    downloader._single_stream_active = chunk  # pylint: disable=protected-access
+    downloader._single_stream_progress_at = time.monotonic() - 100.0  # pylint: disable=protected-access
+    limiter = engine._RateLimiter.shared()
+    limiter.set_limit(5 * 1024 * 1024)
+    thread = threading.Thread(target=downloader._watchdog, daemon=True)
+    thread.start()
+    try:
+        time.sleep(0.15)
+        assert downloader._single_stream_stalled.is_set() is False  # pylint: disable=protected-access
+        assert response.closed == 0
+        limiter.set_limit(0)
+        deadline = time.monotonic() + 2.0
+        while not downloader._single_stream_stalled.is_set() and time.monotonic() < deadline:  # pylint: disable=protected-access
+            time.sleep(0.01)
+        assert downloader._single_stream_stalled.is_set()  # pylint: disable=protected-access
+    finally:
+        downloader._done_event.set()  # pylint: disable=protected-access
+        thread.join(1.0)
