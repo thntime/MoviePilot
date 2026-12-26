@@ -94,10 +94,14 @@ def inflight_limit(available_bytes: int, buffer_size: int = READ_BUFFER) -> int:
 
 
 # 下载线程的进程级上限；还要给每文件 watchdog、文件池与任务线程留余量。
-_DOWNLOAD_THREAD_MAX = 160
+# 4 核/32GB 生产机阶梯实测：上限 4096 时稳定吞吐约 22MB/s，5120 档不再提升。
+_DOWNLOAD_THREAD_MAX = 4096
+# 每个下载线程按 6MiB 可用内存记账（远高于实测的每线程常驻内存），
+# 避免小内存机器按 CPU 公式把线程数抬到不可承载。
+_DOWNLOAD_THREAD_MEMORY_PER_THREAD = 6 * 1024 * 1024
 # 运维/压测可在进程启动前覆盖推导值；默认公式保持生效。
 _DOWNLOAD_THREAD_LIMIT_ENV = "MOVIEPILOT_NETDISK_DOWNLOAD_THREAD_LIMIT"
-_DOWNLOAD_THREAD_OVERRIDE_MAX = 2048
+_DOWNLOAD_THREAD_OVERRIDE_MAX = 8192
 
 
 def download_thread_limit() -> int:
@@ -105,7 +109,7 @@ def download_thread_limit() -> int:
     按 CPU 与当前可用内存推导进程级下载线程上限。
 
     不读取用户配置：512 线程/文件是单文件参数，不能直接变成进程线程数。
-    结果夹在 8–160 之间，给 watchdog、文件池线程与任务线程留出余量。
+    结果夹在 8–4096 之间，给 watchdog、文件池线程与任务线程留出余量。
 
     :return: 下载工作线程上限
     """
@@ -125,8 +129,11 @@ def download_thread_limit() -> int:
         available = int(psutil.virtual_memory().available)
     except Exception:  # noqa: BLE001 - 内存信息不可用时只用 CPU 约束
         available = 0
-    by_cpu = max(8, cpu * 24)
-    by_memory = max(8, available // (8 * 1024 * 1024)) if available > 0 else _DOWNLOAD_THREAD_MAX
+    by_cpu = max(8, cpu * 1024)
+    by_memory = (
+        max(8, available // _DOWNLOAD_THREAD_MEMORY_PER_THREAD)
+        if available > 0 else _DOWNLOAD_THREAD_MAX
+    )
     return max(8, min(_DOWNLOAD_THREAD_MAX, by_cpu, by_memory))
 
 

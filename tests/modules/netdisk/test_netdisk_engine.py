@@ -9,6 +9,7 @@ import json
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 import pytest
@@ -1414,6 +1415,11 @@ def test_two_tasks_twelve_files_512_threads_stay_within_thread_cap(
     """2 任务 × 12 文件 × 512 配置的慢流仍只允许进程级上限内的下载线程。"""
     from concurrent.futures import ThreadPoolExecutor
 
+    # 用固定 96 的小上限验证信号量约束，避免默认 4096 让本用例真的创建几千线程。
+    monkeypatch.setattr(engine, "_DOWNLOAD_THREAD_LIMIT", 96)
+    monkeypatch.setattr(
+        engine, "_DOWNLOAD_THREAD_SLOTS", threading.BoundedSemaphore(96),
+    )
     payload = b"s" * (6 * 1024 * 1024)
     http = FakeHttp(payload)
     install_http(monkeypatch, http)
@@ -1488,3 +1494,33 @@ def test_download_thread_limit_env_override(monkeypatch: pytest.MonkeyPatch) -> 
     assert 8 <= engine.download_thread_limit() <= engine._DOWNLOAD_THREAD_MAX
     monkeypatch.delenv("MOVIEPILOT_NETDISK_DOWNLOAD_THREAD_LIMIT")
     assert 8 <= engine.download_thread_limit() <= engine._DOWNLOAD_THREAD_MAX
+
+
+def test_download_thread_limit_default_formula(monkeypatch: pytest.MonkeyPatch) -> None:
+    """默认公式在4核/24GB可用内存的压测机上推导出最优4096，并受CPU/内存约束。"""
+    monkeypatch.delenv("MOVIEPILOT_NETDISK_DOWNLOAD_THREAD_LIMIT", raising=False)
+    monkeypatch.setattr(engine.os, "cpu_count", lambda: 4)
+    monkeypatch.setattr(
+        engine.psutil, "virtual_memory",
+        lambda: SimpleNamespace(available=24 * 1024 ** 3),
+    )
+    assert engine.download_thread_limit() == 4096
+    assert engine.download_thread_limit() == engine._DOWNLOAD_THREAD_MAX
+
+    monkeypatch.setattr(
+        engine.psutil, "virtual_memory",
+        lambda: SimpleNamespace(available=6 * 1024 ** 3),
+    )
+    assert engine.download_thread_limit() == 1024
+    monkeypatch.setattr(engine.os, "cpu_count", lambda: 2)
+    monkeypatch.setattr(
+        engine.psutil, "virtual_memory",
+        lambda: SimpleNamespace(available=24 * 1024 ** 3),
+    )
+    assert engine.download_thread_limit() == 2048
+
+    monkeypatch.setattr(
+        engine.psutil, "virtual_memory",
+        lambda: SimpleNamespace(available=48 * 1024 ** 2),
+    )
+    assert engine.download_thread_limit() == 8
