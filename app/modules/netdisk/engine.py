@@ -95,6 +95,9 @@ def inflight_limit(available_bytes: int, buffer_size: int = READ_BUFFER) -> int:
 
 # 下载线程的进程级上限；还要给每文件 watchdog、文件池与任务线程留余量。
 _DOWNLOAD_THREAD_MAX = 160
+# 运维/压测可在进程启动前覆盖推导值；默认公式保持生效。
+_DOWNLOAD_THREAD_LIMIT_ENV = "MOVIEPILOT_NETDISK_DOWNLOAD_THREAD_LIMIT"
+_DOWNLOAD_THREAD_OVERRIDE_MAX = 2048
 
 
 def download_thread_limit() -> int:
@@ -106,6 +109,14 @@ def download_thread_limit() -> int:
 
     :return: 下载工作线程上限
     """
+    override = str(os.getenv(_DOWNLOAD_THREAD_LIMIT_ENV) or "").strip()
+    if override:
+        try:
+            return max(8, min(_DOWNLOAD_THREAD_OVERRIDE_MAX, int(override)))
+        except ValueError:
+            logger.warning(
+                f"{_DOWNLOAD_THREAD_LIMIT_ENV} 不是整数，忽略线程上限覆盖：{override[:32]}"
+            )
     try:
         cpu = max(int(os.cpu_count() or 4), 1)
     except Exception:  # noqa: BLE001 - CPU 信息不可用时按 4 核

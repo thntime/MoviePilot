@@ -1474,3 +1474,17 @@ def test_two_tasks_twelve_files_512_threads_stay_within_thread_cap(
     assert peak["total"] > baseline
     assert all(path.stat().st_size == len(payload) for path in targets)
     assert all(path.with_name(path.name + ".done").exists() for path in targets)
+
+
+def test_download_thread_limit_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    """调优覆盖只影响进程级上限，非法值回退默认公式，避免无界线程。"""
+    monkeypatch.setenv("MOVIEPILOT_NETDISK_DOWNLOAD_THREAD_LIMIT", "512")
+    assert engine.download_thread_limit() == 512
+    monkeypatch.setenv("MOVIEPILOT_NETDISK_DOWNLOAD_THREAD_LIMIT", "99999")
+    assert engine.download_thread_limit() == engine._DOWNLOAD_THREAD_OVERRIDE_MAX
+    monkeypatch.setenv("MOVIEPILOT_NETDISK_DOWNLOAD_THREAD_LIMIT", "1")
+    assert engine.download_thread_limit() == 8
+    monkeypatch.setenv("MOVIEPILOT_NETDISK_DOWNLOAD_THREAD_LIMIT", "bad")
+    assert 8 <= engine.download_thread_limit() <= engine._DOWNLOAD_THREAD_MAX
+    monkeypatch.delenv("MOVIEPILOT_NETDISK_DOWNLOAD_THREAD_LIMIT")
+    assert 8 <= engine.download_thread_limit() <= engine._DOWNLOAD_THREAD_MAX
