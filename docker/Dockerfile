@@ -54,6 +54,9 @@ ENV LANG="C.UTF-8" \
 
 ENV PATH="${VENV_PATH}/bin:${PATH}"
 
+# 容器由 tini 和 supervisord 管理进程。显式满足 cron-daemon-common 的 sysusers 依赖，
+# 避免为证书续期额外安装完整 systemd，保留 cron 和系统共享库。
+# Git 的两套命令路径均须保留。仅当同包文件的内容和属性相同时在安装层复用同一 inode。
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl \
     && install -d -m 0755 /usr/share/postgresql-common/pgdg \
@@ -83,6 +86,7 @@ RUN apt-get update \
     gh \
     busybox \
     tini \
+    systemd-standalone-sysusers \
     cron \
     jq \
     ripgrep \
@@ -111,6 +115,14 @@ RUN apt-get update \
     && dpkg-reconfigure --frontend noninteractive tzdata \
     && ln -s /usr/lib/*-linux-gnu/libjemalloc.so.2 /usr/local/lib/libjemalloc.so \
     && apt-get autoremove -y \
+    && for tool in git git-shell scalar; do \
+        src="/usr/bin/$tool"; dst="/usr/lib/git-core/$tool"; \
+        if [ -f "$src" ] && [ -f "$dst" ] && [ ! -L "$src" ] && [ ! -L "$dst" ] \
+            && [ ! "$src" -ef "$dst" ] && cmp -s "$src" "$dst" \
+            && [ "$(stat -c '%f:%u:%g:%Y' "$src")" = "$(stat -c '%f:%u:%g:%Y' "$dst")" ]; then \
+            ln -f "$src" "$dst" || exit 1; \
+        fi; \
+    done \
     && apt-get clean \
     && rm -rf \
     /tmp/* \
@@ -180,6 +192,9 @@ WORKDIR /app
 COPY --from=uv /uv /usr/local/bin/uv
 COPY pyproject.toml uv.lock ./
 
+# 构建时的依赖探测不打包字节码。最终镜像不继承此阶段的环境，运行时仍可正常缓存。
+ENV PYTHONDONTWRITEBYTECODE=1
+
 
 # 准备标准 Python 运行环境
 FROM prepare_venv_common AS prepare_venv_standard
@@ -221,14 +236,19 @@ RUN apt-get update \
         --python "${python_bin}"
 
 
+# 使用目标架构的 binutils 分离调试信息，再由对应解释器验证实际交付的扩展。
 FROM prepare_venv_standard AS verify_venv_standard
 
+COPY docker/split_debug.py /tmp/split_debug.py
+RUN "${VENV_PATH}/bin/python" -B /tmp/split_debug.py
 COPY app/doctor/dependencies.py /tmp/moviepilot-runtime-dependencies.py
 RUN "${VENV_PATH}/bin/python" /tmp/moviepilot-runtime-dependencies.py --full
 
 
 FROM prepare_venv_free-threaded AS verify_venv_free-threaded
 
+COPY docker/split_debug.py /tmp/split_debug.py
+RUN "${VENV_PATH}/bin/python" -B /tmp/split_debug.py
 COPY app/doctor/dependencies.py /tmp/moviepilot-runtime-dependencies.py
 RUN "${VENV_PATH}/bin/python" /tmp/moviepilot-runtime-dependencies.py --full
 
@@ -241,13 +261,21 @@ COPY --from=prepare_cjk /build/fts5_cjk/install.py /tmp/verify-cjk.py
 RUN "${VENV_PATH}/bin/python" /tmp/verify-cjk.py --check \
     && rm /tmp/verify-cjk.py
 
+
+# 需要原生排障时可用 --target python_debug --output type=local,dest=... 单独导出。
+FROM scratch AS python_debug
+
+COPY --from=prepare_venv /python-debug/ /
+COPY uv.lock /uv.lock
+
+
 # 准备后端源码
 FROM base AS prepare_backend
 
 WORKDIR /app
 
 COPY . .
-RUN rm -rf /app/frontend-dist
+RUN rm -rf /app/frontend-dist /app/docker/split_debug.py
 
 
 # 准备前端制品
@@ -280,6 +308,7 @@ RUN set -eu; \
 # 准备镜像内置插件
 FROM prepare_payload AS prepare_plugins
 
+ARG TARGETARCH
 ARG MOVIEPILOT_PLUGINS_REF="main"
 
 RUN set -eu; \
@@ -290,6 +319,19 @@ RUN set -eu; \
     test -n "${plugin_root}"; \
     mkdir -p /plugins; \
     cp -a "${plugin_root}/plugins.v3/." /plugins/
+
+# LunaTV 根据平台选择离线包。只清理同版本的异构副本，保留本机包、许可文件和其它资源。
+RUN set -eu; \
+    case "${TARGETARCH:-$(uname -m)}" in \
+        arm64|aarch64) native=arm64; other=x64 ;; \
+        amd64|x86_64) native=x64; other=arm64 ;; \
+        *) exit 0 ;; \
+    esac; \
+    for archive in /plugins/lunatvsource/vendor/n_m3u8dl_re/N_m3u8DL-RE_*_linux-"${native}"_*.tar.gz; do \
+        [ -s "$archive" ] || continue; \
+        counterpart="${archive%_linux-*}_linux-${other}_${archive##*_linux-${native}_}"; \
+        if [ -f "$counterpart" ]; then rm -- "$counterpart"; fi; \
+    done
 
 
 # 准备站点资源

@@ -258,7 +258,8 @@ jobs:
             linux/arm64/v8
           push: true
           pull: true
-          tags: ${{ steps.meta.outputs.tags }}
+          outputs: |
+            type=image,"name=${{ join(fromJSON(steps.meta.outputs.json).tags, ',') }}",compression=gzip,compression-level=9,force-compression=true
           build-args: |
             MOVIEPILOT_FRONTEND_VERSION=${{ steps.release_version.outputs.frontend_version }}
             MOVIEPILOT_FRONTEND_SHA256=${{ steps.payloads.outputs.frontend_sha256 }}
@@ -294,7 +295,8 @@ jobs:
             linux/arm64/v8
           push: true
           pull: true
-          tags: ${{ steps.meta_ft.outputs.tags }}
+          outputs: |
+            type=image,"name=${{ join(fromJSON(steps.meta_ft.outputs.json).tags, ',') }}",compression=gzip,compression-level=9,force-compression=true
           build-args: |
             MOVIEPILOT_FRONTEND_VERSION=${{ steps.release_version.outputs.frontend_version }}
             MOVIEPILOT_FRONTEND_SHA256=${{ steps.payloads.outputs.frontend_sha256 }}

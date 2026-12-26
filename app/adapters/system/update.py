@@ -1759,6 +1759,7 @@ class SystemUpdateManager(metaclass=SingletonClass):
             proxies=get_runtime_setting("PROXY"),
             headers=get_runtime_setting("GITHUB_HEADERS"),
             timeout=60,
+            verify=True,
         )
 
     def _download_request(self) -> RequestUtils:
@@ -1768,6 +1769,7 @@ class SystemUpdateManager(metaclass=SingletonClass):
         return RequestUtils(
             proxies=get_runtime_setting("PROXY"),
             timeout=60,
+            verify=True,
         )
 
     def _download_file(

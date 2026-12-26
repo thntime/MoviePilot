@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import get_args
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
@@ -27,7 +28,14 @@ from app.sdk.media import (
 from app.sdk.network import RequestUtils, RssHelper, SitesHelper
 
 # 惰性导出，静态分析不可见。
-from app.sdk.plugin import ModuleManager, PluginChain, PluginManager, _PluginBase  # pylint: disable=no-name-in-module
+from app.sdk.plugin import (  # pylint: disable=no-name-in-module
+    PLUGIN_AGENT_CHANNEL_SCOPES,
+    ModuleManager,
+    PluginAgentChannelScope,
+    PluginChain,
+    PluginManager,
+    _PluginBase,
+)
 from app.sdk.plugin import base as plugin_base
 from app.sdk.services import NotificationHelper
 from app.sdk.utilities import StringUtils as UtilityStringUtils
@@ -56,9 +64,12 @@ def test_sdk_exports_canonical_plugin_interfaces():
     from app.application.rss import RssHelper as CanonicalRssHelper
 
     # 此用例覆盖运行时惰性导出，静态检查无法解析该公开入口。
-    from app.application.site.sites import (  # pylint: disable=import-error,no-name-in-module
+    # pylint: disable=import-error,no-name-in-module
+    from app.application.site.sites import (
         SitesHelper as CanonicalSitesHelper,
     )
+
+    # pylint: enable=import-error,no-name-in-module
     from app.foundation.crypto import CryptoJsUtils
     from app.foundation.text import convert as canonical_convert
     from app.runtime.cache import Cache as CanonicalCache
@@ -93,6 +104,16 @@ def test_sdk_exports_canonical_plugin_interfaces():
     assert ModuleManager is CanonicalModuleManager
     assert PluginManager is CanonicalPluginManager
     assert CanonicalPluginManager.__module__ == "app.runtime.extensions.plugin.manager"
+
+
+def test_sdk_exports_plugin_agent_channel_scope_contract():
+    """
+    插件 SDK 暴露 Agent 工具渠道能力合同，运行时目录与公开类型保持同一组值。
+    """
+    assert PLUGIN_AGENT_CHANNEL_SCOPES == (
+        "search", "subscribe", "download", "schedule", "agent_chat", "library",
+    )
+    assert get_args(PluginAgentChannelScope.__value__) == PLUGIN_AGENT_CHANNEL_SCOPES
 
 
 def test_legacy_common_crypto_aliases_round_trip():

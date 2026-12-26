@@ -2,9 +2,19 @@
 Docker 构建输入和镜像载荷分层合同。
 """
 
+import base64
+import csv
+import ctypes
+import hashlib
+import runpy
 import shlex
+import shutil
 import subprocess
+import sys
+import sysconfig
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 DOCKERFILE = ROOT / "docker" / "Dockerfile"
@@ -16,6 +26,9 @@ BETA_WORKFLOW = ROOT / ".github" / "workflows" / "beta.yml"
 def _read(path: Path) -> str:
     """
     读取构建合同文件。
+
+    :param path: 构建输入的路径
+    :return: 文件的 UTF-8 文本
     """
     return path.read_text(encoding="utf-8")
 
@@ -28,7 +41,10 @@ def test_build_context_excludes_runtime_state_and_keeps_release_inputs() -> None
 
     for pattern in (
         ".venv/",
+        ".venv-*/",
         ".worktrees/",
+        ".codex-worktrees/",
+        ".verify_tmp/",
         ".artifacts/",
         ".build/",
         ".agent-work/",
@@ -47,6 +63,7 @@ def test_build_context_excludes_runtime_state_and_keeps_release_inputs() -> None
         "coverage.json",
         "coverage.xml",
         "config/*",
+        "app/config/",
         "app/plugins/**",
         "app/application/site/*.bin",
     ):
@@ -55,6 +72,77 @@ def test_build_context_excludes_runtime_state_and_keeps_release_inputs() -> None
     assert "!config/category.yaml" in dockerignore
     assert "!app/plugins/__init__.py" in dockerignore
     assert "frontend-dist" not in dockerignore
+
+
+def test_runtime_keeps_cron_and_both_git_paths() -> None:
+    """
+    证书续期继续使用 cron，Git 命令仅在内容和属性匹配时才允许合并。
+    """
+    packages = _read(DOCKERFILE).split("FROM base AS prepare_package", 1)[1].split("\nFROM ", 1)[0]
+    assert "systemd-standalone-sysusers" in packages
+    assert "cron" in shlex.split(packages.replace("\\\n", " "))
+    assert 'dst="/usr/lib/git-core/$tool"' in packages
+    link = packages.index('ln -f "$src" "$dst"')
+    assert packages.index('cmp -s "$src" "$dst"') < link
+    assert packages.index("stat -c") < link
+
+
+def test_docker_separates_symbols_before_verifying_each_runtime() -> None:
+    """
+    两种 ABI 都要校验处理后的二进制，符号和原始安装清单只通过独立目标导出。
+    """
+    dockerfile = _read(DOCKERFILE)
+    common = dockerfile.split("FROM base AS prepare_venv_common", 1)[1].split("\nFROM ", 1)[0]
+    assert "PYTHONDONTWRITEBYTECODE=1" in common
+    assert "PYTHONDONTWRITEBYTECODE" not in dockerfile.split("FROM prepare_browser_deps AS final", 1)[1]
+    for variant in ("standard", "free-threaded"):
+        stage = dockerfile.split(f" AS verify_venv_{variant}\n", 1)[1].split("\nFROM ", 1)[0]
+        assert stage.index("-B /tmp/split_debug.py") < stage.index("moviepilot-runtime-dependencies.py --full")
+    assert "FROM scratch AS python_debug" in dockerfile
+    assert "COPY --from=prepare_venv /python-debug/ /" in dockerfile
+    assert "/python-debug" not in dockerfile.split("FROM prepare_browser_deps AS final", 1)[1]
+
+
+def test_split_debug_preserves_native_exports_cache_and_record(tmp_path: Path) -> None:
+    """
+    真实编译小型 ELF，验证函数可调用、原始硬链接未变且只更新白名单内当前 ABI 的记录。
+
+    :param tmp_path: 测试独占的临时目录
+    """
+    if sys.platform != "linux" or not all(shutil.which(tool) for tool in ("cc", "objcopy", "readelf")):
+        pytest.skip("需要 Linux 原生编译器和 binutils")
+    site = tmp_path / "site"
+    symbols = tmp_path / "symbols"
+    record = site / "asyncpg-1.dist-info" / "RECORD"
+    record.parent.mkdir(parents=True)
+    extension = site / ("probe" + sysconfig.get_config_var("EXT_SUFFIX"))
+    subprocess.run(
+        ["cc", "-shared", "-fPIC", "-g", "-x", "c", "-", "-o", extension],
+        input=b"int probe(void) { return 42; }",
+        check=True,
+    )
+    original = extension.read_bytes()
+    cache = tmp_path / extension.name
+    cache.hardlink_to(extension)
+    library = site / "other.so"
+    library.hardlink_to(extension)
+    previous = f"{extension.name},,\nother.so,,\n../{cache.name},,\n"
+    record.write_text(previous, encoding="utf-8")
+    split_debug = runpy.run_path(str(ROOT / "docker/split_debug.py"))["split_debug"]
+    split_debug(site, symbols)
+
+    assert ctypes.CDLL(str(extension)).probe() == 42
+    assert cache.read_bytes() == library.read_bytes() == original
+    assert extension.stat().st_size < len(original)
+    assert (symbols / f"{extension.name}.debug").is_file()
+    assert (symbols / "asyncpg-1.dist-info.RECORD").read_text(encoding="utf-8") == previous
+    digest = base64.urlsafe_b64encode(hashlib.sha256(extension.read_bytes()).digest()).decode().rstrip("=")
+    rows = list(csv.reader(record.read_text(encoding="utf-8").splitlines()))
+    assert rows == [
+        [extension.name, f"sha256={digest}", str(extension.stat().st_size)],
+        [library.name, "", ""],
+        [f"../{cache.name}", "", ""],
+    ]
 
 
 def test_dockerfile_assigns_each_payload_to_an_independent_stage() -> None:
@@ -97,6 +185,31 @@ def test_dockerfile_assigns_each_payload_to_an_independent_stage() -> None:
     assert 'cp -a "${plugin_root}/plugins.v3/." /plugins/' in plugin_stage
     assert "plugins.v2" not in plugin_stage
     assert '"${plugin_root}/package.json"' not in plugin_stage
+
+
+@pytest.mark.parametrize("target,kept", [("arm64", "arm64"), ("amd64", "x64"), ("unknown", None)])
+def test_lunatv_archive_selection_preserves_offline_installation(tmp_path: Path, target: str, kept: str | None) -> None:
+    """
+    运行真实筛选命令，架构未知或缺少同版本本机包时应保留原文件。
+
+    :param tmp_path: 模拟内置插件目录
+    :param target: BuildKit 目标架构
+    :param kept: 应留下的架构，未知架构保留全部
+    """
+    stage = _read(DOCKERFILE).split("FROM prepare_payload AS prepare_plugins", 1)[1].split("\nFROM ", 1)[0]
+    assert "ARG TARGETARCH" in stage
+    command = stage.rsplit("\nRUN ", 1)[1].split("\n\n", 1)[0]
+    directory = tmp_path / "lunatvsource/vendor/n_m3u8dl_re"
+    directory.mkdir(parents=True)
+    archives = {arch: f"N_m3u8DL-RE_v1_linux-{arch}_date.tar.gz" for arch in ("x64", "arm64")}
+    other = {"LICENSE", "README.md", "N_m3u8DL-RE_v2_linux-arm64_date.tar.gz", "unrelated_linux-x64_date.tar.gz"}
+    for name in other.union(archives.values()):
+        (directory / name).write_text(name, encoding="utf-8")
+
+    subprocess.run(["sh", "-c", f"TARGETARCH={target}\n" + command.replace("/plugins/", "./")], cwd=tmp_path, check=True)
+
+    expected = other.union(archives.values()) if kept is None else other.union({archives[kept]})
+    assert {path.name: _read(path) for path in directory.iterdir()} == {name: name for name in expected}
 
 
 def test_plugin_runtime_updates_preserve_host_entrypoint() -> None:
