@@ -46,9 +46,9 @@ def _isolate(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 @pytest.fixture(autouse=True)
 def _skip_ffprobe(monkeypatch: pytest.MonkeyPatch):
     """
-    单测不调用真实 ffprobe：默认视为探测不到时长，需要时由用例自行覆盖。
+    单测不调用真实 ffprobe：默认返回合法时长，需要时由用例自行覆盖。
     """
-    monkeypatch.setattr(netdisk_module, "_probe_video_duration", lambda _target: None)
+    monkeypatch.setattr(netdisk_module, "_probe_video_duration", lambda _target: 600.0)
     yield
 
 
@@ -1586,16 +1586,70 @@ def test_validate_video_duration_rejects_mismatched_expected(
     assert not plan.exists()
 
 
-def test_validate_video_duration_keeps_file_when_probe_fails(
+def test_validate_video_duration_rejects_file_when_probe_fails(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """
-    探测不到时长时只告警，不误删文件。
+    探测不到时长时按失败处理，清理文件并抛错，不能 fail-open 放行。
     """
     target = tmp_path / "d.mkv"
     target.write_bytes(b"x")
     monkeypatch.setattr(netdisk_module, "_probe_video_duration", lambda _p: None)
+    with pytest.raises(NetdiskError):
+        netdisk_module._validate_video_duration(target, expected=1500)
+    assert not target.exists()
+
+
+def test_ffprobe_failure_never_passes_download(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """
+    ffprobe 重试一次仍读不到时长时必须判失败，清理目标、完成标记与计划。
+    """
+    target = tmp_path / "bad.mp4"
+    target.write_bytes(b"\x00" * 1024)
+    done = target.with_name(target.name + ".done")
+    plan = target.with_suffix(target.suffix + ".plan.json")
+    done.write_text("1024", encoding="utf-8")
+    plan.write_text("{}", encoding="utf-8")
+    probes: List[Path] = []
+
+    def probe_fails(path: Path) -> None:
+        """模拟容器损坏、ffprobe 连续两次读不到时长。"""
+        probes.append(path)
+        return None
+
+    monkeypatch.setattr(netdisk_module, "_probe_video_duration", probe_fails)
+    with pytest.raises(NetdiskError, match="无法读取视频时长"):
+        netdisk_module._validate_video_duration(target, expected=1500)
+
+    assert probes == [target, target]
+    assert not target.exists()
+    assert not done.exists()
+    assert not plan.exists()
+
+
+def test_ffprobe_failure_retries_once_then_passes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """
+    ffprobe 首次失败只重试一次，第二次得到正常时长时仍放行。
+    """
+    target = tmp_path / "retry-ok.mp4"
+    target.write_bytes(b"video")
+    durations = iter([None, 1400.0])
+    calls = 0
+
+    def probe_once_then_ok(_path: Path) -> Optional[float]:
+        """首次失败、第二次返回正常时长。"""
+        nonlocal calls
+        calls += 1
+        return next(durations)
+
+    monkeypatch.setattr(netdisk_module, "_probe_video_duration", probe_once_then_ok)
     netdisk_module._validate_video_duration(target, expected=1500)
+
+    assert calls == 2
     assert target.exists()
 
 
@@ -1762,6 +1816,59 @@ def _wait_for_task_state(task_hash: str, states: set[str], timeout: float = 3.0)
             return record
         time.sleep(0.01)
     raise AssertionError(f"任务 {task_hash} 未进入 {sorted(states)}")
+
+
+def test_partial_outcome_clears_reconciled(tmp_path: Path) -> None:
+    """
+    部分失败进入 retry_wait 时必须清掉旧 reconciled，否则到点补缺会被对账跳过。
+    """
+    files = [
+        ShareFile(file_id="1", name="01.mkv", size=4),
+        ShareFile(file_id="2", name="02.mkv", size=4),
+    ]
+    target = tmp_path / "01.mkv"
+    target.write_bytes(b"good")
+    target.with_name(target.name + ".done").write_text("4", encoding="utf-8")
+    store.upsert_task("t-reconciled-partial", {
+        "state": "downloading", "files": [
+            {"name": item.name, "size": item.size} for item in files
+        ], "size": 8, "retryable": True, "retry_count": 0,
+        "reconciled": True,
+    })
+
+    NetdiskModule()._record_partial_outcome(  # pylint: disable=protected-access
+        task_key="t-reconciled-partial", platform=NetdiskPlatform.QUARK,
+        share_code="abc", label=None, season=None, episodes=None,
+        episode_targets=None, source=None, title="测试", pending=files,
+        missing=[files[1]], file_errors={"02.mkv": "模拟失败"},
+        file_exceptions={}, task_dir=tmp_path,
+    )
+
+    record = store.get_task("t-reconciled-partial")
+    assert record is not None
+    assert record["state"] == "retry_wait"
+    assert record["reconciled"] is False
+
+
+def test_handle_task_failure_retry_wait_clears_reconciled(tmp_path: Path) -> None:
+    """
+    补缺本轮异常进入 retry_wait 时同样要清掉旧 reconciled。
+    """
+    del tmp_path
+    store.upsert_task("t-reconciled-failure", {
+        "state": "downloading", "retryable": True, "retry_count": 1,
+        "reconciled": True,
+    })
+
+    NetdiskModule()._handle_task_failure(  # pylint: disable=protected-access
+        "t-reconciled-failure", NetdiskPlatform.QUARK, "abc",
+        threading.Event(), DownloadError("模拟本轮补缺失败"),
+    )
+
+    record = store.get_task("t-reconciled-failure")
+    assert record is not None
+    assert record["state"] == "retry_wait"
+    assert record["reconciled"] is False
 
 
 @pytest.mark.parametrize("ai_verdict", ["raise", "organize_now", "invalid"])

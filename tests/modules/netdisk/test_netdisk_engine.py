@@ -154,6 +154,51 @@ class FakeHttp:
         return [call["url"] for call in self.calls]
 
 
+class _HungFallbackResponse:
+    """
+    模拟单流回退中不返回任何字节、只有 close 才能唤醒的响应。
+    """
+
+    status_code = 200
+    headers = {"Content-Type": "video/mp4"}
+
+    def __init__(self, closed: threading.Event) -> None:
+        """保存共享的关闭事件。"""
+        self._closed = closed
+
+    def iter_content(self, chunk_size: int = 8192):
+        """阻塞到连接被关闭，再抛错模拟 requests 的中断行为。"""
+        self._closed.wait(5.0)
+        raise RuntimeError("连接已关闭")
+
+    def close(self) -> None:
+        """关闭连接并唤醒阻塞的读取。"""
+        self._closed.set()
+
+
+class _RangeFailsHungSingleStreamHttp:
+    """
+    Range 分片全部 503；不带 Range 的单流回退挂死等待 close。
+    """
+
+    def __init__(self) -> None:
+        """初始化关闭事件与单流请求事件。"""
+        self.closed = threading.Event()
+        self.requested = threading.Event()
+        self.calls = 0
+
+    def get_stream(self, url: str, headers: Optional[Dict[str, str]] = None, **_: Any):
+        """按是否带 Range 返回快速 503 或挂死的单流响应。"""
+        del url
+        self.calls += 1
+        if str((headers or {}).get("Range") or ""):
+            return contextlib.nullcontext(
+                FakeStreamResponse(b"", 503, "", "video/mp4")
+            )
+        self.requested.set()
+        return contextlib.nullcontext(_HungFallbackResponse(self.closed))
+
+
 def install_http(monkeypatch: pytest.MonkeyPatch, http: FakeHttp) -> None:
     """
     用假网络适配器替换引擎内的 RequestUtils。
@@ -329,6 +374,175 @@ def test_range_ignored_falls_back_to_single_stream(monkeypatch: pytest.MonkeyPat
     )
 
     assert target.read_bytes() == payload
+
+
+def test_fallback_single_stream_success_marks_full_coverage(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """
+    分片与补缺都失败后单流回退成功，必须重建完整覆盖账本并写出正确文件。
+    """
+    payload = bytes(range(256)) * (24 * 1024)  # 6MB，主池覆盖约 70%
+    http = FakeHttp(payload, status_code=200)
+    range_attempts: List[str] = []
+
+    def range_fails_but_single_stream_works(
+        url: str, headers: Optional[Dict[str, str]] = None, **kwargs: Any,
+    ):
+        """Range 请求全部 503；不带 Range 的整文件请求返回完整视频。"""
+        if str((headers or {}).get("Range") or ""):
+            range_attempts.append(str(headers["Range"]))
+            return contextlib.nullcontext(
+                FakeStreamResponse(b"", 503, "", "video/mp4")
+            )
+        return FakeHttp.get_stream(http, url, headers, **kwargs)
+
+    monkeypatch.setattr(http, "get_stream", range_fails_but_single_stream_works)
+    install_http(monkeypatch, http)
+    monkeypatch.setattr(engine.time, "sleep", lambda *_: None)
+    target = tmp_path / "fallback-success.mp4"
+    downloader = engine.ChunkedDownloader(
+        target, len(payload), _links("https://cdn/file"), threads=1,
+        retries=1, refresh_seconds=0,
+    )
+
+    downloader.run(lambda refresh=False: _links("https://cdn/file"))
+
+    assert range_attempts
+    assert target.read_bytes() == payload
+    assert downloader.done_path.exists()
+    assert not downloader.plan_path.exists()
+    assert downloader._covered_end() == len(payload)  # pylint: disable=protected-access
+
+
+def test_fallback_single_stream_failure_keeps_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """
+    单流回退自身失败时仍须抛 DownloadError，不能把残缺文件当成功。
+    """
+    payload = b"f" * (6 * 1024 * 1024)
+    http = FakeHttp(payload, fail_status=503, fail_times=100)
+    install_http(monkeypatch, http)
+    monkeypatch.setattr(engine.time, "sleep", lambda *_: None)
+    target = tmp_path / "fallback-failure.mp4"
+
+    with pytest.raises(engine.DownloadError):
+        engine.ChunkedDownloader(
+            target, len(payload), _links("https://cdn/file"), threads=1,
+            retries=1, refresh_seconds=0,
+        ).run(lambda refresh=False: _links("https://cdn/file"))
+
+    assert not target.with_name(target.name + ".done").exists()
+
+
+def test_fallback_single_stream_stalled_aborts_without_done(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """
+    单流回退读永远阻塞时，无进展超时必须关闭响应并失败，不写 .done。
+    """
+    payload = b"s" * (6 * 1024 * 1024)
+    http = _RangeFailsHungSingleStreamHttp()
+    monkeypatch.setattr(engine, "RequestUtils", lambda **kwargs: http)
+    monkeypatch.setattr(engine, "WATCHDOG_INTERVAL", 0.02)
+    monkeypatch.setattr(engine.time, "sleep", lambda *_: None)
+    target = tmp_path / "fallback-stalled.mp4"
+    downloader = engine.ChunkedDownloader(
+        target, len(payload), _links("https://cdn/file"), threads=1,
+        retries=1, refresh_seconds=0, preempt_age_seconds=0.05,
+    )
+    errors: List[BaseException] = []
+
+    def run() -> None:
+        """在后台线程执行下载，模拟阻塞在单流读取上的线程。"""
+        try:
+            downloader.run(lambda refresh=False: _links("https://cdn/file"))
+        except BaseException as err:  # noqa: BLE001
+            errors.append(err)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        assert http.requested.wait(5.0)
+        thread.join(2.0)
+        assert not thread.is_alive(), "单流回退无进展挂死，看门狗没有终止下载线程"
+        assert errors
+        assert isinstance(errors[0], engine.DownloadError)
+        assert "无进展" in str(errors[0]) or "超时" in str(errors[0])
+        assert not target.with_name(target.name + ".done").exists()
+        assert not target.exists()
+        assert downloader.plan_path.exists()
+    finally:
+        http.closed.set()
+        thread.join(2.0)
+
+
+def test_fallback_single_stream_stop_event_aborts_hung(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """
+    单流回退挂起时外部 stop_event 也必须经 watchdog 关闭响应并返回取消。
+    """
+    payload = b"t" * (6 * 1024 * 1024)
+    http = _RangeFailsHungSingleStreamHttp()
+    monkeypatch.setattr(engine, "RequestUtils", lambda **kwargs: http)
+    monkeypatch.setattr(engine, "WATCHDOG_INTERVAL", 0.02)
+    monkeypatch.setattr(engine.time, "sleep", lambda *_: None)
+    target = tmp_path / "fallback-cancelled.mp4"
+    stop = threading.Event()
+    downloader = engine.ChunkedDownloader(
+        target, len(payload), _links("https://cdn/file"), threads=1,
+        retries=1, refresh_seconds=0, preempt_age_seconds=0.05,
+        stop_event=stop,
+    )
+    errors: List[BaseException] = []
+
+    def run() -> None:
+        """在后台线程执行下载，等待外部取消挂死的单流回退。"""
+        try:
+            downloader.run(lambda refresh=False: _links("https://cdn/file"))
+        except BaseException as err:  # noqa: BLE001
+            errors.append(err)
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        assert http.requested.wait(5.0)
+        time.sleep(0.05)
+        stop.set()
+        thread.join(2.0)
+        assert not thread.is_alive()
+        assert errors and isinstance(errors[0], engine.DownloadCancelled)
+        assert not target.with_name(target.name + ".done").exists()
+    finally:
+        http.closed.set()
+        thread.join(2.0)
+
+
+def test_watchdog_survives_internal_abort(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """
+    内部异常中止会被补齐/回退清除，watchdog 不能因此退出后让单流回退失去超时保护。
+    """
+    monkeypatch.setattr(engine, "WATCHDOG_INTERVAL", 0.01)
+    downloader = engine.ChunkedDownloader(
+        tmp_path / "watchdog-abort.mp4", 1024, _links("https://cdn/file"),
+        preempt_age_seconds=0.05,
+    )
+    thread = threading.Thread(target=downloader._watchdog, daemon=True)  # pylint: disable=protected-access
+    downloader._abort.set()  # pylint: disable=protected-access
+    thread.start()
+    try:
+        time.sleep(0.05)
+        assert thread.is_alive()
+        downloader._abort.clear()  # pylint: disable=protected-access
+        time.sleep(0.03)
+        assert thread.is_alive()
+    finally:
+        downloader._done_event.set()  # pylint: disable=protected-access
+        thread.join(1.0)
 
 
 def test_html_response_rejected(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

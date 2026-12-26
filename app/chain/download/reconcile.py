@@ -203,8 +203,6 @@ class DownloadFailureReconcileOwner(_DownloadOwnerBase):
         for torrent in self.list_torrents() or []:
             if not getattr(torrent, "netdisk_platform", None):
                 continue
-            if getattr(torrent, "reconciled", False):
-                continue
             state = str(getattr(torrent, "state", ""))
             task_hash = str(getattr(torrent, "hash", "") or "")
             if state == "retry_wait":
@@ -212,6 +210,10 @@ class DownloadFailureReconcileOwner(_DownloadOwnerBase):
                 if retry_at is not None and float(retry_at) <= time.time():
                     if self.run_module("start_torrents", hashs=[task_hash]):
                         processed += 1
+                continue
+            # 旧版本可能在 retry_wait 上遗留 reconciled=True；到期补缺必须先拉起，
+            # 其余终态才按已对账去重，避免重复回滚/换源。
+            if getattr(torrent, "reconciled", False):
                 continue
             partial_missing = self._partial_retry_episodes(torrent, state)
             is_partial = partial_missing is not None

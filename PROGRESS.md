@@ -145,3 +145,45 @@
 - 红→绿：临时 `git apply -R` 仅回滚 5 个生产文件（新测试保留）→ 9 个新增/规模回归用例 9 failed（冷却游客、自动补缺、153 集、对账）；`git apply` 恢复后文件 SHA256 全部一致。最终指定 5 文件：159 passed in 4.07s（0 failed/0 skipped）；红测试命令同范围 9 failed, 121 deselected in 2.30s。对照 HEAD 与工作树 `def test_*`：原 148 个测试函数名全部仍存在（新增 7 个函数；参数化后总用例 159）。
 - 宽回归/门禁：网盘相关与 API 目录 1281 passed, 1 deselected in 70.48s（排除 `test_netdisk_engine.py`：Windows 无 os.pwrite 的既有环境限制；deselect `cleanup_orphans_edge_branches`：WinError 1314 无 symlink 权限）；架构依赖 109 passed；ruff check 改动 8 文件通过；mypy 5 生产文件 no issues；pylint 5 生产文件 0 消息（仅缓存目录权限提示，exit 0）。
 - 未做：未提交、未 push、未部署；生产 v3.3.9.5 未动；未调用真实网盘。全仓全量测试未跑（本轮按任务书做指定基线与宽网盘回归）。
+
+---
+
+# 2026-12-26 按任务书修复四处网盘下载缺陷
+
+## 开工回执与基线
+
+- 目标：按 `.artifacts/recent-download-integrity-20261225/修复任务书.md` 修四处根因：ffprobe fail-open、单流回退覆盖账本、retry_wait 的旧 reconciled、单流回退无进展挂死。
+- 顺序：基线 → 任务1 ffprobe → 任务2 覆盖账本 → 任务3 reconciled → 任务4 watchdog → 宽回归/静态检查。
+- 最大风险：watchdog 改单流状态机可能破坏原 single_stream 与多线程分片；已用真实 `ChunkedDownloader.run()` 假网络逐路径验证。
+- 基线环境：Windows 工作区 Python 3.14.10 无 `os.pread/os.pwrite`，任务书三文件 21 failed / 130 passed；另在 WSL Debian 仓外创建独立测试环境 `/mnt/e/buildtmp/mp-wsl-test-venv`（Python3.14.7、uv0.12.5、`uv sync --locked --no-install-project`），三文件实测 **151 passed in 16.37s**，与任务书“上轮159”差8条，已记 `BLOCKED.md` 最上面，继续做不受影响部分。后续实数按 Linux 环境报告。
+
+## 任务 1：ffprobe 失败不得放行
+
+- RED：新增 `test_ffprobe_failure_never_passes_download`（旧实现 DID NOT RAISE，日志仍“跳过校验”）与 `test_ffprobe_failure_retries_once_then_passes`（旧实现只探测1次）；2 failed。
+- 实现：`_validate_video_duration` 探测 None 时最多重试1次；仍 None 则日志含文件名/原因、调用 `_discard_invalid_video` 删除目标/.done/.plan 并抛 `NetdiskError(UNSUPPORTED, 无法读取视频时长：...)`；原短时长/期望时长校验及清理逻辑不变。
+- GREEN：新增2条+旧 fail-open 用例改为拒绝契约（原函数名改为 `test_validate_video_duration_rejects_file_when_probe_fails`，原缺陷断言必须更新）3 passed；完整 `test_netdisk_module.py` 84 passed。自动 fixture `_skip_ffprobe` 默认由 None 改为合法600s，避免非 ffprobe 用例误触新失败路径。
+
+## 任务 2：单流回退成功覆盖账本完整
+
+- RED：`test_fallback_single_stream_success_marks_full_coverage` 用假网络让 Range 全503、补缺再失败、不带 Range 的单流返回完整6MB；旧实现回退成功但 `_verify` 报 `下载区间未覆盖完整文件，缺少 1887441 字节`（1 failed）；`test_fallback_single_stream_failure_keeps_error` 断言单流仍失败必须抛错（旧绿）。
+- 实现：`_fallback_single_stream` 从文件头重写前把 `_chunks` 重建为单个 `[0,total)` 分片，清 `_restored` 与 `_written`；单流成功后既有逐分片摘要校验按整个文件通过，`.plan` 删除、`.done` 写出；单流仍失败保留异常。
+- GREEN：新增成功/失败2条通过。
+
+## 任务 3：retry_wait 不被旧 reconciled 卡死
+
+- RED：新增 `test_partial_outcome_clears_reconciled`、`test_handle_task_failure_retry_wait_clears_reconciled`、`test_reconcile_due_retry_wait_ignores_stale_reconciled`，旧实现3 failed（reconciled 仍 True / 到期未调用 start_torrents）。
+- 实现：`_record_partial_outcome`（含 retry_wait/耗尽分支）、`_handle_task_failure` retry_wait 与 error 写回均清 `reconciled=False`；`reconcile_netdisk_failures` 先处理 retry_wait（到期即 start_torrents），再对非 retry_wait 应用 reconciled 去重。
+- GREEN：3条全绿；旧对账/补缺用例均保留。
+
+## 任务 4：单流回退无进展超时与取消
+
+- RED：新增 `test_fallback_single_stream_stalled_aborts_without_done`、`test_fallback_single_stream_stop_event_aborts_hung`：Range 503 后单流响应阻塞，旧实现线程在2s后仍 alive（2 failed）。
+- 实现：`_fallback_single_stream` 把覆盖全文件的分片传给 `_single_stream`，watchdog 无条件启动；记录 `_single_stream_active/_single_stream_progress_at`，单流活跃响应超过 `min(PREEMPT_TAIL_ELAPSED, preempt_age_seconds)` 无新字节即置 `_single_stream_stalled`、关闭响应，`_single_stream` 抛 `SingleStreamTimeout`；`_discard_stalled_single_stream` 保存 `.plan` 证据、删除目标与 `.done`；外部 `stop_event` 时 watchdog 关闭全部在飞响应并返回取消；内部 `_abort` 会被 refill/fallback 清除，watchdog 不因它退出（新增 `test_watchdog_survives_internal_abort`）。单流正常、提前断开续传、错误页/短流、single_stream 平台取消等旧用例全绿。
+- GREEN：新增单流超时/取消/ watchdog存活3条通过；成功/失败回退2条也通过；关键时序用例重复3次均3 passed。`test_range_ignored_falls_back_to_single_stream` 等旧引擎用例全绿。
+
+## 最终验证与边界
+
+- 任务书核心三文件：**161 passed in 10.45s**（基线151+新增10，无 failed/skipped）；完整 `tests/modules/netdisk`：**267 passed in 57.05s**；完整 `tests/chain/download`：**111 passed in 10.85s**；架构依赖门禁：**109 passed in 181.32s**。
+- `ruff check` 改动6个Python文件 All checks passed；mypy 3个生产文件 Success: no issues；pylint 6文件 10.00/10；`scripts/testing/maintenance.py --base origin/v3` violations=[]（Windows工作区Python运行，WSL gitdir路径不兼容）。
+- 改动文件：生产 `app/modules/netdisk/engine.py`、`app/modules/netdisk/__init__.py`、`app/chain/download/reconcile.py`；测试 `tests/modules/netdisk/test_netdisk_engine.py`、`tests/modules/netdisk/test_netdisk_module.py`、`tests/chain/download/test_netdisk_failure_reconcile.py`；另 `PROGRESS.md`/`BLOCKED.md`。均在任务书白名单内。
+- 未提交、未push、未部署、未动生产任务/限速；全仓全量测试未跑。无新增受阻项；基线159 vs151差异仍记 BLOCKED 待裁决。

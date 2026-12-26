@@ -85,6 +85,28 @@ def test_retry_wait_only_starts_due_missing_retry() -> None:
     assert chain.marked == [("start_torrents", {"hashs": ["retry-due"]})]
 
 
+def test_reconcile_due_retry_wait_ignores_stale_reconciled() -> None:
+    """
+    已到期的 retry_wait 即使残留 reconciled=True 也必须拉起补缺，未到期仍不触发。
+    """
+    now = time.time()
+    due = SimpleNamespace(
+        netdisk_platform="quark", state="retry_wait", hash="retry-due-stale",
+        reconciled=True, partial=True, missing_episodes=[2], retry_count=1,
+        next_retry_at=now - 1,
+    )
+    later = SimpleNamespace(
+        netdisk_platform="quark", state="retry_wait", hash="retry-later-stale",
+        reconciled=True, partial=True, missing_episodes=[2], retry_count=1,
+        next_retry_at=now + 60,
+    )
+    chain = _ReconcileChain([due, later], None)
+    chain.module_result = True
+
+    assert chain.reconcile_netdisk_failures() == 1
+    assert chain.marked == [("start_torrents", {"hashs": ["retry-due-stale"]})]
+
+
 def test_failed_netdisk_episodes_reads_history() -> None:
     """
     失败任务按媒体身份与季返回覆盖集数。
