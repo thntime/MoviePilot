@@ -161,9 +161,17 @@ jobs:
           cache-to: type=gha,scope=dockerhub-amd64,mode=max
 
       - name: Package frontend dist
+        env:
+          FRONTEND_VERSION: ${{ steps.version.outputs.frontend_version }}
         run: |
           set -euo pipefail
-          (cd frontend-dist && zip -qr ../dist.zip .)
+          # 应用内更新器读取 dist/index.html 与 dist/version.txt；不能把静态文件平铺在包根。
+          rm -rf frontend-release
+          mkdir -p frontend-release/dist
+          cp -a frontend-dist/. frontend-release/dist/
+          rm -f frontend-release/dist/.gitkeep
+          printf 'v%s\n' "$FRONTEND_VERSION" > frontend-release/dist/version.txt
+          (cd frontend-release && zip -qr ../dist.zip dist)
           ls -lh dist.zip
 
       - name: Publish GitHub release

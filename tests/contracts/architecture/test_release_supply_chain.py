@@ -5,6 +5,7 @@
 import os
 import shutil
 import subprocess
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[3]
 DOCKERFILE = ROOT / "docker" / "Dockerfile"
 RELEASE_WORKFLOW = ROOT / ".github" / "workflows" / "build-v3.yml"
 BETA_WORKFLOW = ROOT / ".github" / "workflows" / "beta.yml"
+DOCKER_HUB_WORKFLOW = ROOT / ".github" / "workflows" / "docker-hub.yml"
 PR_AGENT_WORKFLOW = ROOT / ".github" / "workflows" / "pr-agent.yml"
 CODEX_EVENT_WORKFLOW = ROOT / ".github" / "workflows" / "moviepilot-codex-events.yml"
 WORKFLOW_ROOT = ROOT / ".github" / "workflows"
@@ -554,3 +556,35 @@ def test_beta_applies_the_same_variant_publish_contract() -> None:
     assert "github.run_id" not in indexed["Docker Meta"]["with"]["tags"]
     assert "github.run_id" not in indexed["Docker Meta free-threaded"]["with"]["tags"]
     assert "Promote beta image pair" not in names
+
+
+def test_docker_hub_frontend_archive_matches_update_manager_contract(tmp_path: Path) -> None:
+    """
+    docker-hub 发布的 dist.zip 必须包含 dist/index.html 与 dist/version.txt。
+
+    应用内更新器只接受带 dist 目录和 version.txt 的前端包；旧工作流把
+    frontend-dist 的内容平铺到压缩包根目录，导致更新在下载完成后报
+    “前端更新包结构无效”。
+    """
+    workflow = YAML(typ="safe").load(DOCKER_HUB_WORKFLOW.read_text(encoding="utf-8"))
+    step = next(
+        item for item in workflow["jobs"]["build"]["steps"]
+        if item.get("name") == "Package frontend dist"
+    )
+    assert step["env"]["FRONTEND_VERSION"] == "${{ steps.version.outputs.frontend_version }}"
+    (tmp_path / "frontend-dist").mkdir()
+    (tmp_path / "frontend-dist" / "index.html").write_text("index", encoding="utf-8")
+    (tmp_path / "frontend-dist" / ".gitkeep").write_text("", encoding="utf-8")
+    env = os.environ.copy()
+    env["FRONTEND_VERSION"] = "3.3.10.1"
+    subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", step["run"]],
+        cwd=tmp_path, env=env, check=True,
+    )
+    with zipfile.ZipFile(tmp_path / "dist.zip") as archive:
+        names = set(archive.namelist())
+        assert "dist/index.html" in names
+        assert "dist/version.txt" in names
+        assert archive.read("dist/version.txt").decode("utf-8").strip() == "v3.3.10.1"
+        assert "index.html" not in names
+        assert "dist/.gitkeep" not in names
