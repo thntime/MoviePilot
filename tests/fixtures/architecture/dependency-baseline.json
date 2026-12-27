@@ -993,8 +993,8 @@
       "runtime_only": true
     }
   },
-  "edge_count": 12346,
-  "edge_sha256": "0f47cd742d5d319da91235e4c3027574305c4b5a9f5e5cad7e333fb98d666f88",
+  "edge_count": 12348,
+  "edge_sha256": "90609c5866a2f4bc5089c51a655ceb3bd7fa8547a7c9ea35f074c2618dcfbd0c",
   "edges": [
     "app -> app.foundation",
     "app -> app.foundation.environment",
@@ -12551,6 +12551,7 @@
     "app.startup.composition.outbox -> app.application.security.authorization",
     "app.startup.composition.outbox -> app.chain",
     "app.startup.composition.outbox -> app.chain.download",
+    "app.startup.composition.outbox -> app.chain.download.subtitle",
     "app.startup.composition.outbox -> app.command",
     "app.startup.composition.outbox -> app.db",
     "app.startup.composition.outbox -> app.db.adapters",
@@ -12559,6 +12560,7 @@
     "app.startup.composition.outbox -> app.runtime",
     "app.startup.composition.outbox -> app.runtime.correlation",
     "app.startup.composition.outbox -> app.runtime.events",
+    "app.startup.composition.outbox -> app.runtime.log",
     "app.startup.composition.outbox -> app.runtime.observability",
     "app.startup.composition.outbox -> app.schemas",
     "app.startup.composition.outbox -> app.schemas.common",
