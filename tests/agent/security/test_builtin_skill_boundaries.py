@@ -130,7 +130,7 @@ def test_modified_builtin_skills_have_incremented_versions() -> None:
         "database-operation": "24",
         "feedback-issue": "13",
         "anysearch": "3",
-        "moviepilot-api": "88",
+        "moviepilot-api": "89",
         "moviepilot-update": "7",
         "organize-files": "6",
         "transfer-failed-retry": "7",
@@ -139,7 +139,7 @@ def test_modified_builtin_skills_have_incremented_versions() -> None:
         "create-moviepilot-skill": "3",
         "publish-moviepilot-plugin": "7",
         "downloader-operation": "3",
-        "mediaserver-operation": "4",
+        "mediaserver-operation": "6",
     }
 
     for skill_name, expected_version in expected_versions.items():

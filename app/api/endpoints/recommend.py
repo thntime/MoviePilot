@@ -7,7 +7,7 @@ from typing import Any, List, Optional
 
 from fastapi import Depends, HTTPException, status
 
-from app.adapters.web.security.access import verify_token
+from app.api.dependencies.auth import require_operation_token
 from app.api.response import (
     CompatibleCountParam,
     CompatiblePageParam,
@@ -279,7 +279,11 @@ def _project_agent_recommendations(results: List[Any], count: int) -> List[dict[
     summary="获取推荐数据源",
     response_model=List[_SchemaRecommendMediaSource],
 )
-def source(_: _SchemaTokenPayload = Depends(verify_token), page: CompatiblePageParam = None, count: CompatibleCountParam = None) -> Any:
+def source(
+    _: _SchemaTokenPayload = Depends(require_operation_token("recommendation.browse", "workflow.actions")),
+    page: CompatiblePageParam = None,
+    count: CompatibleCountParam = None,
+) -> Any:
     """
     获取推荐数据源
     """
@@ -314,7 +318,7 @@ async def agent_recommendations(
     future: bool = True,
     min_listen_count: int = 0,
     with_cover: bool = False,
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_operation_token("recommendation.list")),
 ) -> _SchemaResponse[Any]:
     """
     按稳定来源标识返回有界影视、动画或音乐推荐结果。
@@ -374,7 +378,7 @@ async def agent_recommendations(
 async def bangumi_calendar(
     page: Optional[int] = 1,
     count: Optional[int] = 30,
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_operation_token("recommendation.browse")),
 ) -> Any:
     """
     浏览Bangumi每日放送
@@ -390,7 +394,7 @@ async def bangumi_calendar(
 async def music_weekly(
     page: Optional[int] = 1,
     count: Optional[int] = 30,
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_operation_token("recommendation.browse")),
 ) -> Any:
     """
     浏览本周全站热门音乐。
@@ -408,7 +412,7 @@ async def music_weekly(
 async def music_douban(
     page: Optional[int] = 1,
     count: Optional[int] = 30,
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_operation_token("recommendation.browse")),
 ) -> Any:
     """
     浏览豆瓣音乐推荐合集。
@@ -422,7 +426,7 @@ async def music_douban(
 async def douban_showing(
     page: Optional[int] = 1,
     count: Optional[int] = 30,
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_operation_token("recommendation.browse")),
 ) -> Any:
     """
     浏览豆瓣正在热映
@@ -436,7 +440,7 @@ async def douban_movies(
     tags: Optional[str] = "",
     page: Optional[int] = 1,
     count: Optional[int] = 30,
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_operation_token("recommendation.browse")),
 ) -> Any:
     """
     浏览豆瓣电影信息
@@ -450,7 +454,7 @@ async def douban_tvs(
     tags: Optional[str] = "",
     page: Optional[int] = 1,
     count: Optional[int] = 30,
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_operation_token("recommendation.browse")),
 ) -> Any:
     """
     浏览豆瓣剧集信息
@@ -466,7 +470,7 @@ async def douban_tvs(
 async def douban_movie_top250(
     page: Optional[int] = 1,
     count: Optional[int] = 30,
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_operation_token("recommendation.browse")),
 ) -> Any:
     """
     浏览豆瓣剧集信息
@@ -482,7 +486,7 @@ async def douban_movie_top250(
 async def douban_tv_weekly_chinese(
     page: Optional[int] = 1,
     count: Optional[int] = 30,
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_operation_token("recommendation.browse")),
 ) -> Any:
     """
     中国每周剧集口碑榜
@@ -498,7 +502,7 @@ async def douban_tv_weekly_chinese(
 async def douban_tv_weekly_global(
     page: Optional[int] = 1,
     count: Optional[int] = 30,
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_operation_token("recommendation.browse")),
 ) -> Any:
     """
     全球每周剧集口碑榜
@@ -514,7 +518,7 @@ async def douban_tv_weekly_global(
 async def douban_tv_animation(
     page: Optional[int] = 1,
     count: Optional[int] = 30,
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_operation_token("recommendation.browse")),
 ) -> Any:
     """
     热门动画剧集
@@ -526,7 +530,7 @@ async def douban_tv_animation(
 async def douban_movie_hot(
     page: Optional[int] = 1,
     count: Optional[int] = 30,
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_operation_token("recommendation.browse")),
 ) -> Any:
     """
     热门电影
@@ -538,7 +542,7 @@ async def douban_movie_hot(
 async def douban_tv_hot(
     page: Optional[int] = 1,
     count: Optional[int] = 30,
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_operation_token("recommendation.browse")),
 ) -> Any:
     """
     热门电视剧
@@ -557,7 +561,7 @@ async def tmdb_movies(
     vote_count: Optional[int] = 0,
     release_date: Optional[str] = "",
     page: Optional[int] = 1,
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_operation_token("recommendation.browse")),
 ) -> Any:
     """
     浏览TMDB电影信息
@@ -589,7 +593,7 @@ async def tmdb_tvs(
     vote_count: Optional[int] = 0,
     release_date: Optional[str] = "",
     page: Optional[int] = 1,
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_operation_token("recommendation.browse")),
 ) -> Any:
     """
     浏览TMDB剧集信息
@@ -611,7 +615,10 @@ async def tmdb_tvs(
 
 
 @router.get("/tmdb_trending", summary="TMDB流行趋势", response_model=List[_SchemaMediaInfo])
-async def tmdb_trending(page: Optional[int] = 1, _: _SchemaTokenPayload = Depends(verify_token)) -> Any:
+async def tmdb_trending(
+    page: Optional[int] = 1,
+    _: _SchemaTokenPayload = Depends(require_operation_token("recommendation.browse")),
+) -> Any:
     """
     TMDB流行趋势
     """
