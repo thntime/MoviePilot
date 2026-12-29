@@ -7,11 +7,12 @@ from typing import Any, Iterator, Optional, cast
 
 from pydantic import Field
 
-from app.application.mediaserver import MEDIA_SERVER_EXISTENCE_QUERY
+from app.application.mediaserver import MediaServerQueryError, media_library_scope
 from app.chain.download import DownloadChain
 from app.chain.media import MediaChain
 from app.domain.context import Context as DownloadContext
 from app.domain.context import MediaInfo as DownloadMediaInfo
+from app.domain.context import MusicInfo as DownloadMusicInfo
 from app.domain.meta.metabase import MetaBase
 from app.domain.meta.metamusic import MetaMusic
 from app.domain.metainfo import MetaInfo
@@ -19,7 +20,7 @@ from app.runtime.log import logger
 from app.runtime.stop import runtime_stop_state
 from app.schemas.context import Context as WorkflowTorrentContext
 from app.schemas.download import DownloadTask
-from app.schemas.types import MediaType
+from app.schemas.types import MediaSource, MediaType
 from app.schemas.workflow import ActionContext, ActionParams
 from app.workflow.actions import BaseAction, domain_media_info_from_dict, domain_torrent_info_from_dict
 
@@ -64,6 +65,34 @@ class AddDownloadAction(BaseAction):
         """
         return not self._has_error
 
+    def _skip_existing(self, media: DownloadMediaInfo, meta: MetaBase) -> bool:
+        """
+        仅下载缺失时复用跨库确认结果。目录不可用时保留动作错误并停止该资源的投递。
+
+        :param media: 已识别的作品
+        :param meta: 含季集范围的资源标题信息
+        :return: 是否跳过当前候选
+        """
+        try:
+            with media_library_scope(background=True):
+                exists = DownloadChain().existing_media(media)
+        except MediaServerQueryError:
+            self._has_error = True
+            logger.warning("媒体库状态尚未确认，本次工作流跳过该下载")
+            return True
+        if not exists:
+            return False
+        if media.type == MediaType.MOVIE:
+            logger.info("%s 已入库，跳过", media.title_year)
+            return True
+        seasons = meta.season_list or []
+        if len(seasons) > 1:
+            logger.warning("%s 有多季，跳过", meta.title)
+            return True
+        season = meta.begin_season if meta.begin_season is not None else (seasons[0] if seasons else 1)
+        episodes = (exists.seasons or {}).get(season) or []
+        return bool(meta.episode_list and set(meta.episode_list).issubset(episodes))
+
     def execute(self, workflow_id: int, params: dict[str, object], context: ActionContext) -> ActionContext:
         """
         将工作流资源还原为下载链所需的领域上下文并添加下载任务。
@@ -81,40 +110,20 @@ class AddDownloadAction(BaseAction):
             if self.check_cache(workflow_id, cache_key):
                 logger.info(f"{torrent_info.title} 已添加过下载，跳过")
                 continue
+            download_context = self._build_domain_context(t, require_media_info=False)
             if (
-                not self._recognize_resource(t, title=torrent_info.title, subtitle=torrent_info.description)
-                or t.meta_info is None
+                not self._recognize_resource(
+                    download_context,
+                    title=torrent_info.title,
+                    subtitle=torrent_info.description,
+                )
+                or download_context.meta_info is None
             ):
                 continue
-            download_context = self._to_domain_context(t)
             download_media_info = download_context.media_info
             if action_params.only_lack and isinstance(download_media_info, DownloadMediaInfo):
-                exists_info = DownloadChain().media_exists(download_media_info, query=MEDIA_SERVER_EXISTENCE_QUERY)
-                if exists_info:
-                    if download_media_info.type == MediaType.MOVIE:
-                        # 电影
-                        logger.warning(f"{torrent_info.title} 媒体库中已存在，跳过")
-                        continue
-                    else:
-                        # 电视剧
-                        exists_seasons = exists_info.seasons or {}
-                        meta_info = cast(MetaBase, t.meta_info)
-                        season_list = getattr(meta_info, "season_list", []) or []
-                        if len(season_list) > 1:
-                            # 多季不下载
-                            logger.warning(f"{t.meta_info.title} 有多季，跳过")
-                            continue
-                        else:
-                            begin_season = getattr(meta_info, "begin_season", None)
-                            season_num = begin_season if begin_season is not None else (season_list[0] if season_list else 1)
-                            exists_episodes = exists_seasons.get(season_num)
-                            episode_list = getattr(meta_info, "episode_list", []) or []
-                            if exists_episodes and episode_list:
-                                if set(episode_list).issubset(exists_episodes):
-                                    logger.warning(
-                                        f"{meta_info.title} 第 {season_num} 季第 {episode_list} 集已存在，跳过"
-                                    )
-                                    continue
+                if self._skip_existing(download_media_info, download_context.meta_info):
+                    continue
 
             _started = True
             did = DownloadChain().download_single(
@@ -144,12 +153,12 @@ class AddDownloadAction(BaseAction):
 
     def _recognize_resource(
             self,
-            resource: WorkflowTorrentContext | DownloadContext,
+            resource: DownloadContext,
             title: Optional[str],
             subtitle: Optional[str],
     ) -> bool:
         """
-        在缓存检查后补齐资源的媒体信息，保留已有元数据及失败状态。
+        在缓存检查后补齐领域资源的媒体信息，保留已有元数据及失败状态。
         """
         if not resource.meta_info:
             if title is None:
@@ -187,57 +196,77 @@ class AddDownloadAction(BaseAction):
             yield resource
 
     @staticmethod
-    def _to_domain_context(
-            context: WorkflowTorrentContext | DownloadContext | dict[str, Any],
+    def _to_domain_meta_info(
+            meta_data: dict[str, Any],
+            torrent_title: Optional[str] = None,
+    ) -> MetaBase:
+        """
+        把工作流 Schema 元数据字典还原为媒体识别与下载链使用的领域对象。
+        """
+        meta_type = meta_data.get("type")
+        if meta_type in (MediaType.MUSIC, MediaType.MUSIC.value):
+            return MetaMusic.from_dict(meta_data)
+
+        title = meta_data.get("org_string") or meta_data.get("title") or torrent_title
+        video_meta_info = MetaInfo(
+            title=title if isinstance(title, str) else "",
+            subtitle=meta_data.get("subtitle"),
+            mtype=MediaType(meta_type) if meta_type else None,
+        )
+        for item in fields(video_meta_info):
+            if item.name not in meta_data:
+                continue
+            value = meta_data[item.name]
+            if item.name == "type" and value:
+                value = MediaType(value)
+            if item.name == "media_source" and value and not isinstance(value, MediaSource):
+                value = MediaSource(value)
+            if item.name == "title" and value is None:
+                continue
+            setattr(video_meta_info, item.name, value)
+        name = meta_data.get("name")
+        if isinstance(name, str) and name:
+            video_meta_info.name = name
+        # 工作流持久化的离散集号不属于 dataclass 字段。恢复时保留断档，避免按整季补齐。
+        video_meta_info.set_episode_list(meta_data.get("episode_list") or [])
+        return video_meta_info
+
+    @staticmethod
+    def _build_domain_context(
+            context: WorkflowTorrentContext | DownloadContext,
+            *,
+            require_media_info: bool,
     ) -> DownloadContext:
         """
-        复用 RSS 领域上下文，或把恢复的节点输出字典及传输模型还原为下载链领域对象。
+        复用 RSS 领域上下文，或把工作流传输模型还原为下载链领域对象。
         """
-        if isinstance(context, dict):
-            return AddDownloadAction._to_domain_context(WorkflowTorrentContext.model_validate(context))
-        if context.media_info is None or context.torrent_info is None:
+        if context.torrent_info is None or (require_media_info and context.media_info is None):
             raise ValueError("工作流下载上下文缺少媒体或种子信息")
 
         if isinstance(context, DownloadContext):
             return context
 
         context_data: dict[str, Any] = context.model_dump()
-        media_data = context_data.get("media_info")
-        if not isinstance(media_data, dict):
-            raise ValueError("工作流下载上下文缺少有效媒体信息")
-        domain_media_info = domain_media_info_from_dict(media_data)
-
         torrent_data = context_data.get("torrent_info")
         if not isinstance(torrent_data, dict):
             raise ValueError("工作流下载上下文缺少有效种子信息")
         domain_torrent_info = domain_torrent_info_from_dict(torrent_data)
 
-        domain_meta_info: MetaBase | None = None
+        domain_media_info: DownloadMediaInfo | DownloadMusicInfo | None = None
+        media_data = context_data.get("media_info")
+        if media_data is not None:
+            if not isinstance(media_data, dict):
+                raise ValueError("工作流下载上下文缺少有效媒体信息")
+            domain_media_info = domain_media_info_from_dict(media_data)
+        elif require_media_info:
+            raise ValueError("工作流下载上下文缺少有效媒体信息")
+
         meta_data = context_data.get("meta_info")
-        if isinstance(meta_data, dict):
-            meta_type = meta_data.get("type")
-            if meta_type == MediaType.MUSIC.value:
-                domain_meta_info = MetaMusic.from_dict(meta_data)
-            else:
-                title = meta_data.get("org_string") or meta_data.get("title") or torrent_data.get("title")
-                video_meta_info = MetaInfo(
-                    title=title if isinstance(title, str) else "",
-                    subtitle=meta_data.get("subtitle"),
-                    mtype=MediaType(meta_type) if meta_type else None,
-                )
-                for item in fields(video_meta_info):
-                    if item.name not in meta_data:
-                        continue
-                    value = meta_data[item.name]
-                    if item.name == "type" and value:
-                        value = MediaType(value)
-                    if item.name == "title" and value is None:
-                        continue
-                    setattr(video_meta_info, item.name, value)
-                name = meta_data.get("name")
-                if isinstance(name, str) and name:
-                    video_meta_info.name = name
-                domain_meta_info = video_meta_info
+        domain_meta_info = (
+            AddDownloadAction._to_domain_meta_info(meta_data, torrent_title=torrent_data.get("title"))
+            if isinstance(meta_data, dict)
+            else None
+        )
 
         return DownloadContext(
             meta_info=domain_meta_info,
@@ -252,3 +281,14 @@ class AddDownloadAction(BaseAction):
             confirmed_full_coverage=bool(context.confirmed_full_coverage),
             music_track_keys=list(context.music_track_keys) if context.music_track_keys else None,
         )
+
+    @staticmethod
+    def _to_domain_context(
+            context: WorkflowTorrentContext | DownloadContext | dict[str, Any],
+    ) -> DownloadContext:
+        """
+        复用 RSS 领域上下文，或把恢复的节点输出字典及传输模型还原为下载链领域对象。
+        """
+        if isinstance(context, dict):
+            return AddDownloadAction._to_domain_context(WorkflowTorrentContext.model_validate(context))
+        return AddDownloadAction._build_domain_context(context, require_media_info=True)

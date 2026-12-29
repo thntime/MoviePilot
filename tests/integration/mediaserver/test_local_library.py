@@ -3,7 +3,9 @@
 """
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import Mock
 from urllib.parse import urljoin
 
 import pytest
@@ -11,9 +13,10 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.adapters.system import locallibrary as files
-from app.api.dependencies import locallibrary as library
 from app.api.endpoints import mediaserver
-from app.application import localwatch
+from app.application import localrefresh, localwatch, service
+from app.modules.localmedia import LocalMediaModule, library
+from app.runtime.extensions.module.dispatcher import ModuleInvocationDispatcher
 from app.schemas.token import TokenPayload
 
 
@@ -42,7 +45,14 @@ def home(tmp_path, monkeypatch):
     (root / "external.mp4").symlink_to(outside)
     store = {}
     config = SimpleNamespace(get=lambda user, key: store.get((user, key)),
+                             get_many=Mock(side_effect=lambda user, keys: {
+                                 key: store[user, key] for key in keys if (user, key) in store
+                             }),
+                             upsert_many=lambda user, values: store.update({(user, k): v for k, v in values.items()}),
                              set=lambda user, key, value: store.update({(user, key): value}))
+    # 这个路由夹具没有启动宿主。不能让同一分片内其他测试装配的扫描队列异步读取下一用例的目录。
+    # 有后台队列时的手动刷新、定时任务和扫描中浏览由 test_local_service 独立验证。
+    monkeypatch.setattr(localrefresh, "_queue", None)
     monkeypatch.setattr(localwatch, "get_configured_user_configuration", lambda: config)
     monkeypatch.setattr(files, "get_runtime_setting", lambda _: tmp_path)
     monkeypatch.setattr(files, "conversion_capabilities", lambda: frozenset(
@@ -54,13 +64,38 @@ def home(tmp_path, monkeypatch):
     })
     monkeypatch.setattr(files, "render", lambda _path, offset, mode, *_: f"{mode}@{offset}".encode())
     user = TokenPayload(sub=1, username="first")
+    module = LocalMediaModule()
+    modules = [module]
+
+    def providers(method: str) -> list:
+        """
+        只选择当前测试注册且实现该能力的模块。
+
+        :param method: 本次请求的模块方法
+        :return: 供真实分发器排序的候选模块
+        """
+        return [candidate for candidate in modules if hasattr(candidate, method)]
+
+    monkeypatch.setattr(service, "_module_loader", lambda _: modules)
+    monkeypatch.setattr(service, "_config_loader", lambda *_: [])
+    chain = object.__new__(mediaserver.MediaServerChain)
+    chain._module_dispatcher = ModuleInvocationDispatcher(
+        module_catalog=SimpleNamespace(get_running_modules=providers),
+        plugin_catalog=SimpleNamespace(get_plugin_modules=lambda: {}),
+        plugin_error_handler=Mock(), system_error_handler=Mock(), rate_limit_handler=Mock(),
+    )
+    chain.eventmanager = Mock()
+    chain.media_server_repository = SimpleNamespace(local_page=lambda _: None, get_browse_initials=lambda *_: {})
+    monkeypatch.setattr(mediaserver, "MediaServerChain", lambda: chain)
+    monkeypatch.setattr("app.api.dependencies.locallibrary.MediaServerChain", lambda: chain)
     app = FastAPI()
     app.include_router(mediaserver.router, prefix="/api/v1/mediaserver")
     for dependency in (mediaserver.verify_resource_token, mediaserver.verify_media_stream_token, mediaserver.verify_token):
         app.dependency_overrides[dependency] = lambda: user
     app.dependency_overrides[mediaserver.get_optional_mediaserver_favorite_service] = lambda: None
     with TestClient(app, base_url="http://testserver/api/v1/mediaserver/") as client:
-        yield SimpleNamespace(user=user, root=root, client=client, config=directory)
+        yield SimpleNamespace(user=user, root=root, client=client, config=directory, history=config, records=store,
+                              chain=chain, modules=modules)
     library._index.cache_clear()
     files.scan.cache_clear()
     files._nfo.cache_clear()
@@ -169,7 +204,7 @@ def test_local_user_visibility_and_season_watch_state(home, monkeypatch):
     :param home: 测试成员和目录
     :param monkeypatch: 隔离宿主媒体服务器配置
     """
-    monkeypatch.setattr(mediaserver, "get_configured_system_config", lambda: SimpleNamespace(get=lambda _: []))
+    monkeypatch.setattr(service, "_config_loader", lambda *_: [])
     assert home.client.get("clients").json()["data"] == [{"type": "local", "name": library.SERVER}]
     view = library.LocalLibrary(home.user)
     series = view.home(1, item_type="Series")[0]
@@ -179,6 +214,9 @@ def test_local_user_visibility_and_season_watch_state(home, monkeypatch):
     season = next(item for item in view.items.values() if item.item_type == "Season")
     assert home.client.post("played", json=dict(body, item_id=season.item_id, played=False)).json()["success"]
     assert library.LocalLibrary(home.user).require(series.item_id).unplayed_count == 1
+    for target, total in ((series, 2), (season, 1)):
+        detail = home.client.get("detail", params=dict(server=library.SERVER, itemid=target.item_id)).json()["data"]
+        assert (detail["episode_count"], detail["unplayed_count"], detail["played"]) == (total, 1, False)
     home.user.sub = 3
     assert home.client.get("clients").json()["data"] == []
 
@@ -433,3 +471,357 @@ def test_restricted_strm_cannot_delegate_to_unrated_file(home):
     assert home.client.get("stream", params=query).status_code == 404
     (home.root / "A.2023.2160p.nfo").write_text("<movie><mpaa>G</mpaa></movie>")
     assert home.client.get("stream", params=query).content == b"abcdef"
+
+
+def test_managed_library_lifecycle(home, tmp_path, monkeypatch):
+    """
+    管理员按版本保存与移除，过期写入、嵌套目录和无效授权均不能改变已有文件。
+    """
+    client = home.client
+    client.app.dependency_overrides[mediaserver._local_members] = lambda: {1: "甲", 2: "乙"}
+    config = tmp_path / "config"
+    config.mkdir()
+    monkeypatch.setattr(files, "get_runtime_setting", lambda _: config)
+    initial = client.get("local-libraries").json()["data"]
+    assert initial["folders"] == [] and initial["enabled"] is False
+    command = dict(action="save", revision=initial["revision"], name="电影", root=str(home.root),
+                   users=[1], allowed_ratings={"1": ["PG", "G"]}, convert=True, merge_group="family")
+    saved = client.post("local-libraries", json=command).json()["data"]
+    assert not saved["enabled"] and not files.settings_present()
+    assert not client.get("library", params={"server": library.SERVER}).json()["data"]
+    saved = client.post("local-libraries", json=dict(action="set_enabled", revision=saved["revision"], enabled=True)).json()["data"]
+    assert saved["enabled"] and files.settings_present()
+    assert saved["scan"]["state"] == "idle"
+    folder = saved["folders"][0]
+    assert folder["allowed_ratings"] == {"1": ["G", "PG"]}
+    assert client.post("local-libraries", json=command).status_code == 409
+    command.update(revision=saved["revision"], name="第二个")
+    child = home.root / "nested"
+    child.mkdir()
+    for root in (child, config, tmp_path, tmp_path / "missing", Path("/")):
+        assert client.post("local-libraries", json=dict(command, root=str(root))).status_code == 422
+    command.update(id=folder["id"])
+    assert client.post("local-libraries", json=dict(command, users=[3])).status_code == 422
+    updated = client.post("local-libraries", json=dict(command, allowed_ratings={})).json()["data"]
+    assert updated["folders"][0]["id"] == folder["id"]
+    assert client.get("library", params={"server": library.SERVER}).json()["data"][0]["name"] == "第二个"
+    home.user.sub = 2
+    assert not client.get("library", params={"server": library.SERVER}).json()["data"]
+    remove = dict(revision=updated["revision"], id=folder["id"], action="remove")
+    assert client.post("local-libraries", json=remove).json()["data"]["folders"] == []
+    assert not files.settings_present()
+    assert (home.root / "A.2023.1080p.mp4").read_bytes() == b"123456"
+
+
+def test_reject_corrupt_settings_and_disallow_members(home, monkeypatch):
+    """
+    非管理员无法读取配置，文件损坏或写入失败时保留原文。
+    """
+    client = home.client
+    roles = SimpleNamespace(is_superuser=False, is_active=True)
+    from app.api.dependencies.auth import get_current_active_user_async
+
+    client.app.dependency_overrides[get_current_active_user_async] = lambda: roles
+    client.app.dependency_overrides[mediaserver.get_user_service] = lambda: None
+    assert client.get("local-libraries").status_code == 403
+    client.app.dependency_overrides[mediaserver._local_members] = lambda: {}
+    saved = home.config.read_bytes()
+    revision = client.get("local-libraries").json()["data"]["revision"]
+    monkeypatch.setattr(files.os, "replace", lambda *_: pytest.fail("不允许覆盖损坏的配置"))
+    home.config.write_bytes(b"{")
+    assert client.post("local-libraries", json=dict(action="remove", revision=revision, id="family")).status_code == 422
+    assert home.config.read_bytes() == b"{"
+    home.config.write_bytes(saved)
+
+
+def test_local_index_favorites_and_refresh(home):
+    """
+    首字母位置与实际分页一致，撤权后的收藏不会返回旧标题，手动刷新立即识别新增文件。
+    """
+    client = home.client
+    query = {"server": library.SERVER, "sort_order": "desc"}
+    page = client.get("browse", params=dict(query, sort_by="name")).json()["data"]
+    entries = client.get("browse/index", params=query).json()["data"]["entries"]
+    assert {entry["letter"] for entry in entries} == {"A", "S"}
+    for entry in entries:
+        assert page["items"][entry["offset"]]["item_id"] == entry["item_id"]
+    item = page["items"][0]
+    assert item["title"]
+    record = SimpleNamespace(server=library.SERVER, item_id=item["item_id"], title="旧标题")
+    stale = SimpleNamespace(server=library.SERVER, item_id="removed")
+    client.app.dependency_overrides[mediaserver.get_mediaserver_favorite_service] = lambda: SimpleNamespace(
+        list_favorites=lambda *_args, **_kwargs: [stale, record])
+    cards = client.get("favorites", params=dict(server=library.SERVER, count=1)).json()["data"]
+    assert cards[0]["title"] == item["title"] and cards[0]["favorite"]
+    (home.root / "B.mp4").touch()
+    client.app.dependency_overrides[mediaserver._local_members] = lambda: {}
+    revision = client.get("local-libraries").json()["data"]["revision"]
+    assert client.post("local-libraries", json=dict(action="refresh", revision=revision)).status_code == 200
+    assert client.get("browse", params=query).json()["data"]["total_count"] == 3
+    home.user.sub = 3
+    assert not client.get("favorites").json()["data"]
+    assert not client.get("browse/index", params=query).json()["data"]["entries"]
+
+
+def test_local_metadata_artwork_sorting_and_episodes(home: SimpleNamespace) -> None:
+    """
+    本地库支持多类型、评分、背景图、单集缩略图、按评分/上映日排序及统一搜索的剧集查询。
+    """
+    client = home.client
+    season = home.root / "Show (2024)" / "Season 1"
+    season.mkdir(parents=True)
+    (home.root / "Show (2024)" / "tvshow.nfo").write_text(
+        "<tvshow><title>测试剧</title><year> 2024 </year><rating>8.8</rating>"
+        "<genre>剧情</genre><genre>悬疑</genre><premiered>2024-05-01</premiered></tvshow>"
+    )
+    (home.root / "Show (2024)" / "fanart.jpg").write_bytes(b"backdrop-bytes")
+    (home.root / "Show (2024)" / "poster.jpg").write_bytes(b"poster-bytes")
+    (season / "Show.S01E01.mkv").touch()
+    (season / "Show.S01E01.nfo").write_text(
+        "<episodedetails><title>第一集</title><runtime>45</runtime></episodedetails>"
+    )
+    (season / "Show.S01E01-thumb.jpg").write_bytes(b"thumb-bytes")
+    (home.root / "Low.2022.mp4").touch()
+    (home.root / "Low.2022.nfo").write_text(
+        "<movie><title>旧片</title><year>2022</year><rating>6.1</rating><premiered>2022-01-01</premiered></movie>"
+    )
+    files.scan.cache_clear()
+    files._nfo.cache_clear()
+    library._index.cache_clear()
+
+    query = dict(server=library.SERVER)
+    page = client.get("browse", params={**query, "sort_by": "rating", "sort_order": "desc"}).json()["data"]
+    assert [row["title"] for row in page["items"][:2]] == ["测试剧", "旧片"]
+    series = page["items"][0]
+    assert series["rating"] == 8.8
+    assert series["backdrop"] and "index=-2" in series["backdrop"]
+    series_detail = client.get("detail", params={**query, "itemid": series["item_id"]}).json()["data"]
+    assert series_detail["genres"] == ["剧情", "悬疑"]
+
+    movies_only = client.get("browse", params={**query, "item_type": "电影"}).json()["data"]["items"]
+    assert all(row["item_type"] == "Movie" for row in movies_only)
+
+    episodes = client.get("season-episodes", params={**query, "itemid": series["item_id"], "season": 1}).json()["data"]
+    assert len(episodes) == 1
+    assert episodes[0]["thumb"] and "index=-3" in episodes[0]["thumb"]
+    assert episodes[0]["duration_ms"] == 45 * 60000
+    assert client.get("chapter-image", params={**query, "itemid": series["item_id"], "index": -2}).content == b"backdrop-bytes"
+    assert client.get("chapter-image", params={**query, "itemid": episodes[0]["item_id"], "index": -3}).content == b"thumb-bytes"
+
+    ep_map = client.get("episodes", params={**query, "itemid": series["item_id"]}).json()["data"]
+    assert ep_map == {"1": {"1": episodes[0]["item_id"]}}
+    season_map = client.get(f"episodes/{series['item_id']}/1", params=query).json()["data"]
+    assert season_map == {"1": episodes[0]["item_id"]}
+
+    fav_service = SimpleNamespace(
+        list_favorite_keys=lambda *_args, **_kwargs: {(library.SERVER, series["item_id"])},
+    )
+    latest_items = mediaserver.latest(server=library.SERVER, userinfo=home.user, favorite_service=fav_service)
+    matched = next(row for row in latest_items if row.item_id == series["item_id"])
+    assert matched.favorite is True
+    module = LocalMediaModule()
+    assert module.get_instances() == {}
+    assert module.get_instance() is None
+    assert module.get_instance(library.SERVER) is None
+
+
+def test_history_one_batch_and_target_scope(home: SimpleNamespace) -> None:
+    """
+    目录浏览按用户批读一次，单个资源只查询对应编号。已撤权成员及后台同步不触碰历史。
+    """
+    for number in range(120):
+        (home.root / f"电影{number}.mp4").touch()
+    view = library.LocalLibrary(home.user)
+    assert len(view.paths) == 123
+    home.history.get_many.assert_called_once_with("first", {"LibraryWatch." + key for key in view.paths})
+    selected = next(iter(view.paths))
+    key = "LibraryWatch." + selected
+    home.records["first", key] = {"position": 7, "duration": 19}
+    home.records["second", key] = {"position": 15, "duration": 19}
+    home.history.get_many.reset_mock()
+    assert library.LocalLibrary(home.user, selected).require(selected).resume_position_ms == 7
+    home.history.get_many.assert_called_once_with("first", {key})
+    home.history.get_many.reset_mock()
+    assert not library.LocalLibrary(TokenPayload(sub=999, username="guest")).items
+    library.LocalLibrary(home.user, history=False)
+    assert not home.history.get_many.called
+
+
+def test_web_play_link_preserves_local_type_and_old_episode_links(home: SimpleNamespace) -> None:
+    """
+    从 HTTP 响应读取本地播放类型和规范编号，无服务器参数的旧剧集链接也只读获授权的目录。
+    """
+    client = home.client
+    rows = library.LocalLibrary(home.user, history=False).items.values()
+    series = next(row for row in rows if row.item_type == "Series")
+    film = next(row for row in rows if row.item_type == "Movie")
+    result = client.get(f"play/{film.item_id}", params={"server": library.SERVER}).json()
+    assert result["data"] == {
+        "server_id": library.SERVER, "server_type": "local", "item_id": film.item_id,
+        "url": f"/media-library/play?item={film.item_id}",
+    }
+    episode_ids = client.get("episodes", params={"itemid": series.item_id}).json()["data"]
+    assert episode_ids == client.get("episodes", params={"itemid": series.item_id, "server": library.SERVER}).json()["data"]
+    assert set(episode_ids) == {"1", "2"}
+    episode = episode_ids["1"]["2"]
+    assert client.get(f"play/{episode}").json()["data"]["url"] == f"/media-library/play?item={episode}"
+    home.user.sub = 999
+    assert client.get("episodes", params={"itemid": series.item_id, "server": library.SERVER}).status_code == 404
+    assert not client.get(f"play/{episode}", params={"server": library.SERVER}).json()["success"]
+
+
+def test_private_wallpapers_and_accepted_play_events(home, monkeypatch) -> None:
+    """
+    壁纸地址仍需资源鉴权，播放事件仅发送已经入账的状态，禁止传播用户凭据和物理路径。
+    """
+    from app.schemas.types import EventType
+
+    monkeypatch.setattr(mediaserver, "get_chain_runtime_config_snapshot", lambda: SimpleNamespace(wallpaper="mediaserver"))
+    monkeypatch.setattr(mediaserver.WallpaperHelper, "get_wallpapers", lambda _self: [])
+    response = home.client.get("wallpapers")
+    assert "no-store" in response.headers["Cache-Control"]
+    image, = response.json()["data"]
+    assert home.client.get("http://testserver" + image).content == b"image"
+    movie = library.LocalLibrary(home.user).home(1, item_type="Movie")[0]
+    params = {"server": library.SERVER, "itemid": movie.item_id}
+    stream = home.client.get("stream-info", params=params).json()["data"]
+    report = dict(item_id=movie.item_id, server=library.SERVER, seq=1, state="stopped", position_ms=5000,
+                  duration_ms=10000, media_source_id=stream["media_source_id"], play_session_id=stream["play_session_id"])
+    bus = Mock()
+    chain = mediaserver.MediaServerChain()
+    monkeypatch.setattr(chain, "eventmanager", bus)
+    monkeypatch.setattr("app.api.dependencies.locallibrary.MediaServerChain", lambda: chain)
+    assert home.client.post("progress", json=report).json()["data"]["reported"]
+    assert not home.client.post("progress", json=report).json()["data"]["reported"]
+    bus.send_event.assert_called_once()
+    name, payload = bus.send_event.call_args.args
+    assert name == EventType.WebhookMessage and payload.event == "playback.stop" and payload.percentage == 50
+    assert not payload.item_path and not payload.user_name and not payload.item_name
+    assert report["play_session_id"] not in payload.model_dump_json()
+    home.user.sub = 99
+    assert home.client.get("wallpapers").json()["data"] == []
+    assert home.client.get("http://testserver" + image).status_code == 404
+
+
+def test_authorized_audio_stream_and_lyrics(home, monkeypatch) -> None:
+    """
+    已授权音频按版本直读，关闭音乐或撤权后原清单和同名歌词立刻失效。
+    """
+    from app.runtime.config import settings
+
+    monkeypatch.setattr(settings, "MUSIC_ENABLE", True)
+    path = home.root / "Example - Song.mp3"
+    path.write_bytes(b"sample")
+    path.with_suffix(".lrc").write_text("[00:01.00]test")
+    view = library.LocalLibrary(home.user)
+    item = next(row for row in view.items.values() if row.item_type == "Audio")
+    params = {"server": library.SERVER, "itemid": item.item_id}
+    info = home.client.get("stream-info", params=params).json()["data"]
+    assert info["media_type"] == "audio" and not info["danmaku_enabled"] and not info["subtitles"]
+    assert home.client.get(info["content_url"], headers={"Range": "bytes=0-2"}).content == b"sam"
+    assert home.client.get(info["lyrics_url"]).text == "[00:01.00]test"
+    monkeypatch.setattr(settings, "MUSIC_ENABLE", False)
+    assert home.client.get(info["content_url"]).status_code == 404
+    assert home.client.get(info["lyrics_url"]).status_code == 404
+    monkeypatch.setattr(settings, "MUSIC_ENABLE", True)
+    home.user.sub = 999
+    assert home.client.get(info["content_url"]).status_code == 404
+
+
+@pytest.mark.parametrize("path", ["episodes/{item}/1", "episode-metadata"])
+def test_single_season_old_links_use_visible_local_identity(home, monkeypatch, path: str) -> None:
+    """
+    省略来源的单季选集和集元数据与整剧列表使用相同身份，明确指定外部服务器时禁止跨库命中。
+    """
+    rows = library.LocalLibrary(home.user, history=False)
+    series = next(row for row in rows.items.values() if row.item_type == "Series")
+    lookup = Mock(return_value=None)
+    monkeypatch.setattr(home.chain, "find_item", lookup)
+    url = path.format(item=series.item_id)
+    params = {"itemid": series.item_id, "season": 1} if path == "episode-metadata" else {}
+    current = home.client.get(url, params=dict(params, server=library.SERVER))
+    assert current.status_code == 200
+    legacy = home.client.get(url, params=params)
+    assert legacy.status_code == 200 and legacy.json()["data"] == current.json()["data"]
+    lookup.assert_not_called()
+    assert home.client.get(url, params=dict(params, server="guest")).status_code == 404
+    assert lookup.call_args.kwargs["server"] == "guest"
+    home.user.sub = 999
+    lookup.reset_mock()
+    assert home.client.get(url, params=dict(params, server=library.SERVER)).status_code == 404
+    lookup.assert_not_called()
+
+
+def test_library_switch_access_and_resume(home, monkeypatch):
+    """
+    已有目录默认开放。关闭后隐藏内建服务，旧播放链接、分库刷新和观看上报均不可用，重开恢复原进度。
+    """
+    client = home.client
+    client.app.dependency_overrides[mediaserver._local_members] = lambda: {1: "甲", 2: "乙"}
+    external = {"name": "独立服务", "type": "emby", "enabled": True}
+    reserved = {"name": library.SERVER, "type": "plex", "enabled": True}
+    monkeypatch.setattr(service, "_config_loader", lambda _, model: [model(**row) for row in (external, reserved)])
+    snapshot = client.get("local-libraries").json()["data"]
+    assert snapshot["enabled"] and client.get("clients").json()["data"] == [
+        {"name": "独立服务", "type": "emby"}, {"name": library.SERVER, "type": "local"}
+    ]
+    key = library.LocalLibrary(home.user).home(1, item_type="Movie")[0].item_id
+    query = {"server": library.SERVER, "itemid": key}
+    info = client.get("stream-info", params=query).json()["data"]
+    event = dict(item_id=key, server=library.SERVER, position_ms=5000, duration_ms=18100, seq=8,
+                 media_source_id=info["media_source_id"], play_session_id=info["play_session_id"])
+    assert client.post("progress", json=event).json()["data"]["reported"]
+    before = dict(home.records)
+    command = dict(action="set_enabled", revision=snapshot["revision"])
+    for invalid in ({}, {"enabled": "false"}, {"enabled": 0}, {"id": "family", "enabled": False}):
+        assert client.post("local-libraries", json={**command, **invalid}).status_code == 422
+    command["enabled"] = False
+    off = client.post("local-libraries", json=command).json()["data"]
+    assert not off["enabled"] and off["folders"] == snapshot["folders"] and off["scan"]["state"] == "idle"
+    assert client.post("local-libraries", json=command).status_code == 409
+    assert client.post("local-libraries", json=dict(action="refresh", revision=off["revision"])).status_code == 422
+    assert client.get("clients").json()["data"] == [{"name": "独立服务", "type": "emby"}]
+    assert client.get("browse", params={"server": library.SERVER}).json()["data"]["total_count"] == 0
+    assert client.get("stream-info", params=query).status_code == 404
+    assert client.get(info["content_url"]).status_code == 404
+    assert client.post("progress", json={**event, "seq": 9, "position_ms": 9000}).status_code == 404
+    assert before == home.records
+    reopened = client.post("local-libraries", json=dict(command, enabled=True, revision=off["revision"])).json()["data"]
+    assert reopened["enabled"] and reopened["folders"] == off["folders"]
+    assert client.get("stream-info", params=query).json()["data"]["resume_position_ms"] == 5000
+
+
+def test_member_access_keeps_same_id_sources_separate(home: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
+    """
+    两项来源使用同一编号时，搜索、详情与删除按来源隔离，撤权后禁止跨库回退或读取外部凭据。
+    """
+    from app.schemas.mediaserver import MediaServerItemDetail, MediaServerPlayItem
+
+    member = library.LocalLibrary(home.user, history=False)
+    film = next(item for item in member.items.values() if item.item_type == "Movie")
+    remote = MediaServerPlayItem(item_id=film.item_id, server="影院", title="外部电影", type="电影")
+    detail = MediaServerItemDetail(item_id=film.item_id, server="影院", title="外部电影")
+    search = Mock(return_value=[remote])
+    lookup = Mock(return_value=detail)
+    binding = Mock(return_value=None)
+    home.modules.append(SimpleNamespace(get_priority=lambda: 1, get_name=lambda: "影院",
+                                        mediaserver_search=search, mediaserver_item_detail=lookup))
+    monkeypatch.setattr(mediaserver, "get_user_mediaserver_credential", binding)
+    client = home.client
+    local = {"server": library.SERVER}
+    query = {"keyword": film.title, "type": "电影"}
+    assert [row["server"] for row in client.get("search", params=query).json()["data"]] == [library.SERVER, "影院"]
+    assert search.call_count == 1
+    search.reset_mock()
+    assert client.get("search", params={**query, **local}).json()["data"][0]["item_id"] == film.item_id
+    assert client.get("detail", params={**local, "itemid": film.item_id}).json()["data"]["title"] == film.title
+    assert client.post("delete", json={**local, "item_id": film.item_id}).status_code == 400
+    home.user.sub = 999
+    assert client.get("search", params={**query, **local}).json()["data"] == []
+    assert client.get("detail", params={**local, "itemid": film.item_id}).status_code == 404
+    search.assert_not_called()
+    lookup.assert_not_called()
+    binding.assert_not_called()
+    assert client.get("detail", params={"server": "影院", "itemid": film.item_id}).json()["data"]["title"] == "外部电影"
+    assert lookup.call_args.kwargs["server"] == "影院"
+    assert binding.call_count == 1

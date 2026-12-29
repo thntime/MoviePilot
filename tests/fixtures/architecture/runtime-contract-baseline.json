@@ -1455,8 +1455,8 @@
     ]
   },
   "event_facts": {
-    "consumer_event_reference_count": 19,
-    "consumer_registration_count": 20,
+    "consumer_event_reference_count": 21,
+    "consumer_registration_count": 22,
     "consumers": [
       {
         "caller": "app.chain.download.facade",
@@ -1470,6 +1470,36 @@
         "method": "register",
         "priority": "<default>",
         "qualname": "DownloadChain",
+        "receiver_kind": "canonical_singleton",
+        "registration_kind": "decorator"
+      },
+      {
+        "caller": "app.chain.mediaserver",
+        "dynamic": false,
+        "events": [
+          "EventType.AudioTransferComplete"
+        ],
+        "fingerprint": "6a8456ccf5466baf1b38b5a69689b736fcf997176af0a88f6c24778c4ce0ab02",
+        "handler": "MediaServerChain.refresh_after_audio_transfer",
+        "invalid": false,
+        "method": "register",
+        "priority": "<default>",
+        "qualname": "MediaServerChain",
+        "receiver_kind": "canonical_singleton",
+        "registration_kind": "decorator"
+      },
+      {
+        "caller": "app.chain.mediaserver",
+        "dynamic": false,
+        "events": [
+          "EventType.TransferComplete"
+        ],
+        "fingerprint": "ba45087277b44ebea3023782cb81f0637836cee5c6c37fdca2bfd8f49cc6802f",
+        "handler": "MediaServerChain.refresh_after_transfer",
+        "invalid": false,
+        "method": "register",
+        "priority": "<default>",
+        "qualname": "MediaServerChain",
         "receiver_kind": "canonical_singleton",
         "registration_kind": "decorator"
       },
@@ -1936,7 +1966,9 @@
         ]
       },
       "EventType.AudioTransferComplete": {
-        "consumer_fingerprints": [],
+        "consumer_fingerprints": [
+          "6a8456ccf5466baf1b38b5a69689b736fcf997176af0a88f6c24778c4ce0ab02"
+        ],
         "producer_fingerprints": [
           "93c221b3f8700f899d9613ba205f36d521c76ed5681048c0a754bcb73e6749bf"
         ]
@@ -2146,6 +2178,7 @@
       },
       "EventType.TransferComplete": {
         "consumer_fingerprints": [
+          "ba45087277b44ebea3023782cb81f0637836cee5c6c37fdca2bfd8f49cc6802f",
           "ff208671796f8e35b6d88733b5038a1799f33f67db8e62e9f61189d4e91a4d8e"
         ],
         "producer_fingerprints": [
@@ -2167,6 +2200,7 @@
       "EventType.WebhookMessage": {
         "consumer_fingerprints": [],
         "producer_fingerprints": [
+          "a4a028fb98930a0657cdae4908f90be99f4987a883fd5f789c0099a3923662ca",
           "b53d42b7fde526a86269d381e07fac1f5154ebc7c249e1bf0469131192366051"
         ]
       },
@@ -2179,11 +2213,11 @@
         ]
       }
     },
-    "fact_count": 104,
+    "fact_count": 107,
     "invalid_consumer_count": 0,
     "invalid_producer_count": 0,
-    "producer_call_count": 84,
-    "producer_event_reference_count": 86,
+    "producer_call_count": 85,
+    "producer_event_reference_count": 87,
     "producers": [
       {
         "caller": "app.agent.orchestrator",
@@ -2631,6 +2665,18 @@
         "invalid": false,
         "method": "send_event",
         "qualname": "MediaProjectionOwner._dispatch_projection_event",
+        "receiver_kind": "injected_event_manager"
+      },
+      {
+        "caller": "app.chain.mediaserver",
+        "dynamic": false,
+        "events": [
+          "EventType.WebhookMessage"
+        ],
+        "fingerprint": "a4a028fb98930a0657cdae4908f90be99f4987a883fd5f789c0099a3923662ca",
+        "invalid": false,
+        "method": "send_event",
+        "qualname": "MediaServerChain.notify_local_playback",
         "receiver_kind": "injected_event_manager"
       },
       {
@@ -3194,8 +3240,8 @@
         "receiver_kind": "canonical_singleton"
       }
     ],
-    "static_consumer_count": 19,
-    "static_producer_call_count": 82
+    "static_consumer_count": 21,
+    "static_producer_call_count": 83
   },
   "event_specs": {
     "ChainEventType.AgentLLMProvider": {
@@ -6993,6 +7039,25 @@
       "timeout_policy": "caller_budget",
       "version": 1
     },
+    "list_files_strict": {
+      "aggregation": "first_non_empty",
+      "error_policy": "isolate_provider",
+      "execution": "sync_or_async",
+      "family": "storage",
+      "input_contract": "StorageListRequest",
+      "optional_parameters": [],
+      "plugin_short_circuit": true,
+      "public_to_plugins": true,
+      "required_parameters": [
+        "fileitem"
+      ],
+      "result_contract": "FileItemQueryResult | None",
+      "result_shape": "model",
+      "supports_async": true,
+      "supports_sync": true,
+      "timeout_policy": "caller_budget",
+      "version": 1
+    },
     "list_torrents": {
       "aggregation": "ordered_list_merge",
       "error_policy": "isolate_provider",
@@ -7460,6 +7525,7 @@
       "family": "media-server",
       "input_contract": "MediaServerRecentRequest",
       "optional_parameters": [
+        "offset",
         "query",
         "remote_user_id",
         "user_token"
@@ -7522,6 +7588,29 @@
       ],
       "result_contract": "list[MediaServerLibrary]",
       "result_shape": "list",
+      "supports_async": true,
+      "supports_sync": true,
+      "timeout_policy": "caller_budget",
+      "version": 1
+    },
+    "mediaserver_member_source": {
+      "aggregation": "first_non_empty",
+      "error_policy": "isolate_provider",
+      "execution": "sync_or_async",
+      "family": "media-server",
+      "input_contract": "TokenPayload",
+      "optional_parameters": [
+        "children",
+        "legacy_item",
+        "server"
+      ],
+      "plugin_short_circuit": true,
+      "public_to_plugins": false,
+      "required_parameters": [
+        "user"
+      ],
+      "result_contract": "tuple[bool, LocalLibrary | None]",
+      "result_shape": "any",
       "supports_async": true,
       "supports_sync": true,
       "timeout_policy": "caller_budget",
@@ -7640,6 +7729,7 @@
         "play_session_id",
         "playback_time_ms",
         "scrobbled",
+        "seq",
         "started_reported",
         "state",
         "subtitle_stream_index",
@@ -7844,6 +7934,29 @@
         "server"
       ],
       "result_contract": "list[MediaServerPlayItem]",
+      "result_shape": "any",
+      "supports_async": true,
+      "supports_sync": true,
+      "timeout_policy": "caller_budget",
+      "version": 1
+    },
+    "mediaserver_user_library": {
+      "aggregation": "first_non_empty",
+      "error_policy": "isolate_provider",
+      "execution": "sync_or_async",
+      "family": "media-server",
+      "input_contract": "TokenPayload",
+      "optional_parameters": [
+        "history",
+        "item_id",
+        "page_reader"
+      ],
+      "plugin_short_circuit": true,
+      "public_to_plugins": false,
+      "required_parameters": [
+        "user"
+      ],
+      "result_contract": "LocalLibrary",
       "result_shape": "any",
       "supports_async": true,
       "supports_sync": true,
@@ -9379,27 +9492,6 @@
       "timeout_policy": "caller_budget",
       "version": 1
     },
-    "trace_filter_rule": {
-      "aggregation": "first_non_empty",
-      "error_policy": "isolate_provider",
-      "execution": "sync_or_async",
-      "family": "downloader",
-      "input_contract": "RuleTestRequest",
-      "optional_parameters": [],
-      "plugin_short_circuit": true,
-      "public_to_plugins": false,
-      "required_parameters": [
-        "mediainfo",
-        "rule_group",
-        "torrent"
-      ],
-      "result_contract": "list[RuleTestLevel]",
-      "result_shape": "list",
-      "supports_async": false,
-      "supports_sync": true,
-      "timeout_policy": "caller_budget",
-      "version": 1
-    },
     "transfer": {
       "aggregation": "first_non_empty",
       "error_policy": "isolate_provider",
@@ -9682,7 +9774,7 @@
     }
   },
   "run_module": {
-    "call_count": 287,
+    "call_count": 286,
     "dynamic_call_count": 1,
     "dynamic_calls": [
       {
@@ -9691,7 +9783,7 @@
         "mode": "sync"
       }
     ],
-    "method_count": 236,
+    "method_count": 235,
     "methods": {
       "anilist_credits": [
         {
@@ -11450,13 +11542,6 @@
       "torrent_files": [
         {
           "caller": "app.chain.base",
-          "count": 1,
-          "mode": "sync"
-        }
-      ],
-      "trace_filter_rule": [
-        {
-          "caller": "app.chain.search.facade",
           "count": 1,
           "mode": "sync"
         }

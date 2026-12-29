@@ -25,6 +25,10 @@
         "name": "Emby",
         "description": "媒體伺服器適配器：同步 Emby 媒體庫並執行重新整理、播放等操作。"
       },
+      "LocalMediaModule": {
+        "name": "本地媒體庫",
+        "description": "內建本地媒體庫：直接瀏覽、播放與續看伺服器授權目錄中的影視檔案。"
+      },
       "FanartModule": {
         "name": "Fanart",
         "description": "媒體刮削時補充 Fanart.tv 海報、背景和藝術圖。"
@@ -607,6 +611,7 @@
     "执行中": "執行中",
     "执行失败": "執行失敗",
     "同步CookieCloud站点": "同步 CookieCloud 站點",
+    "正在检查本地媒体目录": "正在檢查本地媒體目錄",
     "同步媒体服务器": "同步媒體伺服器",
     "订阅元数据更新": "訂閱元資料更新",
     "订阅搜索补全": "訂閱搜尋補全",
@@ -617,6 +622,7 @@
     "缓存清理": "快取清理",
     "数据表清理": "資料表清理",
     "用户认证检查": "使用者認證檢查",
+    "本地媒体库索引": "本地媒體庫索引",
     "公共定时服务": "公共定時服務",
     "壁纸缓存": "桌布快取",
     "站点数据刷新": "站點資料重新整理",
@@ -1560,6 +1566,38 @@
     {
       "source": "媒体服务器 {name} 无可同步媒体库",
       "target": "媒體伺服器 {name} 無可同步媒體庫"
+    },
+    {
+      "source": "分库 {index}/{total} · 已检查 {count} 个目录",
+      "target": "分庫 {index}/{total} · 已檢查 {count} 個目錄"
+    },
+    {
+      "source": "{library} · 读取元数据（{done}/{total}）",
+      "target": "{library} · 讀取中繼資料（{done}/{total}）"
+    },
+    {
+      "source": "{library} · 整理条目（{done}/{total}）",
+      "target": "{library} · 整理項目（{done}/{total}）"
+    },
+    {
+      "source": "正在扫描 {library}（{index}/{total}）",
+      "target": "正在掃描 {library}（{index}/{total}）"
+    },
+    {
+      "source": "正在复核本地媒体库索引（共 {count} 部）",
+      "target": "正在複核本地媒體庫索引（共 {count} 部）"
+    },
+    {
+      "source": "本地媒体库同步完成，更新 {changed} 部，移除 {removed} 部，跳过 {skipped} 个分库，保留原索引",
+      "target": "本地媒體庫同步完成，更新 {changed} 部，移除 {removed} 部，跳過 {skipped} 個分庫，保留原索引"
+    },
+    {
+      "source": "已扫描 {library}，共 {count} 部",
+      "target": "已掃描 {library}，共 {count} 部"
+    },
+    {
+      "source": "本地媒体库同步完成，更新 {changed} 部，移除 {removed} 部",
+      "target": "本地媒體庫同步完成，更新 {changed} 部，移除 {removed} 部"
     },
     {
       "source": "正在同步 {server} 媒体库 {library}（{finished}/{total}）",

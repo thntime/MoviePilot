@@ -314,11 +314,43 @@ def test_workflow_manager_list_actions_exposes_contract():
     assert actions[0]["contract"]["condition_fields"][0]["label"] == "资源"
 
 
+def test_add_download_only_lack_never_dispatches_or_caches_offline_library(monkeypatch):
+    """
+    本地挂载离线时，仅补缺工作流应报告失败并允许稍后重试，不投递下载或记录成功缓存。
+    """
+    from unittest.mock import Mock
+
+    from app.application.mediaserver import MediaServerQueryError, current_library_scope
+    from app.schemas import context as schema
+    from app.schemas.types import MediaType
+    from app.workflow.actions import add_download
+
+    download = Mock()
+    download.existing_media.side_effect = MediaServerQueryError("挂载离线")
+    monkeypatch.setattr(add_download, "DownloadChain", lambda: download)
+    monkeypatch.setattr(add_download.runtime_stop_state, "is_workflow_stopped", lambda _wid: False)
+    action = add_download.AddDownloadAction("本地库仅补缺")
+    action.check_cache = Mock(return_value=False)
+    action.save_cache = Mock()
+    resource = schema.Context(
+        meta_info=schema.MetaInfo(title="Show", type="电视剧", begin_season=1, episode_list=[2]),
+        media_info=schema.MediaInfo(title="Show", type=MediaType.TV),
+        torrent_info=schema.TorrentInfo(title="Show S01E02", site=1),
+    )
+    result = action.execute(1, {"only_lack": True}, ActionContext(torrents=[resource]))
+    assert not action.success and not result.downloads
+    assert current_library_scope() is None
+    download.existing_media.assert_called_once()
+    download.download_single.assert_not_called()
+    action.save_cache.assert_not_called()
+
+
 def test_add_download_only_lack_handles_schema_metainfo(monkeypatch):
     """
     仅下载缺失资源时应兼容工作流 MetaInfo 并向下载链传递领域上下文。
     """
     import app.workflow.actions.add_download as add_download_module
+    from app.application.mediaserver import current_library_scope
     from app.domain.context import MediaInfo as DomainMediaInfo
     from app.domain.meta.metabase import MetaBase
     from app.schemas.context import (
@@ -333,7 +365,6 @@ def test_add_download_only_lack_handles_schema_metainfo(monkeypatch):
     from app.schemas.context import (
         TorrentInfo as SchemaTorrentInfo,
     )
-    from app.schemas.mediaserver import MediaServerField
     from app.schemas.types import MediaType
     from app.workflow.actions.add_download import AddDownloadAction
 
@@ -344,13 +375,14 @@ def test_add_download_only_lack_handles_schema_metainfo(monkeypatch):
         模拟媒体库检查和下载提交，并验证工作流对象已转换为领域类型。
         """
 
-        def media_exists(self, mediainfo, *, query):
+        def existing_media(self, mediainfo):
             """
             返回已存在剧集，并检查传入媒体使用领域类型。
             """
             assert isinstance(mediainfo, DomainMediaInfo)
             assert mediainfo.type is MediaType.TV
-            assert query.fields == {MediaServerField.IDENTITY, MediaServerField.YEAR}
+            scope = current_library_scope()
+            assert scope and scope.background and scope.member is None
             # 模拟媒体库已存在第 1 季的第 1、2 集
             return SimpleNamespace(seasons={1: [1, 2]})
 
@@ -362,6 +394,7 @@ def test_add_download_only_lack_handles_schema_metainfo(monkeypatch):
             assert isinstance(context.media_info, DomainMediaInfo)
             assert isinstance(context.meta_info, MetaBase)
             assert isinstance(context.torrent_info, TorrentInfo)
+            assert context.meta_info.episode_list == ([3] if context.torrent_info.title == "Show S01E03" else [4])
             downloaded.append(context.torrent_info.title)
             return f"hash-{context.torrent_info.title}"
 

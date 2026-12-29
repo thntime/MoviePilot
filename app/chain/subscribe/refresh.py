@@ -10,7 +10,7 @@ from threading import Event
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union, cast
 
 from app.application.configuration import get_scheduler_runtime_config
-from app.application.mediaserver import MediaServerQueryError
+from app.application.mediaserver import MediaServerQueryDeferred, MediaServerQueryError, media_library_scope
 from app.application.subscription import priority as _priority
 from app.application.subscription.activity import activity_time, subscription_activity_scope
 from app.application.subscription.contract import (
@@ -406,12 +406,14 @@ class SubscribeRefreshOwner(SubscribeMetadataOwner):
             totals = {}
             if subscribe.season is not None and effective_total_episode:
                 totals = {subscribe.season: effective_total_episode}
-            exist_flag, no_exists = DownloadChain().get_no_exists_info(
-                meta=meta, mediainfo=mediainfo, totals=totals,
-                totals_are_episode_numbers=bool(subscribe.manual_total_episode),
-                # 仅电视剧服务能区分查询失败与未找到；电影/音乐查询失败仍按未找到处理。
-                raise_on_query_failure=mediainfo.type == MediaType.TV,
-            )
+            # 仅在本次查重期间允许后台读目录，之后的通知与事件不继承全库身份。
+            with media_library_scope(background=True):
+                exist_flag, no_exists = DownloadChain().get_no_exists_info(
+                    meta=meta, mediainfo=mediainfo, totals=totals,
+                    totals_are_episode_numbers=bool(subscribe.manual_total_episode),
+                    # 本地目录由下载链始终严格检查，外部电影服务保留原有查询模式。
+                    raise_on_query_failure=mediainfo.type == MediaType.TV,
+                )
         elif meta.type != MediaType.TV and self._SubscribeChain__is_best_version_complete(subscribe):
             return True, {}
         else:
@@ -621,6 +623,9 @@ class SubscribeRefreshOwner(SubscribeMetadataOwner):
                 mediakey=target_key,
                 best_version_accept_downloaded=bool(subscribe.best_version),
             )
+        except MediaServerQueryDeferred:
+            # 未核实已有集号时不能缩短订阅范围，待索引就绪后重新核对。
+            return old_total
         except Exception as err:
             logger.warning(f"订阅 {subscribe.name} 已存在分集事实查询失败，按元数据总集数继续：{err}")
             return candidate_total
@@ -924,6 +929,8 @@ class SubscribeRefreshOwner(SubscribeMetadataOwner):
                     mediainfo=mediainfo,
                     mediakey=mediakey,
                 )
+            except MediaServerQueryDeferred:
+                return {"scene": scene, "updated": False, "fields": [], "reason": "media_query_deferred"}
             except MediaServerQueryError as err:
                 # 媒体库查询失败时缺集未知，不写回进度，下一轮重新查询。
                 # 与 resolve 返回空的 "resolve_missing_failed" 区分，便于从进度摘要识别媒体库故障。

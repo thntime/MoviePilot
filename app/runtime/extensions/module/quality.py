@@ -85,6 +85,7 @@ BASELINE_ASSESSED_MODULES = frozenset(
         "indexer",
         "jellyfin",
         "listenbrainz",
+        "localmedia",
         "lrclib",
         "vyo",
         "musicbrainz",

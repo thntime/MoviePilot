@@ -2,6 +2,7 @@
 按用户隔离的配置键值的数据访问入口，适配调用方会话及兼容事务执行器。
 """
 
+import builtins
 import copy
 import threading
 from collections.abc import Iterator
@@ -9,6 +10,8 @@ from contextlib import contextmanager
 from typing import Optional, Union
 
 from sqlalchemy import update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
 from app.db.base import DbOper
@@ -101,6 +104,32 @@ class UserConfigOper(DbOper, metaclass=Singleton):
         )
         return False
 
+    @staticmethod
+    def stage_upserts(db: Session, username: str, values: dict[str, JsonData]) -> None:
+        """
+        按用户名与配置键批量插入或更新，同一批不逐项查询。事务由调用方提交。
+
+        :param db: 本次写入的会话
+        :param username: 本机用户名
+        :param values: 经过应用层校验的非空配置
+        """
+        insert = pg_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+        statement = insert(UserConfig.__table__)
+        db.execute(statement.on_conflict_do_update(
+            index_elements=[UserConfig.username, UserConfig.key], set_={"value": statement.excluded.value},
+        ), [{"username": username, "key": key, "value": value} for key, value in values.items()])
+
+    def publish_many(self, username: str, values: dict[str, JsonData]) -> None:
+        """
+        提交后在同一把快照锁内更新全部键，读取方不会看到半批结果。
+
+        :param username: 本机用户名
+        :param values: 已提交的配置映射
+        """
+        snapshot = copy.deepcopy(values)
+        with self._snapshot_lock:
+            self.__USERCONF.setdefault(username, {}).update(snapshot)
+
     def publish(
         self,
         username: str,
@@ -171,6 +200,23 @@ class UserConfigOper(DbOper, metaclass=Singleton):
             except Exception:
                 self.load_snapshot()
                 raise
+
+    def get_many(self, username: str, keys: builtins.set[str]) -> dict[str, JsonData]:
+        """
+        在同一版本的配置快照中批量读取指定用户的配置，不读取其他用户或未请求的键。
+
+        :param username: 经过验证的本机用户名，空用户名不访问全局配置
+        :param keys: 待读取的完整配置键集合
+        :return: 存在的配置键及独立值副本，未命中返回空映射
+        """
+        if not username or not keys:
+            return {}
+        with self._snapshot_lock:
+            self._require_loaded()
+            values = self.__USERCONF.get(username)
+            if not values:
+                return {}
+            return copy.deepcopy({key: values[key] for key in values.keys() & keys})
 
     def get(
         self,

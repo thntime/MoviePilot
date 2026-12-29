@@ -56,6 +56,16 @@ class UserConfigurationRepository(Protocol):
         :return: 该用户的配置值；未保存时返回 None
         """
 
+    def get_many(self, username: str, keys: set[str]) -> dict[str, JsonData]:
+        """
+        在同一版本的配置快照中批量读取指定用户的配置，不读取其他用户或未请求的键。
+
+        :param username: 经过验证的本机用户名，空用户名不访问全局配置
+        :param keys: 待读取的完整配置键集合
+        :return: 存在的配置键及独立值副本，未命中返回空映射
+        """
+        ...
+
     def set(
         self,
         username: str,
@@ -68,6 +78,14 @@ class UserConfigurationRepository(Protocol):
         :param username: 配置所属的本地用户名
         :param key: 待读取或写入的配置键
         :param value: 待保存的 JSON 配置值
+        """
+
+    def upsert_many(self, username: str, values: dict[str, JsonData]) -> None:
+        """
+        在同一事务写入一个成员的多项非空配置，提交成功后统一发布快照。
+
+        :param username: 本机用户名
+        :param values: 经过校验的非空配置映射
         """
 
     def publish_rename(self, previous_name: str, current_name: str) -> None:
@@ -113,6 +131,16 @@ class UserConfigurationService:
         """
         return self._repository.get(username=username, key=key)
 
+    def get_many(self, username: str, keys: set[str]) -> dict[str, JsonData]:
+        """
+        在同一版本的配置快照中批量读取指定用户的配置，不读取其他用户或未请求的键。
+
+        :param username: 经过验证的本机用户名，空用户名不访问全局配置
+        :param keys: 待读取的完整配置键集合
+        :return: 存在的配置键及独立值副本，未命中返回空映射
+        """
+        return self._repository.get_many(username, keys) if username and keys else {}
+
     def set(
         self,
         username: str,
@@ -124,6 +152,23 @@ class UserConfigurationService:
         """
         validate_user_configuration_value(key, value)
         self._repository.set(username=username, key=key, value=value)
+
+    def upsert_many(self, username: str, values: dict[str, JsonData]) -> None:
+        """
+        先校验全部值再批量写入，避免一组相关的配置只更新一部分。删除仍使用单键接口。
+
+        :param username: 本机用户名
+        :param values: 键和值均非空的待写配置
+        :raises ValueError: 用户名、配置键或配置值为空，或值超出配置限制
+        """
+        if not username:
+            raise ValueError("批量写入用户配置需要用户名")
+        for key, value in values.items():
+            if not key or not value:
+                raise ValueError("批量写入仅支持非空配置")
+            validate_user_configuration_value(key, value)
+        if values:
+            self._repository.upsert_many(username, values)
 
     async def async_set(
         self,

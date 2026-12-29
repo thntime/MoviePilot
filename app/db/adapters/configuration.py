@@ -169,6 +169,16 @@ class TransactionalUserConfigurationRepository:
         """
         return self._snapshot.get(username=username, key=key)
 
+    def get_many(self, username: str, keys: set[str]) -> dict[str, JsonData]:
+        """
+        在同一版本的配置快照中批量读取指定用户的配置，不读取其他用户或未请求的键。
+
+        :param username: 经过验证的本机用户名，空用户名不访问全局配置
+        :param keys: 待读取的完整配置键集合
+        :return: 存在的配置键及独立值副本，未命中返回空映射
+        """
+        return self._snapshot.get_many(username, keys) if username and keys else {}
+
     def set(
         self,
         username: str,
@@ -199,6 +209,28 @@ class TransactionalUserConfigurationRepository:
                     value,
                     deleted=deleted,
                 )
+            except Exception:
+                self.load_snapshot()
+                raise
+
+    def upsert_many(self, username: str, values: dict[str, JsonData]) -> None:
+        """
+        批量更新和单键写入共用写锁，提交失败回滚整批，发布失败从数据库恢复。
+
+        :param username: 本机用户名
+        :param values: 需要在同一事务内生效的非空配置
+        """
+        with self._snapshot.write_scope():
+            with self._session_factory() as session:
+                unit_of_work = SqlAlchemyUnitOfWork(session)
+                try:
+                    self._snapshot.stage_upserts(session, username, values)
+                    unit_of_work.commit()
+                except Exception:
+                    unit_of_work.rollback()
+                    raise
+            try:
+                self._snapshot.publish_many(username, values)
             except Exception:
                 self.load_snapshot()
                 raise

@@ -309,6 +309,40 @@ def test_schema_export_manifest_matches_current_modules():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_local_library_loads_on_runtime_composition_only(tmp_path):
+    """
+    冷导入不装入目录探测和刷新队列，运行期装配后可正常登记与释放队列。
+    """
+    script = """
+import sys
+from unittest.mock import Mock
+from app.testing.bootstrap import ensure_sites_stub
+
+ensure_sites_stub()
+import app.main
+from app.startup.composition import chain
+
+assert 'app.adapters.system.locallibrary' not in sys.modules
+assert 'app.application.localrefresh' not in sys.modules
+chain.configure_chain_runtime_context(
+    dependencies=Mock(), system_config=Mock(), configuration=Mock(),
+    classification_service=Mock(), system_service=Mock(),
+)
+from app.application import localrefresh
+
+queue = localrefresh._queue
+assert queue is not None and not queue._closed
+chain.reset_chain_services()
+assert localrefresh._queue is None and queue._closed
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], cwd=PROJECT_ROOT,
+        env={**os.environ, "CONFIG_DIR": str(tmp_path / "config")},
+        capture_output=True, text=True, check=False, timeout=30,
+    )
+    assert result.returncode == 0, result.stderr or result.stdout
+
+
 def test_schema_root_import_does_not_eagerly_load_schema_graph():
     """
     仅导入 schema 根包时不得加载任一业务 schema 子模块。
@@ -452,18 +486,18 @@ def test_event_contract_baseline_covers_every_public_event_enum() -> None:
 
     assert set(events["event_index"]) == expected
     assert events["event_count"] == len(expected)
-    assert events["producer_call_count"] == 84
-    assert events["static_producer_call_count"] == 82
+    assert events["producer_call_count"] == 85
+    assert events["static_producer_call_count"] == 83
     assert events["dynamic_producer_count"] == 2
     assert events["invalid_producer_count"] == 0
-    assert events["producer_event_reference_count"] == 86
-    assert events["consumer_registration_count"] == 20
-    assert events["static_consumer_count"] == 19
+    assert events["producer_event_reference_count"] == 87
+    assert events["consumer_registration_count"] == 22
+    assert events["static_consumer_count"] == 21
     assert events["dynamic_consumer_count"] == 1
     assert events["invalid_consumer_count"] == 0
-    assert events["consumer_event_reference_count"] == 19
-    assert events["fact_count"] == 104
-    assert len({fact["fingerprint"] for fact in events["consumers"]}) == 20
+    assert events["consumer_event_reference_count"] == 21
+    assert events["fact_count"] == 107
+    assert len({fact["fingerprint"] for fact in events["consumers"]}) == 22
     assert all(
         not fact["caller"].startswith("app.plugins")
         for fact in (*events["producers"], *events["consumers"])
