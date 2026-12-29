@@ -1506,6 +1506,17 @@
       },
       {
         "auth": "'bear'",
+        "endpoint": "preview_reclaim",
+        "endpoint_return": "schemas.Response",
+        "methods": [
+          "POST"
+        ],
+        "path": "/tasks/{task_id}/preview",
+        "response_class": null,
+        "response_model": null
+      },
+      {
+        "auth": "'bear'",
         "endpoint": "run_task",
         "endpoint_return": "schemas.Response",
         "methods": [
@@ -1661,6 +1672,41 @@
         "path": "/usage_stats",
         "response_class": null,
         "response_model": "Response[UsageStatsData]"
+      }
+    ],
+    "plugins.v3/cloudarchivetransfer/__init__.py": [
+      {
+        "auth": "'bear'",
+        "endpoint": "api_notify_test",
+        "endpoint_return": "Dict[str, Any]",
+        "methods": [
+          "POST"
+        ],
+        "path": "/notify/test",
+        "response_class": null,
+        "response_model": null
+      },
+      {
+        "auth": "'bear'",
+        "endpoint": "api_pending_stop",
+        "endpoint_return": "Dict[str, Any]",
+        "methods": [
+          "POST"
+        ],
+        "path": "/pending/stop",
+        "response_class": null,
+        "response_model": null
+      },
+      {
+        "auth": "'bear'",
+        "endpoint": "api_pending_upload",
+        "endpoint_return": "Dict[str, Any]",
+        "methods": [
+          "POST"
+        ],
+        "path": "/pending/upload",
+        "response_class": null,
+        "response_model": null
       }
     ],
     "plugins.v3/courseorganizer/__init__.py": [
@@ -2173,6 +2219,41 @@
         "response_model": null
       }
     ],
+    "plugins.v3/multiratingsrecommend/__init__.py": [
+      {
+        "auth": "'apikey'",
+        "endpoint": "api_imdb_rebuild",
+        "endpoint_return": "Response[Dict[str, Any]]",
+        "methods": [
+          "POST"
+        ],
+        "path": "/imdb/rebuild",
+        "response_class": null,
+        "response_model": "Response[Dict[str, Any]]"
+      },
+      {
+        "auth": "'apikey'",
+        "endpoint": "api_imdb_status",
+        "endpoint_return": "Response[Dict[str, Any]]",
+        "methods": [
+          "GET"
+        ],
+        "path": "/imdb/status",
+        "response_class": null,
+        "response_model": "Response[Dict[str, Any]]"
+      },
+      {
+        "auth": "'apikey'",
+        "endpoint": "api_imdb_unblock",
+        "endpoint_return": "Response[Dict[str, Any]]",
+        "methods": [
+          "POST"
+        ],
+        "path": "/imdb/unblock",
+        "response_class": null,
+        "response_model": "Response[Dict[str, Any]]"
+      }
+    ],
     "plugins.v3/napcatmsg/__init__.py": [
       {
         "auth": "'apikey'",
@@ -2184,6 +2265,19 @@
         "path": "/report",
         "response_class": null,
         "response_model": null
+      }
+    ],
+    "plugins.v3/otvdiscover/__init__.py": [
+      {
+        "auth": null,
+        "endpoint": "mango_movie_discover",
+        "endpoint_return": "schemas.Response",
+        "methods": [
+          "GET"
+        ],
+        "path": "/mango_movie_discover",
+        "response_class": null,
+        "response_model": "schemas.Response[List[schemas.MediaInfo]]"
       }
     ],
     "plugins.v3/rsssubscribe/__init__.py": [
@@ -2315,6 +2409,96 @@
         "response_model": null
       }
     ],
+    "plugins.v3/subtitleagentbridge/__init__.py": [
+      {
+        "auth": "'apikey'",
+        "endpoint": "backfill_directory",
+        "endpoint_return": "Response",
+        "methods": [
+          "GET"
+        ],
+        "path": "/backfill_directory",
+        "response_class": null,
+        "response_model": "Response[Dict[str, Any]]"
+      },
+      {
+        "auth": null,
+        "endpoint": "captcha_web",
+        "endpoint_return": "HTMLResponse",
+        "methods": [
+          "GET"
+        ],
+        "path": "/captcha_web",
+        "response_class": "HTMLResponse",
+        "response_model": null
+      },
+      {
+        "auth": "'apikey'",
+        "endpoint": "debug_subtitle_presence",
+        "endpoint_return": "Response",
+        "methods": [
+          "GET"
+        ],
+        "path": "/debug_subtitle_presence",
+        "response_class": null,
+        "response_model": "Response[Dict[str, Any]]"
+      },
+      {
+        "auth": "'apikey'",
+        "endpoint": "download_subtitle",
+        "endpoint_return": "Response",
+        "methods": [
+          "GET"
+        ],
+        "path": "/download_subtitle",
+        "response_class": null,
+        "response_model": "Response[Dict[str, Any]]"
+      },
+      {
+        "auth": "'apikey'",
+        "endpoint": "download_subtitle_async",
+        "endpoint_return": "Response",
+        "methods": [
+          "GET"
+        ],
+        "path": "/download_subtitle_async",
+        "response_class": null,
+        "response_model": "Response[Dict[str, Any]]"
+      },
+      {
+        "auth": "'apikey'",
+        "endpoint": "job_status",
+        "endpoint_return": "Response",
+        "methods": [
+          "GET"
+        ],
+        "path": "/job_status",
+        "response_class": null,
+        "response_model": "Response[Dict[str, Any]]"
+      },
+      {
+        "auth": "'apikey'",
+        "endpoint": "notify_status",
+        "endpoint_return": "Response",
+        "methods": [
+          "GET"
+        ],
+        "path": "/notify_status",
+        "response_class": null,
+        "response_model": "Response[Dict[str, Any]]"
+      },
+      {
+        "auth": "'apikey'",
+        "endpoint": "submit_captcha",
+        "endpoint_return": "Response",
+        "methods": [
+          "GET"
+        ],
+        "path": "/submit_captcha",
+        "response_class": null,
+        "response_model": "Response[Dict[str, Any]]"
+      }
+    ],
     "plugins.v3/traktcleaner/__init__.py": [
       {
         "auth": "'bear'",
@@ -2398,6 +2582,78 @@
         "path": "/storage_status",
         "response_class": null,
         "response_model": "StorageStatusResponse"
+      }
+    ],
+    "plugins.v3/updatewechatip/__init__.py": [
+      {
+        "auth": "'apikey'",
+        "endpoint": "UpdateIp",
+        "endpoint_return": "UpdateIpResult",
+        "methods": [
+          "POST"
+        ],
+        "path": "/UpdateIP",
+        "response_class": null,
+        "response_model": "UpdateIpResult"
+      },
+      {
+        "auth": null,
+        "endpoint": "get_img",
+        "endpoint_return": null,
+        "methods": [
+          "GET"
+        ],
+        "path": "/img/{uuid}",
+        "response_class": "Response",
+        "response_model": "None"
+      }
+    ],
+    "plugins.v3/watchedcleanup/__init__.py": [
+      {
+        "auth": "'bear'",
+        "endpoint": "queue_once",
+        "endpoint_return": "Response[QueueData]",
+        "methods": [
+          "POST"
+        ],
+        "path": "/run-once",
+        "response_class": null,
+        "response_model": "Response[QueueData]"
+      },
+      {
+        "auth": "'bear'",
+        "endpoint": "run_status",
+        "endpoint_return": "Response[RunStatusData]",
+        "methods": [
+          "GET"
+        ],
+        "path": "/run-status",
+        "response_class": null,
+        "response_model": "Response[RunStatusData]"
+      }
+    ],
+    "plugins.v3/wecomipguard/__init__.py": [
+      {
+        "auth": "'bear'",
+        "endpoint": "api_check",
+        "endpoint_return": "dict",
+        "methods": [
+          "POST"
+        ],
+        "path": "/check",
+        "response_class": null,
+        "response_model": null
+      },
+      {
+        "auth": "'bear'",
+        "endpoint": "api_status",
+        "endpoint_return": "dict",
+        "methods": [
+          "GET"
+        ],
+        "path": "/status",
+        "response_class": null,
+        "response_model": null
       }
     ],
     "plugins/cloudflarespeedtest/__init__.py": [
@@ -2498,6 +2754,13 @@
       "file_count": 1,
       "files": [
         "plugins.v2/lexiannot/__init__.py"
+      ]
+    },
+    "app.application.directory.DirectoryHelper.get_dirs": {
+      "call_count": 1,
+      "file_count": 1,
+      "files": [
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.core.config.settings.LLM_PROVIDER.lower": {
@@ -2789,7 +3052,7 @@
       ]
     },
     "app.log.logger.debug": {
-      "call_count": 239,
+      "call_count": 263,
       "file_count": 46,
       "files": [
         "plugins.v2/autoclean/__init__.py",
@@ -2841,8 +3104,8 @@
       ]
     },
     "app.log.logger.error": {
-      "call_count": 646,
-      "file_count": 121,
+      "call_count": 659,
+      "file_count": 122,
       "files": [
         "plugins.v2/agenttokens/__init__.py",
         "plugins.v2/animeupscale/__init__.py",
@@ -2865,6 +3128,7 @@
         "plugins.v2/autosignin/sites/pterclub.py",
         "plugins.v2/autosignin/sites/pttime.py",
         "plugins.v2/autosignin/sites/rousipro.py",
+        "plugins.v2/autosignin/sites/sunnypt.py",
         "plugins.v2/autosignin/sites/tjupt.py",
         "plugins.v2/autosignin/sites/ttg.py",
         "plugins.v2/autosignin/sites/u2.py",
@@ -2968,8 +3232,8 @@
       ]
     },
     "app.log.logger.info": {
-      "call_count": 935,
-      "file_count": 122,
+      "call_count": 950,
+      "file_count": 123,
       "files": [
         "plugins.v2/agenttokens/__init__.py",
         "plugins.v2/airecognizerenhancer/__init__.py",
@@ -3026,6 +3290,7 @@
         "plugins.v2/invitessignin/__init__.py",
         "plugins.v2/iqiyidiscover/__init__.py",
         "plugins.v2/iyuuautoseed/__init__.py",
+        "plugins.v2/iyuuautoseed/iyuu_helper.py",
         "plugins.v2/lexiannot/__init__.py",
         "plugins.v2/lexiannot/pipeline.py",
         "plugins.v2/lexiannot/spacyworker.py",
@@ -3096,7 +3361,7 @@
       ]
     },
     "app.log.logger.warn": {
-      "call_count": 196,
+      "call_count": 197,
       "file_count": 51,
       "files": [
         "plugins.v2/autoauction/__init__.py",
@@ -3153,8 +3418,8 @@
       ]
     },
     "app.log.logger.warning": {
-      "call_count": 285,
-      "file_count": 60,
+      "call_count": 331,
+      "file_count": 61,
       "files": [
         "plugins.v2/agenttokens/__init__.py",
         "plugins.v2/airecognizerenhancer/__init__.py",
@@ -3181,6 +3446,7 @@
         "plugins.v2/invitessignin/__init__.py",
         "plugins.v2/iqiyidiscover/__init__.py",
         "plugins.v2/iyuuautoseed/__init__.py",
+        "plugins.v2/iyuuautoseed/iyuu_helper.py",
         "plugins.v2/lexiannot/__init__.py",
         "plugins.v2/libraryscraper/__init__.py",
         "plugins.v2/maoyanrank/__init__.py",
@@ -3237,6 +3503,13 @@
       "file_count": 1,
       "files": [
         "plugins.v2/mediaservernotifyplus/__init__.py"
+      ]
+    },
+    "app.plugins.autosignin.result.SiteResult.login_only": {
+      "call_count": 2,
+      "file_count": 1,
+      "files": [
+        "plugins.v3/autosignin/__init__.py"
       ]
     },
     "app.plugins.autosports.recognition.competitions._COMPETITION_LOGOS.get": {
@@ -3311,6 +3584,13 @@
         "plugins.v3/libraryscraper/__init__.py"
       ]
     },
+    "app.schemas.file.FileURI.from_uri": {
+      "call_count": 1,
+      "file_count": 1,
+      "files": [
+        "plugins.v3/mediadownloadfolder/__init__.py"
+      ]
+    },
     "app.schemas.message.ChannelCapabilityManager.supports_capability": {
       "call_count": 1,
       "file_count": 1,
@@ -3319,10 +3599,11 @@
       ]
     },
     "app.schemas.notification.ChannelCapabilityManager.supports_capability": {
-      "call_count": 1,
-      "file_count": 1,
+      "call_count": 2,
+      "file_count": 2,
       "files": [
-        "plugins.v2/updatewechatip/__init__.py"
+        "plugins.v2/updatewechatip/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py"
       ]
     },
     "app.schemas.system.TransferDirectoryConf.model_validate": {
@@ -3339,33 +3620,45 @@
         "plugins/downloadingmsg/__init__.py"
       ]
     },
-    "app.sdk.config.settings.MP_DOMAIN": {
-      "call_count": 2,
+    "app.sdk.cache.cached.get": {
+      "call_count": 1,
       "file_count": 1,
       "files": [
-        "plugins.v3/qbuploadlimiter/__init__.py"
+        "plugins.v3/otvdiscover/__init__.py"
+      ]
+    },
+    "app.sdk.config.settings.MP_DOMAIN": {
+      "call_count": 4,
+      "file_count": 3,
+      "files": [
+        "plugins.v3/cloudarchivetransfer/__init__.py",
+        "plugins.v3/qbuploadlimiter/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py"
       ]
     },
     "app.sdk.config.settings.SECURITY_IMAGE_DOMAINS.append": {
-      "call_count": 3,
-      "file_count": 2,
+      "call_count": 7,
+      "file_count": 3,
       "files": [
         "plugins.v3/imdbsource/__init__.py",
-        "plugins.v3/iqiyidiscover/__init__.py"
+        "plugins.v3/iqiyidiscover/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py"
       ]
     },
     "app.sdk.events.eventmanager.register": {
-      "call_count": 42,
-      "file_count": 31,
+      "call_count": 54,
+      "file_count": 38,
       "files": [
         "plugins.v3/autosignin/__init__.py",
         "plugins.v3/autosubv2/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/brushflow/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/hrblocker/__init__.py",
@@ -3379,16 +3672,21 @@
         "plugins.v3/mediaservernotifyplus/__init__.py",
         "plugins.v3/napcatmsg/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/seedstats/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/torrentblacklist/__init__.py",
         "plugins.v3/tunnelyield/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py",
         "plugins.v3/tvfirstwatch/__init__.py",
-        "plugins.v3/wpushmsg/__init__.py"
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/wecomipguard/__init__.py",
+        "plugins.v3/wpushmsg/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py"
       ]
     },
     "app.sdk.events.eventmanager.send_event": {
@@ -3401,14 +3699,15 @@
       ]
     },
     "app.sdk.logging.logger.debug": {
-      "call_count": 203,
-      "file_count": 35,
+      "call_count": 232,
+      "file_count": 43,
       "files": [
         "plugins.v3/autoclean/__init__.py",
         "plugins.v3/autosignin/__init__.py",
         "plugins.v3/autosignin/sites/52pt.py",
         "plugins.v3/autosignin/sites/chdbits.py",
         "plugins.v3/autosignin/sites/hdchina.py",
+        "plugins.v3/autosignin/sites/hdsky.py",
         "plugins.v3/autosignin/sites/hdupt.py",
         "plugins.v3/autosignin/sites/opencd.py",
         "plugins.v3/autosignin/sites/tjupt.py",
@@ -3419,6 +3718,7 @@
         "plugins.v3/autosports/search/__init__.py",
         "plugins.v3/autosubv2/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/imdbsource/imdbapi.py",
         "plugins.v3/imdbsource/imdbhelper.py",
         "plugins.v3/imdbsource/officialapi.py",
@@ -3434,16 +3734,22 @@
         "plugins.v3/mediaoverviewenhancer/enhancer.py",
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/mediaservernotifyplus/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/scrapefileclean/__init__.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
+        "plugins.v3/specialepisodeorder/repair.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/traktcleaner/__init__.py",
         "plugins.v3/tunnelyield/__init__.py",
-        "plugins.v3/tvfirstwatch/__init__.py"
+        "plugins.v3/tvfirstwatch/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.sdk.logging.logger.error": {
-      "call_count": 443,
-      "file_count": 70,
+      "call_count": 521,
+      "file_count": 80,
       "files": [
         "plugins.v3/animeupscale/__init__.py",
         "plugins.v3/autoclean/__init__.py",
@@ -3465,6 +3771,7 @@
         "plugins.v3/autosignin/sites/pterclub.py",
         "plugins.v3/autosignin/sites/pttime.py",
         "plugins.v3/autosignin/sites/rousipro.py",
+        "plugins.v3/autosignin/sites/sunnypt.py",
         "plugins.v3/autosignin/sites/tjupt.py",
         "plugins.v3/autosignin/sites/ttg.py",
         "plugins.v3/autosignin/sites/u2.py",
@@ -3477,11 +3784,13 @@
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/certmanager/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/historytov2/__init__.py",
@@ -3498,8 +3807,10 @@
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/mediaservernotifyplus/__init__.py",
         "plugins.v3/moviepilotupdatenotify/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/napcatmsg/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
@@ -3508,18 +3819,30 @@
         "plugins.v3/seedstats/__init__.py",
         "plugins.v3/shortcutmodified/__init__.py",
         "plugins.v3/siteuserdetail/__init__.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/trackereditor/__init__.py",
         "plugins.v3/traktcleaner/__init__.py",
         "plugins.v3/tunnelyield/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py",
         "plugins.v3/tvfirstwatch/__init__.py",
-        "plugins.v3/wpushmsg/__init__.py"
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/wecomipguard/__init__.py",
+        "plugins.v3/wpushmsg/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py"
+      ]
+    },
+    "app.sdk.logging.logger.exception": {
+      "call_count": 1,
+      "file_count": 1,
+      "files": [
+        "plugins.v3/updatewechatip/__init__.py"
       ]
     },
     "app.sdk.logging.logger.info": {
-      "call_count": 518,
-      "file_count": 68,
+      "call_count": 621,
+      "file_count": 79,
       "files": [
         "plugins.v3/animeupscale/__init__.py",
         "plugins.v3/autoclean/__init__.py",
@@ -3535,6 +3858,7 @@
         "plugins.v3/autosignin/sites/hdcity.py",
         "plugins.v3/autosignin/sites/hdsky.py",
         "plugins.v3/autosignin/sites/hdupt.py",
+        "plugins.v3/autosignin/sites/nexusattendance.py",
         "plugins.v3/autosignin/sites/nexushd.py",
         "plugins.v3/autosignin/sites/opencd.py",
         "plugins.v3/autosignin/sites/pterclub.py",
@@ -3552,11 +3876,13 @@
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/certmanager/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/historytov2/__init__.py",
@@ -3572,8 +3898,10 @@
         "plugins.v3/mediaoverviewenhancer/enhancer.py",
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/moviepilotupdatenotify/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/napcatmsg/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
@@ -3583,22 +3911,26 @@
         "plugins.v3/shortcutmodified/__init__.py",
         "plugins.v3/siteuserdetail/__init__.py",
         "plugins.v3/siteuserdetail/adapters/mteam.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/trackereditor/__init__.py",
         "plugins.v3/traktcleaner/__init__.py",
         "plugins.v3/tunnelyield/__init__.py",
         "plugins.v3/tvfirstwatch/__init__.py",
-        "plugins.v3/wpushmsg/__init__.py"
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/wecomipguard/__init__.py",
+        "plugins.v3/wpushmsg/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.sdk.logging.logger.warn": {
-      "call_count": 81,
-      "file_count": 23,
+      "call_count": 76,
+      "file_count": 21,
       "files": [
         "plugins.v3/autoclean/__init__.py",
         "plugins.v3/autosignin/__init__.py",
-        "plugins.v3/autosignin/sites/hdsky.py",
-        "plugins.v3/autosports/__init__.py",
         "plugins.v3/autosports/recognition/__init__.py",
         "plugins.v3/autosubv2/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
@@ -3621,16 +3953,21 @@
       ]
     },
     "app.sdk.logging.logger.warning": {
-      "call_count": 204,
-      "file_count": 39,
+      "call_count": 323,
+      "file_count": 53,
       "files": [
         "plugins.v3/animeupscale/__init__.py",
+        "plugins.v3/autosignin/__init__.py",
+        "plugins.v3/autosignin/sites/hdsky.py",
+        "plugins.v3/autosignin/sites/nexusattendance.py",
+        "plugins.v3/autosports/__init__.py",
         "plugins.v3/autosports/monitor/__init__.py",
         "plugins.v3/autosports/recognition/__init__.py",
         "plugins.v3/autosports/search/__init__.py",
         "plugins.v3/autosubv2/__init__.py",
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/certmanager/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emosupload/__init__.py",
         "plugins.v3/episodetag/__init__.py",
@@ -3650,8 +3987,10 @@
         "plugins.v3/mediaoverviewenhancer/__init__.py",
         "plugins.v3/mediaoverviewenhancer/enhancer.py",
         "plugins.v3/mediaservermsg/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/musiclibrarymanager/service.py",
         "plugins.v3/napcatmsg/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
@@ -3659,10 +3998,17 @@
         "plugins.v3/simplemoviecalendar/__init__.py",
         "plugins.v3/siteuserdetail/__init__.py",
         "plugins.v3/siteuserdetail/adapters/mteam.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
+        "plugins.v3/specialepisodeorder/client.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/traktcleaner/__init__.py",
         "plugins.v3/tunnelyield/__init__.py",
-        "plugins.v3/tvfirstwatch/__init__.py"
+        "plugins.v3/tvfirstwatch/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/wecomipguard/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.sdk.media.MetaMusic.parse_resource": {
@@ -3711,18 +4057,20 @@
       ]
     },
     "app.sdk.scheduler.add_plugin_once_job": {
-      "call_count": 2,
-      "file_count": 2,
+      "call_count": 3,
+      "file_count": 3,
       "files": [
         "plugins.v3/libraryintegrity/__init__.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
         "plugins.v3/tunnelyield/__init__.py"
       ]
     },
     "app.sdk.scheduler.remove_plugin_once_job": {
-      "call_count": 2,
-      "file_count": 2,
+      "call_count": 3,
+      "file_count": 3,
       "files": [
         "plugins.v3/libraryintegrity/__init__.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
         "plugins.v3/tunnelyield/__init__.py"
       ]
     },
@@ -3741,9 +4089,10 @@
       ]
     },
     "app.sdk.services.ServiceConfigHelper.get_notification_configs": {
-      "call_count": 2,
-      "file_count": 2,
+      "call_count": 3,
+      "file_count": 3,
       "files": [
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/emosupload/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py"
       ]
@@ -3792,17 +4141,25 @@
       ]
     },
     "app.sdk.utilities.StringUtils.get_url_domain": {
-      "call_count": 17,
-      "file_count": 8,
+      "call_count": 18,
+      "file_count": 9,
       "files": [
         "plugins.v3/autosignin/__init__.py",
         "plugins.v3/autosignin/sites/mteam.py",
+        "plugins.v3/autosports/search/__init__.py",
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/seedstats/__init__.py",
         "plugins.v3/siteuserdetail/__init__.py",
         "plugins.v3/siteuserdetail/adapters/mteam.py"
+      ]
+    },
+    "app.sdk.utilities.StringUtils.get_url_netloc": {
+      "call_count": 1,
+      "file_count": 1,
+      "files": [
+        "plugins.v3/autosports/search/__init__.py"
       ]
     },
     "app.sdk.utilities.StringUtils.is_chinese": {
@@ -3827,12 +4184,11 @@
       ]
     },
     "app.sdk.utilities.StringUtils.url_equal": {
-      "call_count": 21,
-      "file_count": 21,
+      "call_count": 19,
+      "file_count": 19,
       "files": [
         "plugins.v3/autosignin/sites/52pt.py",
         "plugins.v3/autosignin/sites/__init__.py",
-        "plugins.v3/autosignin/sites/agsvpt.py",
         "plugins.v3/autosignin/sites/btschool.py",
         "plugins.v3/autosignin/sites/chdbits.py",
         "plugins.v3/autosignin/sites/haidan.py",
@@ -3844,7 +4200,6 @@
         "plugins.v3/autosignin/sites/hdupt.py",
         "plugins.v3/autosignin/sites/nexushd.py",
         "plugins.v3/autosignin/sites/opencd.py",
-        "plugins.v3/autosignin/sites/pterclub.py",
         "plugins.v3/autosignin/sites/pttime.py",
         "plugins.v3/autosignin/sites/rousipro.py",
         "plugins.v3/autosignin/sites/tjupt.py",
@@ -3860,15 +4215,8 @@
         "plugins.v3/autosubv2/__init__.py"
       ]
     },
-    "app.sdk.utilities.SystemUtils.execute": {
-      "call_count": 1,
-      "file_count": 1,
-      "files": [
-        "plugins.v3/autosports/monitor/__init__.py"
-      ]
-    },
     "app.sdk.utilities.SystemUtils.list_files": {
-      "call_count": 7,
+      "call_count": 6,
       "file_count": 4,
       "files": [
         "plugins.v3/autosports/monitor/__init__.py",
@@ -3971,7 +4319,7 @@
       ]
     },
     "app.utils.string.StringUtils.get_url_domain": {
-      "call_count": 14,
+      "call_count": 17,
       "file_count": 8,
       "files": [
         "plugins.v2/autosignin/__init__.py",
@@ -4161,10 +4509,17 @@
     }
   },
   "from_imports": {
+    "app.adapters.external.cookiecloud.CookieCloudHelper": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/wecomipguard/__init__.py"
+      ]
+    },
     "app.adapters.external.ocr.OcrHelper": {
-      "file_count": 2,
+      "file_count": 3,
       "files": [
         "plugins.v3/autosignin/sites/hdsky.py",
+        "plugins.v3/autosignin/sites/nexusattendance.py",
         "plugins.v3/autosignin/sites/opencd.py"
       ]
     },
@@ -4183,10 +4538,9 @@
       ]
     },
     "app.adapters.network.cloudflare.under_challenge": {
-      "file_count": 3,
+      "file_count": 2,
       "files": [
-        "plugins.v3/autosignin/__init__.py",
-        "plugins.v3/autosignin/sites/ptzone.py",
+        "plugins.v3/autosignin/result.py",
         "plugins.v3/siteuserdetail/adapters/base.py"
       ]
     },
@@ -4211,10 +4565,18 @@
       ]
     },
     "app.agent.tools.base.MoviePilotTool": {
-      "file_count": 2,
+      "file_count": 4,
       "files": [
         "plugins.v2/lexiannot/agenttool.py",
-        "plugins.v3/libraryintegrity/agent.py"
+        "plugins.v3/libraryintegrity/agent.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py"
+      ]
+    },
+    "app.api.dependencies.auth.get_current_active_superuser": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/watchedcleanup/platform.py"
       ]
     },
     "app.api.deps.get_current_active_superuser": {
@@ -4245,16 +4607,23 @@
       ]
     },
     "app.application.directory.DirectoryHelper": {
-      "file_count": 2,
+      "file_count": 3,
       "files": [
         "plugins.v3/autosports/monitor/__init__.py",
-        "plugins.v3/lunatvsource/__init__.py"
+        "plugins.v3/lunatvsource/__init__.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.application.image.ImageHelper": {
       "file_count": 1,
       "files": [
         "plugins.v3/fullscreenposterwall/__init__.py"
+      ]
+    },
+    "app.application.mediaserver": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/watchedcleanup/moviepilot.py"
       ]
     },
     "app.application.mediaserver.MediaServerHelper": {
@@ -4264,9 +4633,34 @@
       ]
     },
     "app.application.messaging.plugin.plugin_input_interaction_manager": {
+      "file_count": 2,
+      "files": [
+        "plugins.v2/updatewechatip/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py"
+      ]
+    },
+    "app.application.subscription.contract.build_subscribe_meta": {
       "file_count": 1,
       "files": [
-        "plugins.v2/updatewechatip/__init__.py"
+        "plugins.v3/watchedcleanup/moviepilot.py"
+      ]
+    },
+    "app.application.subscription.mutation.SubscriptionActor": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/watchedcleanup/moviepilot.py"
+      ]
+    },
+    "app.application.subscription.mutation.SyncSubscriptionMutationService": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/watchedcleanup/moviepilot.py"
+      ]
+    },
+    "app.application.subscription.priority.prepare_subscribe_progress_fields": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/watchedcleanup/moviepilot.py"
       ]
     },
     "app.chain.ChainBase": {
@@ -4283,7 +4677,7 @@
       ]
     },
     "app.chain.download.DownloadChain": {
-      "file_count": 20,
+      "file_count": 19,
       "files": [
         "plugins.v2/autosports/__init__.py",
         "plugins.v2/doubanrank/__init__.py",
@@ -4292,7 +4686,6 @@
         "plugins.v2/rsssubscribe/__init__.py",
         "plugins.v2/shortcutmodified/__init__.py",
         "plugins.v2/tvfirstwatch/__init__.py",
-        "plugins.v3/autosports/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
@@ -4308,7 +4701,7 @@
       ]
     },
     "app.chain.media.MediaChain": {
-      "file_count": 19,
+      "file_count": 20,
       "files": [
         "plugins.v2/airecognizerenhancer/__init__.py",
         "plugins.v2/autosports/__init__.py",
@@ -4318,16 +4711,17 @@
         "plugins.v2/lexiannot/__init__.py",
         "plugins.v2/libraryscraper/__init__.py",
         "plugins.v2/shortcutmodified/__init__.py",
-        "plugins.v3/autosports/__init__.py",
         "plugins.v3/courseorganizer/providers.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/lunatvsource/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/musiclibrarymanager/service.py",
         "plugins.v3/shortcutmodified/__init__.py",
         "plugins.v3/subtitleassistant/attribution/matching.py",
         "plugins.v3/subtitleassistant/target/projection.py",
+        "plugins.v3/watchedcleanup/moviepilot.py",
         "plugins/downloadingmsg/__init__.py"
       ]
     },
@@ -4348,10 +4742,11 @@
       ]
     },
     "app.chain.recommend.RecommendChain": {
-      "file_count": 2,
+      "file_count": 3,
       "files": [
         "plugins.v2/fullscreenposterwall/__init__.py",
-        "plugins.v3/fullscreenposterwall/__init__.py"
+        "plugins.v3/fullscreenposterwall/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py"
       ]
     },
     "app.chain.scraping.ScrapingChain": {
@@ -4362,13 +4757,12 @@
       ]
     },
     "app.chain.search.SearchChain": {
-      "file_count": 13,
+      "file_count": 12,
       "files": [
         "plugins.v2/autosports/__init__.py",
         "plugins.v2/doubansync/__init__.py",
         "plugins.v2/hrblocker/__init__.py",
         "plugins.v2/shortcutmodified/__init__.py",
-        "plugins.v3/autosports/__init__.py",
         "plugins.v3/autosports/search/__init__.py",
         "plugins.v3/autosubtitle/__init__.py",
         "plugins.v3/doubansync/__init__.py",
@@ -4380,20 +4774,23 @@
       ]
     },
     "app.chain.site.SiteChain": {
-      "file_count": 2,
+      "file_count": 3,
       "files": [
+        "plugins.v2/iyuuautoseed/__init__.py",
         "plugins.v2/sitestatistic/__init__.py",
         "plugins/siterefresh/__init__.py"
       ]
     },
     "app.chain.storage.StorageChain": {
-      "file_count": 5,
+      "file_count": 7,
       "files": [
         "plugins.v2/autoclean/__init__.py",
         "plugins.v3/autoclean/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/episodegroupmeta/__init__.py",
-        "plugins.v3/lunatvsource/__init__.py"
+        "plugins.v3/lunatvsource/__init__.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.chain.subscribe.SubscribeChain": {
@@ -4405,7 +4802,6 @@
         "plugins.v2/maoyanrank/__init__.py",
         "plugins.v2/rsssubscribe/__init__.py",
         "plugins.v2/shortcutmodified/__init__.py",
-        "plugins.v3/autosports/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
@@ -4413,7 +4809,14 @@
         "plugins.v3/maoyanrank/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
         "plugins.v3/rsssubscribe/__init__.py",
-        "plugins.v3/shortcutmodified/__init__.py"
+        "plugins.v3/shortcutmodified/__init__.py",
+        "plugins.v3/watchedcleanup/moviepilot.py"
+      ]
+    },
+    "app.chain.subscribe.identity.subscribe_recognize_kwargs": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/watchedcleanup/moviepilot.py"
       ]
     },
     "app.chain.system.SystemChain": {
@@ -4444,8 +4847,9 @@
       ]
     },
     "app.chain.transfer.TransferChain": {
-      "file_count": 2,
+      "file_count": 3,
       "files": [
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/lunatvsource/__init__.py"
       ]
@@ -4501,7 +4905,7 @@
       ]
     },
     "app.core.config.settings": {
-      "file_count": 91,
+      "file_count": 92,
       "files": [
         "plugins.v2/airecognizerenhancer/__init__.py",
         "plugins.v2/autoauction/__init__.py",
@@ -4519,6 +4923,7 @@
         "plugins.v2/autosignin/sites/opencd.py",
         "plugins.v2/autosignin/sites/ptzone.py",
         "plugins.v2/autosignin/sites/rousipro.py",
+        "plugins.v2/autosignin/sites/sunnypt.py",
         "plugins.v2/autosignin/sites/tjupt.py",
         "plugins.v2/autosignin/sites/ttg.py",
         "plugins.v2/autosignin/sites/u2.py",
@@ -4942,7 +5347,7 @@
       ]
     },
     "app.db.oper.downloadhistory.DownloadHistoryOper": {
-      "file_count": 7,
+      "file_count": 9,
       "files": [
         "plugins.v3/autoclean/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
@@ -4950,11 +5355,13 @@
         "plugins.v3/lunatvsource/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
-        "plugins.v3/torrentblacklist/api.py"
+        "plugins.v3/torrentblacklist/api.py",
+        "plugins.v3/watchedcleanup/moviepilot.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.db.oper.site.SiteOper": {
-      "file_count": 7,
+      "file_count": 8,
       "files": [
         "plugins.v3/autosignin/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
@@ -4962,16 +5369,24 @@
         "plugins.v3/qbuploadlimiter/__init__.py",
         "plugins.v3/seedstats/__init__.py",
         "plugins.v3/siteuserdetail/__init__.py",
-        "plugins.v3/torrentblacklist/api.py"
+        "plugins.v3/torrentblacklist/api.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.db.oper.subscribe.SubscribeOper": {
-      "file_count": 4,
+      "file_count": 5,
       "files": [
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/doubansync/__init__.py",
-        "plugins.v3/lunatvsource/__init__.py"
+        "plugins.v3/lunatvsource/__init__.py",
+        "plugins.v3/watchedcleanup/moviepilot.py"
+      ]
+    },
+    "app.db.oper.subscribehistory.SubscribeHistoryOper": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/watchedcleanup/moviepilot.py"
       ]
     },
     "app.db.oper.systemconfig.SystemConfigOper": {
@@ -4981,13 +5396,15 @@
       ]
     },
     "app.db.oper.transferhistory.TransferHistoryOper": {
-      "file_count": 5,
+      "file_count": 7,
       "files": [
         "plugins.v3/autoclean/__init__.py",
         "plugins.v3/libraryintegrity/local.py",
         "plugins.v3/libraryscraper/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
-        "plugins.v3/scrapefileclean/__init__.py"
+        "plugins.v3/scrapefileclean/__init__.py",
+        "plugins.v3/watchedcleanup/moviepilot.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.db.oper.user.UserOper": {
@@ -5083,6 +5500,12 @@
       "file_count": 1,
       "files": [
         "plugins.v2/oidcauth/__init__.py"
+      ]
+    },
+    "app.domain.site.resolve_site_user_agent": {
+      "file_count": 1,
+      "files": [
+        "plugins.v2/iyuuautoseed/__init__.py"
       ]
     },
     "app.foundation.reflection.ModuleHelper": {
@@ -5246,10 +5669,11 @@
       ]
     },
     "app.helper.torrent.TorrentHelper": {
-      "file_count": 6,
+      "file_count": 7,
       "files": [
         "plugins.v2/crossseed/__init__.py",
         "plugins.v2/iyuuautoseed/__init__.py",
+        "plugins.v2/iyuuautoseed/site_limit.py",
         "plugins.v2/tobypasstrackers/__init__.py",
         "plugins.v2/traktcleaner/__init__.py",
         "plugins.v3/autosubtitle/__init__.py",
@@ -5263,7 +5687,7 @@
       ]
     },
     "app.log.logger": {
-      "file_count": 145,
+      "file_count": 147,
       "files": [
         "plugins.v2/agenttokens/__init__.py",
         "plugins.v2/airecognizerenhancer/__init__.py",
@@ -5287,6 +5711,7 @@
         "plugins.v2/autosignin/sites/pterclub.py",
         "plugins.v2/autosignin/sites/pttime.py",
         "plugins.v2/autosignin/sites/rousipro.py",
+        "plugins.v2/autosignin/sites/sunnypt.py",
         "plugins.v2/autosignin/sites/tjupt.py",
         "plugins.v2/autosignin/sites/ttg.py",
         "plugins.v2/autosignin/sites/u2.py",
@@ -5329,6 +5754,7 @@
         "plugins.v2/invitessignin/__init__.py",
         "plugins.v2/iqiyidiscover/__init__.py",
         "plugins.v2/iyuuautoseed/__init__.py",
+        "plugins.v2/iyuuautoseed/iyuu_helper.py",
         "plugins.v2/lexiannot/__init__.py",
         "plugins.v2/lexiannot/pipeline.py",
         "plugins.v2/lexiannot/spacyworker.py",
@@ -5437,6 +5863,12 @@
         "plugins.v2/blurayremux/__init__.py"
       ]
     },
+    "app.modules.filemanager.storages.u115.U115Pan": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/cloudarchivetransfer/__init__.py"
+      ]
+    },
     "app.modules.filemanager.transhandler.TransHandler": {
       "file_count": 3,
       "files": [
@@ -5446,12 +5878,11 @@
       ]
     },
     "app.modules.qbittorrent.Qbittorrent": {
-      "file_count": 6,
+      "file_count": 5,
       "files": [
         "plugins.v2/autosports/__init__.py",
         "plugins.v2/brushflow/__init__.py",
         "plugins.v2/torrenttransfer/__init__.py",
-        "plugins.v3/autosports/__init__.py",
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/trackereditor/__init__.py"
       ]
@@ -5485,12 +5916,11 @@
       ]
     },
     "app.modules.transmission.Transmission": {
-      "file_count": 6,
+      "file_count": 5,
       "files": [
         "plugins.v2/autosports/__init__.py",
         "plugins.v2/brushflow/__init__.py",
         "plugins.v2/torrenttransfer/__init__.py",
-        "plugins.v3/autosports/__init__.py",
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/trackereditor/__init__.py"
       ]
@@ -5647,6 +6077,18 @@
         "plugins.v3/autosignin/__init__.py"
       ]
     },
+    "app.plugins.autosignin.notification.build_notification_types": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/autosignin/__init__.py"
+      ]
+    },
+    "app.plugins.autosignin.notification.build_template_vars": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/autosignin/__init__.py"
+      ]
+    },
     "app.plugins.autosignin.result.SiteResult": {
       "file_count": 3,
       "files": [
@@ -5656,26 +6098,28 @@
       ]
     },
     "app.plugins.autosignin.result.has_login_evidence": {
-      "file_count": 5,
+      "file_count": 6,
       "files": [
         "plugins.v2/autosignin/__init__.py",
         "plugins.v2/autosignin/sites/ptzone.py",
         "plugins.v3/autosignin/__init__.py",
         "plugins.v3/autosignin/sites/hdarea.py",
+        "plugins.v3/autosignin/sites/nexusattendance.py",
         "plugins.v3/autosignin/sites/ptzone.py"
       ]
     },
     "app.plugins.autosignin.result.has_login_form": {
-      "file_count": 4,
+      "file_count": 5,
       "files": [
         "plugins.v2/autosignin/__init__.py",
         "plugins.v2/autosignin/sites/ptzone.py",
         "plugins.v3/autosignin/__init__.py",
+        "plugins.v3/autosignin/sites/nexusattendance.py",
         "plugins.v3/autosignin/sites/ptzone.py"
       ]
     },
     "app.plugins.autosignin.result.has_signin_evidence": {
-      "file_count": 15,
+      "file_count": 16,
       "files": [
         "plugins.v2/autosignin/__init__.py",
         "plugins.v2/autosignin/sites/btschool.py",
@@ -5688,10 +6132,21 @@
         "plugins.v3/autosignin/sites/btschool.py",
         "plugins.v3/autosignin/sites/hares.py",
         "plugins.v3/autosignin/sites/hdarea.py",
+        "plugins.v3/autosignin/sites/nexusattendance.py",
         "plugins.v3/autosignin/sites/opencd.py",
         "plugins.v3/autosignin/sites/pterclub.py",
         "plugins.v3/autosignin/sites/ptzone.py",
         "plugins.v3/autosignin/sites/rousipro.py"
+      ]
+    },
+    "app.plugins.autosignin.result.is_challenge_page": {
+      "file_count": 5,
+      "files": [
+        "plugins.v3/autosignin/__init__.py",
+        "plugins.v3/autosignin/sites/hdsky.py",
+        "plugins.v3/autosignin/sites/nexusattendance.py",
+        "plugins.v3/autosignin/sites/opencd.py",
+        "plugins.v3/autosignin/sites/ptzone.py"
       ]
     },
     "app.plugins.autosignin.result.merge_failure_messages": {
@@ -5702,14 +6157,15 @@
       ]
     },
     "app.plugins.autosignin.result.visible_html": {
-      "file_count": 2,
+      "file_count": 3,
       "files": [
         "plugins.v2/autosignin/sites/__init__.py",
-        "plugins.v3/autosignin/sites/__init__.py"
+        "plugins.v3/autosignin/sites/__init__.py",
+        "plugins.v3/autosignin/sites/nexusattendance.py"
       ]
     },
     "app.plugins.autosignin.sites._ISiteSigninHandler": {
-      "file_count": 45,
+      "file_count": 48,
       "files": [
         "plugins.v2/autosignin/sites/52pt.py",
         "plugins.v2/autosignin/sites/btschool.py",
@@ -5728,6 +6184,7 @@
         "plugins.v2/autosignin/sites/pttime.py",
         "plugins.v2/autosignin/sites/ptzone.py",
         "plugins.v2/autosignin/sites/rousipro.py",
+        "plugins.v2/autosignin/sites/sunnypt.py",
         "plugins.v2/autosignin/sites/tjupt.py",
         "plugins.v2/autosignin/sites/ttg.py",
         "plugins.v2/autosignin/sites/u2.py",
@@ -5745,17 +6202,33 @@
         "plugins.v3/autosignin/sites/hdsky.py",
         "plugins.v3/autosignin/sites/hdupt.py",
         "plugins.v3/autosignin/sites/mteam.py",
+        "plugins.v3/autosignin/sites/nexusattendance.py",
         "plugins.v3/autosignin/sites/nexushd.py",
         "plugins.v3/autosignin/sites/opencd.py",
         "plugins.v3/autosignin/sites/pterclub.py",
         "plugins.v3/autosignin/sites/pttime.py",
         "plugins.v3/autosignin/sites/ptzone.py",
         "plugins.v3/autosignin/sites/rousipro.py",
+        "plugins.v3/autosignin/sites/sunnypt.py",
         "plugins.v3/autosignin/sites/tjupt.py",
         "plugins.v3/autosignin/sites/ttg.py",
         "plugins.v3/autosignin/sites/u2.py",
         "plugins.v3/autosignin/sites/yema.py",
         "plugins.v3/autosignin/sites/zhuque.py"
+      ]
+    },
+    "app.plugins.autosignin.sites.match_site_domain": {
+      "file_count": 3,
+      "files": [
+        "plugins.v3/autosignin/sites/agsvpt.py",
+        "plugins.v3/autosignin/sites/nexusattendance.py",
+        "plugins.v3/autosignin/sites/pterclub.py"
+      ]
+    },
+    "app.plugins.autosignin.sites.match_site_label": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/autosignin/sites/mteam.py"
       ]
     },
     "app.plugins.autosports.monitor.FileMonitorHandler": {
@@ -5805,7 +6278,7 @@
     "app.plugins.autosports.search.indexer.build_sportscult_indexer": {
       "file_count": 1,
       "files": [
-        "plugins.v3/autosports/__init__.py"
+        "plugins.v3/autosports/search/__init__.py"
       ]
     },
     "app.plugins.autosports.search.models.Matchinfo": {
@@ -5888,6 +6361,36 @@
         "plugins.v2/iyuuautoseed/__init__.py"
       ]
     },
+    "app.plugins.iyuuautoseed.site_limit.LimitedTorrentHelper": {
+      "file_count": 1,
+      "files": [
+        "plugins.v2/iyuuautoseed/__init__.py"
+      ]
+    },
+    "app.plugins.iyuuautoseed.site_limit.SiteBudget": {
+      "file_count": 1,
+      "files": [
+        "plugins.v2/iyuuautoseed/__init__.py"
+      ]
+    },
+    "app.plugins.iyuuautoseed.site_limit.SiteLimitReached": {
+      "file_count": 1,
+      "files": [
+        "plugins.v2/iyuuautoseed/__init__.py"
+      ]
+    },
+    "app.plugins.iyuuautoseed.site_limit.parse_limits": {
+      "file_count": 1,
+      "files": [
+        "plugins.v2/iyuuautoseed/__init__.py"
+      ]
+    },
+    "app.runtime.loop.main_loop_registry": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/watchedcleanup/moviepilot.py"
+      ]
+    },
     "app.runtime.thread.ThreadHelper": {
       "file_count": 2,
       "files": [
@@ -5932,14 +6435,21 @@
         "plugins.v2/lexiannot/pipeline.py"
       ]
     },
+    "app.schemas.DiscoverMediaSource": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/otvdiscover/__init__.py"
+      ]
+    },
     "app.schemas.DiscoverSourceEventData": {
-      "file_count": 6,
+      "file_count": 7,
       "files": [
         "plugins.v2/imdbsource/__init__.py",
         "plugins.v2/iqiyidiscover/__init__.py",
         "plugins.v2/tvdbdiscover/__init__.py",
         "plugins.v3/imdbsource/__init__.py",
         "plugins.v3/iqiyidiscover/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py"
       ]
     },
@@ -6078,12 +6588,13 @@
       ]
     },
     "app.schemas.RecommendSourceEventData": {
-      "file_count": 4,
+      "file_count": 5,
       "files": [
         "plugins.v2/fullscreenposterwall/__init__.py",
         "plugins.v2/imdbsource/__init__.py",
         "plugins.v3/fullscreenposterwall/__init__.py",
-        "plugins.v3/imdbsource/__init__.py"
+        "plugins.v3/imdbsource/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py"
       ]
     },
     "app.schemas.RefreshMediaItem": {
@@ -6093,13 +6604,16 @@
       ]
     },
     "app.schemas.Response": {
-      "file_count": 5,
+      "file_count": 8,
       "files": [
         "plugins.v2/lexiannot/__init__.py",
         "plugins.v3/chatgpt/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/iqiyidiscover/__init__.py",
         "plugins.v3/libraryintegrity/__init__.py",
-        "plugins.v3/subtitleassistant/api/router.py"
+        "plugins.v3/otvdiscover/__init__.py",
+        "plugins.v3/subtitleassistant/api/router.py",
+        "plugins.v3/watchedcleanup/__init__.py"
       ]
     },
     "app.schemas.ServiceInfo": {
@@ -6157,7 +6671,7 @@
       ]
     },
     "app.schemas.TransferInfo": {
-      "file_count": 9,
+      "file_count": 10,
       "files": [
         "plugins.v2/autosports/__init__.py",
         "plugins.v2/blurayremux/__init__.py",
@@ -6167,7 +6681,8 @@
         "plugins.v2/mediaserverrefresh/__init__.py",
         "plugins.v2/playletcategory/__init__.py",
         "plugins.v3/autosports/monitor/__init__.py",
-        "plugins.v3/autosubv2/__init__.py"
+        "plugins.v3/autosubv2/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py"
       ]
     },
     "app.schemas.TransferInterceptEventData": {
@@ -6232,8 +6747,9 @@
       ]
     },
     "app.schemas.file.FileURI": {
-      "file_count": 1,
+      "file_count": 2,
       "files": [
+        "plugins.v3/mediadownloadfolder/__init__.py",
         "plugins.v3/mediadownloadfolder/paths.py"
       ]
     },
@@ -6249,40 +6765,69 @@
         "plugins.v2/updatewechatip/__init__.py"
       ]
     },
-    "app.schemas.message.NotificationBlock": {
+    "app.schemas.message.PluginNotificationSample": {
       "file_count": 1,
       "files": [
-        "plugins.v3/autosignin/notification.py"
+        "plugins.v3/subtitleagentbridge/__init__.py"
       ]
     },
-    "app.schemas.message.NotificationContent": {
+    "app.schemas.message.PluginNotificationType": {
       "file_count": 1,
       "files": [
-        "plugins.v3/autosignin/notification.py"
+        "plugins.v3/subtitleagentbridge/__init__.py"
       ]
     },
     "app.schemas.notification.ChannelCapability": {
-      "file_count": 1,
+      "file_count": 2,
       "files": [
-        "plugins.v2/updatewechatip/__init__.py"
+        "plugins.v2/updatewechatip/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py"
       ]
     },
     "app.schemas.notification.ChannelCapabilityManager": {
-      "file_count": 1,
+      "file_count": 2,
       "files": [
-        "plugins.v2/updatewechatip/__init__.py"
+        "plugins.v2/updatewechatip/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py"
       ]
     },
     "app.schemas.query.DownloadHistoryFilter": {
-      "file_count": 1,
+      "file_count": 2,
       "files": [
-        "plugins.v3/torrentblacklist/api.py"
+        "plugins.v3/torrentblacklist/api.py",
+        "plugins.v3/watchedcleanup/moviepilot.py"
       ]
     },
     "app.schemas.query.QueryPageRequest": {
+      "file_count": 2,
+      "files": [
+        "plugins.v3/torrentblacklist/api.py",
+        "plugins.v3/watchedcleanup/moviepilot.py"
+      ]
+    },
+    "app.schemas.query.SubscriptionFilter": {
       "file_count": 1,
       "files": [
-        "plugins.v3/torrentblacklist/api.py"
+        "plugins.v3/watchedcleanup/moviepilot.py"
+      ]
+    },
+    "app.schemas.query.SubscriptionHistoryFilter": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/watchedcleanup/moviepilot.py"
+      ]
+    },
+    "app.schemas.query.TransferHistoryFilter": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/watchedcleanup/moviepilot.py"
+      ]
+    },
+    "app.schemas.response.Response": {
+      "file_count": 2,
+      "files": [
+        "plugins.v3/multiratingsrecommend/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py"
       ]
     },
     "app.schemas.system.TransferDirectoryConf": {
@@ -6305,7 +6850,7 @@
       ]
     },
     "app.schemas.types.ChainEventType": {
-      "file_count": 24,
+      "file_count": 25,
       "files": [
         "plugins.v2/agenttokens/__init__.py",
         "plugins.v2/airecognizerenhancer/__init__.py",
@@ -6327,14 +6872,21 @@
         "plugins.v3/lunatvsource/__init__.py",
         "plugins.v3/mediadownloadfolder/__init__.py",
         "plugins.v3/mediainforenameenhancer/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
         "plugins.v3/subtitleassistant/plugin/runtime.py",
         "plugins.v3/torrentblacklist/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py"
       ]
     },
+    "app.schemas.types.ContentType": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/cloudarchivetransfer/__init__.py"
+      ]
+    },
     "app.schemas.types.EventType": {
-      "file_count": 87,
+      "file_count": 93,
       "files": [
         "plugins.v2/agenttokens/__init__.py",
         "plugins.v2/autoauction/__init__.py",
@@ -6381,10 +6933,12 @@
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/chatgpt/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/imdbsource/__init__.py",
@@ -6399,11 +6953,15 @@
         "plugins.v3/scrapefileclean/__init__.py",
         "plugins.v3/seedstats/__init__.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/subtitleassistant/__init__.py",
         "plugins.v3/subtitleassistant/event/publication.py",
         "plugins.v3/tunnelyield/__init__.py",
         "plugins.v3/tvfirstwatch/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/wecomipguard/__init__.py",
         "plugins.v3/wpushmsg/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py",
         "plugins/apprisemsg/__init__.py",
         "plugins/barkmsg/__init__.py",
         "plugins/cloudflarespeedtest/__init__.py",
@@ -6435,11 +6993,12 @@
       ]
     },
     "app.schemas.types.MediaSource": {
-      "file_count": 23,
+      "file_count": 27,
       "files": [
         "plugins.v3/autosports/recognition/__init__.py",
         "plugins.v3/autosports/search/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/courseorganizer/providers.py",
         "plugins.v3/doubansync/__init__.py",
@@ -6453,17 +7012,20 @@
         "plugins.v3/mediadirwatcher/__init__.py",
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/mediaservernotifyplus/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/musiclibrarymanager/service.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/rsssubscribe/__init__.py",
         "plugins.v3/shortcutmodified/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py"
       ]
     },
     "app.schemas.types.MediaType": {
-      "file_count": 43,
+      "file_count": 50,
       "files": [
         "plugins.v2/airecognizerenhancer/__init__.py",
         "plugins.v2/autosports/__init__.py",
@@ -6487,6 +7049,7 @@
         "plugins.v3/autosports/recognition/__init__.py",
         "plugins.v3/autosubtitle/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
@@ -6499,15 +7062,21 @@
         "plugins.v3/mediadownloadfolder/__init__.py",
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/mediaservernotifyplus/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/musiclibrarymanager/service.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/rsssubscribe/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/subtitleassistant/attribution/matching.py",
         "plugins.v3/subtitleassistant/target/projection.py",
         "plugins.v3/traktcleaner/__init__.py",
-        "plugins.v3/tvfirstwatch/__init__.py"
+        "plugins.v3/tvfirstwatch/__init__.py",
+        "plugins.v3/watchedcleanup/moviepilot.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.schemas.types.MessageChannel": {
@@ -6522,12 +7091,13 @@
       ]
     },
     "app.schemas.types.MessageType": {
-      "file_count": 14,
+      "file_count": 20,
       "files": [
         "plugins.v3/autosignin/__init__.py",
         "plugins.v3/autosports/monitor/__init__.py",
         "plugins.v3/autosports/search/__init__.py",
         "plugins.v3/certmanager/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/libraryintegrity/__init__.py",
         "plugins.v3/mediaoverviewenhancer/__init__.py",
         "plugins.v3/mediaservernotifyplus/__init__.py",
@@ -6535,18 +7105,32 @@
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/scrapefileclean/__init__.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/trackereditor/__init__.py",
         "plugins.v3/traktcleaner/__init__.py",
-        "plugins.v3/tunnelyield/__init__.py"
+        "plugins.v3/tunnelyield/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/watchedcleanup/platform.py",
+        "plugins.v3/wecomipguard/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py"
+      ]
+    },
+    "app.schemas.types.ModuleType": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/updatewechatip/__init__.py"
       ]
     },
     "app.schemas.types.NotificationChannel": {
-      "file_count": 4,
+      "file_count": 7,
       "files": [
         "plugins.v2/updatewechatip/__init__.py",
         "plugins.v3/emosupload/__init__.py",
         "plugins.v3/napcatmsg/__init__.py",
-        "plugins.v3/qbuploadlimiter/__init__.py"
+        "plugins.v3/qbuploadlimiter/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/wecomipguard/__init__.py"
       ]
     },
     "app.schemas.types.NotificationType": {
@@ -6599,7 +7183,7 @@
       ]
     },
     "app.schemas.types.SystemConfigKey": {
-      "file_count": 12,
+      "file_count": 14,
       "files": [
         "plugins.v2/airecognizerenhancer/__init__.py",
         "plugins.v2/autosports/__init__.py",
@@ -6609,9 +7193,11 @@
         "plugins.v3/autosports/search/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/doubansync/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/mediadownloadfolder/__init__.py",
         "plugins.v3/rsssubscribe/__init__.py",
         "plugins.v3/subtitleassistant/source/moviepilot.py",
+        "plugins.v3/watchedcleanup/moviepilot.py",
         "plugins/cleaninvalidplugin/__init__.py"
       ]
     },
@@ -6623,10 +7209,23 @@
         "plugins/downloadingmsg/__init__.py"
       ]
     },
+    "app.schemas.workflow.ActionExecution": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/multiratingsrecommend/__init__.py"
+      ]
+    },
     "app.sdk.browser.launch_browser_context": {
       "file_count": 1,
       "files": [
         "plugins.v3/maoyanrank/__init__.py"
+      ]
+    },
+    "app.sdk.cache.MemoryBackend": {
+      "file_count": 2,
+      "files": [
+        "plugins.v3/specialepisodeorder/client.py",
+        "plugins.v3/specialepisodeorder/repair.py"
       ]
     },
     "app.sdk.cache.TTLCache": {
@@ -6636,12 +7235,19 @@
       ]
     },
     "app.sdk.cache.cached": {
-      "file_count": 4,
+      "file_count": 5,
       "files": [
         "plugins.v3/imdbsource/imdbapi.py",
         "plugins.v3/imdbsource/imdbhelper.py",
         "plugins.v3/imdbsource/officialapi.py",
-        "plugins.v3/mediaservermsg/__init__.py"
+        "plugins.v3/mediaservermsg/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py"
+      ]
+    },
+    "app.sdk.channel.Message": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/cloudarchivetransfer/__init__.py"
       ]
     },
     "app.sdk.classification.classify_media": {
@@ -6651,7 +7257,7 @@
       ]
     },
     "app.sdk.config.settings": {
-      "file_count": 61,
+      "file_count": 73,
       "files": [
         "plugins.v3/autoclean/__init__.py",
         "plugins.v3/autosignin/__init__.py",
@@ -6664,10 +7270,12 @@
         "plugins.v3/autosignin/sites/hdchina.py",
         "plugins.v3/autosignin/sites/hdsky.py",
         "plugins.v3/autosignin/sites/mteam.py",
+        "plugins.v3/autosignin/sites/nexusattendance.py",
         "plugins.v3/autosignin/sites/nexushd.py",
         "plugins.v3/autosignin/sites/opencd.py",
         "plugins.v3/autosignin/sites/ptzone.py",
         "plugins.v3/autosignin/sites/rousipro.py",
+        "plugins.v3/autosignin/sites/sunnypt.py",
         "plugins.v3/autosignin/sites/tjupt.py",
         "plugins.v3/autosignin/sites/ttg.py",
         "plugins.v3/autosignin/sites/u2.py",
@@ -6681,12 +7289,15 @@
         "plugins.v3/autosubv2/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/brushflow/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/providers.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
+        "plugins.v3/episodefill/sources.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/fullscreenposterwall/__init__.py",
@@ -6702,6 +7313,7 @@
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/moviepilotupdatenotify/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
@@ -6710,14 +7322,27 @@
         "plugins.v3/siteuserdetail/__init__.py",
         "plugins.v3/siteuserdetail/adapters/base.py",
         "plugins.v3/siteuserdetail/adapters/mteam.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
+        "plugins.v3/specialepisodeorder/client.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/traktcleaner/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py",
-        "plugins.v3/tvfirstwatch/__init__.py"
+        "plugins.v3/tvfirstwatch/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/watchedcleanup/platform.py",
+        "plugins.v3/wecomipguard/__init__.py"
+      ]
+    },
+    "app.sdk.database.plugin_declarative_base": {
+      "file_count": 2,
+      "files": [
+        "plugins.v3/multiratingsrecommend/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py"
       ]
     },
     "app.sdk.events.Event": {
-      "file_count": 30,
+      "file_count": 35,
       "files": [
         "plugins.v3/autosignin/__init__.py",
         "plugins.v3/autosubv2/__init__.py",
@@ -6740,30 +7365,37 @@
         "plugins.v3/mediaservernotifyplus/__init__.py",
         "plugins.v3/napcatmsg/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/seedstats/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/torrentblacklist/__init__.py",
         "plugins.v3/tunnelyield/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py",
-        "plugins.v3/wpushmsg/__init__.py"
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/wecomipguard/__init__.py",
+        "plugins.v3/wpushmsg/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py"
       ]
     },
     "app.sdk.events.eventmanager": {
-      "file_count": 35,
+      "file_count": 42,
       "files": [
         "plugins.v3/autoclean/__init__.py",
         "plugins.v3/autosignin/__init__.py",
         "plugins.v3/autosubv2/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/brushflow/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/fullscreenposterwall/__init__.py",
@@ -6778,21 +7410,26 @@
         "plugins.v3/mediaservernotifyplus/__init__.py",
         "plugins.v3/napcatmsg/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/scrapefileclean/__init__.py",
         "plugins.v3/seedstats/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/torrentblacklist/__init__.py",
         "plugins.v3/tunnelyield/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py",
         "plugins.v3/tvfirstwatch/__init__.py",
-        "plugins.v3/wpushmsg/__init__.py"
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/wecomipguard/__init__.py",
+        "plugins.v3/wpushmsg/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py"
       ]
     },
     "app.sdk.logging.logger": {
-      "file_count": 86,
+      "file_count": 101,
       "files": [
         "plugins.v3/animeupscale/__init__.py",
         "plugins.v3/autoclean/__init__.py",
@@ -6809,11 +7446,13 @@
         "plugins.v3/autosignin/sites/hdcity.py",
         "plugins.v3/autosignin/sites/hdsky.py",
         "plugins.v3/autosignin/sites/hdupt.py",
+        "plugins.v3/autosignin/sites/nexusattendance.py",
         "plugins.v3/autosignin/sites/nexushd.py",
         "plugins.v3/autosignin/sites/opencd.py",
         "plugins.v3/autosignin/sites/pterclub.py",
         "plugins.v3/autosignin/sites/pttime.py",
         "plugins.v3/autosignin/sites/rousipro.py",
+        "plugins.v3/autosignin/sites/sunnypt.py",
         "plugins.v3/autosignin/sites/tjupt.py",
         "plugins.v3/autosignin/sites/ttg.py",
         "plugins.v3/autosignin/sites/u2.py",
@@ -6826,12 +7465,14 @@
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/certmanager/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/hdbluesignin/__init__.py",
@@ -6858,9 +7499,11 @@
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/mediaservernotifyplus/__init__.py",
         "plugins.v3/moviepilotupdatenotify/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/musiclibrarymanager/service.py",
         "plugins.v3/napcatmsg/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
@@ -6873,13 +7516,22 @@
         "plugins.v3/siteuserdetail/adapters/base.py",
         "plugins.v3/siteuserdetail/adapters/mteam.py",
         "plugins.v3/siteuserdetail/adapters/nexusphp.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
+        "plugins.v3/specialepisodeorder/client.py",
+        "plugins.v3/specialepisodeorder/repair.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/trackereditor/__init__.py",
         "plugins.v3/traktcleaner/__init__.py",
         "plugins.v3/tunnelyield/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py",
         "plugins.v3/tvfirstwatch/__init__.py",
-        "plugins.v3/wpushmsg/__init__.py"
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/watchedcleanup/platform.py",
+        "plugins.v3/wecomipguard/__init__.py",
+        "plugins.v3/wpushmsg/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.sdk.media.Context": {
@@ -6895,7 +7547,7 @@
       ]
     },
     "app.sdk.media.MediaInfo": {
-      "file_count": 19,
+      "file_count": 22,
       "files": [
         "plugins.v3/autosports/monitor/__init__.py",
         "plugins.v3/autosports/recognition/__init__.py",
@@ -6904,6 +7556,7 @@
         "plugins.v3/autosubv2/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/brushflow/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/fullscreenposterwall/__init__.py",
         "plugins.v3/imdbsource/__init__.py",
@@ -6912,6 +7565,8 @@
         "plugins.v3/maoyanrank/__init__.py",
         "plugins.v3/mediadownloadfolder/paths.py",
         "plugins.v3/mediaservermsg/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/rsssubscribe/__init__.py",
         "plugins.v3/shortcutmodified/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
@@ -6932,7 +7587,7 @@
       ]
     },
     "app.sdk.media.MetaInfo": {
-      "file_count": 19,
+      "file_count": 21,
       "files": [
         "plugins.v3/autosports/search/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
@@ -6945,10 +7600,12 @@
         "plugins.v3/iqiyidiscover/__init__.py",
         "plugins.v3/libraryintegrity/emby.py",
         "plugins.v3/libraryintegrity/local.py",
+        "plugins.v3/libraryscraper/__init__.py",
         "plugins.v3/lunatvsource/__init__.py",
         "plugins.v3/maoyanrank/__init__.py",
         "plugins.v3/mediadownloadfolder/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/rsssubscribe/__init__.py",
         "plugins.v3/shortcutmodified/__init__.py",
         "plugins.v3/traktcleaner/__init__.py",
@@ -6981,8 +7638,9 @@
       ]
     },
     "app.sdk.media.MusicInfo": {
-      "file_count": 1,
+      "file_count": 2,
       "files": [
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/musiclibrarymanager/service.py"
       ]
     },
@@ -7006,19 +7664,21 @@
       ]
     },
     "app.sdk.media.build_media_key": {
-      "file_count": 2,
+      "file_count": 3,
       "files": [
         "plugins.v3/bangumicoll/__init__.py",
-        "plugins.v3/episodegroupmeta/__init__.py"
+        "plugins.v3/episodegroupmeta/__init__.py",
+        "plugins.v3/libraryscraper/__init__.py"
       ]
     },
     "app.sdk.media.normalize_media_source": {
-      "file_count": 6,
+      "file_count": 7,
       "files": [
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/maoyanrank/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
         "plugins.v3/rsssubscribe/__init__.py"
       ]
@@ -7030,7 +7690,7 @@
       ]
     },
     "app.sdk.media.resolve_media_identity": {
-      "file_count": 11,
+      "file_count": 13,
       "files": [
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
@@ -7041,20 +7701,23 @@
         "plugins.v3/maoyanrank/__init__.py",
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/mediaservernotifyplus/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
-        "plugins.v3/rsssubscribe/__init__.py"
+        "plugins.v3/rsssubscribe/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py"
       ]
     },
     "app.sdk.network.AsyncRequestUtils": {
-      "file_count": 3,
+      "file_count": 4,
       "files": [
         "plugins.v3/imdbsource/imdbapi.py",
         "plugins.v3/imdbsource/imdbhelper.py",
-        "plugins.v3/imdbsource/officialapi.py"
+        "plugins.v3/imdbsource/officialapi.py",
+        "plugins.v3/multiratingsrecommend/__init__.py"
       ]
     },
     "app.sdk.network.RequestUtils": {
-      "file_count": 42,
+      "file_count": 50,
       "files": [
         "plugins.v3/animeupscale/__init__.py",
         "plugins.v3/autosignin/__init__.py",
@@ -7067,10 +7730,12 @@
         "plugins.v3/autosignin/sites/hdchina.py",
         "plugins.v3/autosignin/sites/hdsky.py",
         "plugins.v3/autosignin/sites/mteam.py",
+        "plugins.v3/autosignin/sites/nexusattendance.py",
         "plugins.v3/autosignin/sites/nexushd.py",
         "plugins.v3/autosignin/sites/opencd.py",
         "plugins.v3/autosignin/sites/ptzone.py",
         "plugins.v3/autosignin/sites/rousipro.py",
+        "plugins.v3/autosignin/sites/sunnypt.py",
         "plugins.v3/autosignin/sites/tjupt.py",
         "plugins.v3/autosignin/sites/ttg.py",
         "plugins.v3/autosignin/sites/u2.py",
@@ -7080,7 +7745,10 @@
         "plugins.v3/autosports/search/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/brushflow/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
+        "plugins.v3/episodefill/library.py",
+        "plugins.v3/episodefill/sources.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/fullscreenposterwall/__init__.py",
         "plugins.v3/historytov2/__init__.py",
@@ -7092,11 +7760,14 @@
         "plugins.v3/mediaoverviewenhancer/enhancer.py",
         "plugins.v3/moviepilotupdatenotify/__init__.py",
         "plugins.v3/napcatmsg/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/simplemoviecalendar/calendar.py",
         "plugins.v3/siteuserdetail/adapters/base.py",
         "plugins.v3/siteuserdetail/adapters/mteam.py",
+        "plugins.v3/specialepisodeorder/client.py",
         "plugins.v3/tvdbdiscover/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
         "plugins.v3/wpushmsg/__init__.py"
       ]
     },
@@ -7116,10 +7787,9 @@
       ]
     },
     "app.sdk.network.SitesHelper": {
-      "file_count": 9,
+      "file_count": 8,
       "files": [
         "plugins.v3/autosignin/__init__.py",
-        "plugins.v3/autosports/__init__.py",
         "plugins.v3/autosports/search/__init__.py",
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
@@ -7136,6 +7806,42 @@
         "plugins.v3/mediaservernotifyplus/__init__.py"
       ]
     },
+    "app.sdk.notification.NotificationBlock": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/autosignin/notification.py"
+      ]
+    },
+    "app.sdk.notification.NotificationContent": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/autosignin/notification.py"
+      ]
+    },
+    "app.sdk.notification.NotificationField": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/autosignin/notification.py"
+      ]
+    },
+    "app.sdk.notification.PluginNotificationSample": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/autosignin/notification.py"
+      ]
+    },
+    "app.sdk.notification.PluginNotificationType": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/autosignin/notification.py"
+      ]
+    },
+    "app.sdk.plugin.ModuleManager": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/specialepisodeorder/__init__.py"
+      ]
+    },
     "app.sdk.plugin.PluginManager": {
       "file_count": 1,
       "files": [
@@ -7143,30 +7849,40 @@
       ]
     },
     "app.sdk.plugin._PluginBase": {
-      "file_count": 22,
+      "file_count": 32,
       "files": [
         "plugins.v3/autosignin/__init__.py",
         "plugins.v3/certmanager/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/fullscreenposterwall/__init__.py",
         "plugins.v3/libraryintegrity/__init__.py",
         "plugins.v3/mediadownloadfolder/__init__.py",
         "plugins.v3/mediaoverviewenhancer/__init__.py",
         "plugins.v3/mediaservernotifyplus/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/musiclibrarymanager/__init__.py",
         "plugins.v3/napcatmsg/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
         "plugins.v3/scrapefileclean/__init__.py",
         "plugins.v3/seedstats/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
         "plugins.v3/siteuserdetail/__init__.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/torrentblacklist/__init__.py",
         "plugins.v3/trackereditor/__init__.py",
         "plugins.v3/traktcleaner/__init__.py",
-        "plugins.v3/tunnelyield/__init__.py"
+        "plugins.v3/tunnelyield/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/watchedcleanup/platform.py",
+        "plugins.v3/wecomipguard/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py"
       ]
     },
     "app.sdk.plugin.manager.PluginManager": {
@@ -7176,9 +7892,10 @@
       ]
     },
     "app.sdk.queries": {
-      "file_count": 1,
+      "file_count": 2,
       "files": [
-        "plugins.v3/libraryintegrity/__init__.py"
+        "plugins.v3/libraryintegrity/__init__.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.sdk.queries.MAX_QUERY_PAGE_SIZE": {
@@ -7194,23 +7911,27 @@
       ]
     },
     "app.sdk.scheduler": {
-      "file_count": 3,
+      "file_count": 5,
       "files": [
         "plugins.v3/libraryintegrity/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
-        "plugins.v3/tunnelyield/__init__.py"
+        "plugins.v3/specialepisodeorder/__init__.py",
+        "plugins.v3/tunnelyield/__init__.py",
+        "plugins.v3/watchedcleanup/platform.py"
       ]
     },
     "app.sdk.scheduler.add_plugin_once_job": {
-      "file_count": 2,
+      "file_count": 3,
       "files": [
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/seedstats/__init__.py",
         "plugins.v3/traktcleaner/__init__.py"
       ]
     },
     "app.sdk.scheduler.remove_plugin_once_job": {
-      "file_count": 2,
+      "file_count": 3,
       "files": [
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/seedstats/__init__.py",
         "plugins.v3/traktcleaner/__init__.py"
       ]
@@ -7224,7 +7945,7 @@
       ]
     },
     "app.sdk.services.DownloaderHelper": {
-      "file_count": 12,
+      "file_count": 13,
       "files": [
         "plugins.v3/autosports/__init__.py",
         "plugins.v3/autosports/search/__init__.py",
@@ -7237,11 +7958,12 @@
         "plugins.v3/qbuploadlimiter/__init__.py",
         "plugins.v3/seedstats/__init__.py",
         "plugins.v3/siteuserdetail/__init__.py",
-        "plugins.v3/tunnelyield/__init__.py"
+        "plugins.v3/tunnelyield/__init__.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.sdk.services.MediaServerHelper": {
-      "file_count": 9,
+      "file_count": 10,
       "files": [
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/libraryintegrity/__init__.py",
@@ -7251,7 +7973,8 @@
         "plugins.v3/mediaservernotifyplus/__init__.py",
         "plugins.v3/musiclibrarymanager/service.py",
         "plugins.v3/personmeta/__init__.py",
-        "plugins.v3/tunnelyield/__init__.py"
+        "plugins.v3/tunnelyield/__init__.py",
+        "plugins.v3/watchedcleanup/platform.py"
       ]
     },
     "app.sdk.services.MusicMediaServerHelper": {
@@ -7261,11 +7984,20 @@
       ]
     },
     "app.sdk.services.ServiceConfigHelper": {
-      "file_count": 3,
+      "file_count": 4,
       "files": [
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/emosupload/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py"
+      ]
+    },
+    "app.sdk.services.StorageHelper": {
+      "file_count": 3,
+      "files": [
+        "plugins.v3/cloudarchivetransfer/__init__.py",
+        "plugins.v3/mediadownloadfolder/paths.py",
+        "plugins.v3/subtitleagentbridge/__init__.py"
       ]
     },
     "app.sdk.services.SystemHelper": {
@@ -7282,12 +8014,11 @@
       ]
     },
     "app.sdk.utilities.StringUtils": {
-      "file_count": 32,
+      "file_count": 30,
       "files": [
         "plugins.v3/autosignin/__init__.py",
         "plugins.v3/autosignin/sites/52pt.py",
         "plugins.v3/autosignin/sites/__init__.py",
-        "plugins.v3/autosignin/sites/agsvpt.py",
         "plugins.v3/autosignin/sites/btschool.py",
         "plugins.v3/autosignin/sites/chdbits.py",
         "plugins.v3/autosignin/sites/haidan.py",
@@ -7300,7 +8031,6 @@
         "plugins.v3/autosignin/sites/mteam.py",
         "plugins.v3/autosignin/sites/nexushd.py",
         "plugins.v3/autosignin/sites/opencd.py",
-        "plugins.v3/autosignin/sites/pterclub.py",
         "plugins.v3/autosignin/sites/pttime.py",
         "plugins.v3/autosignin/sites/rousipro.py",
         "plugins.v3/autosignin/sites/tjupt.py",
@@ -7335,8 +8065,10 @@
       ]
     },
     "app.sdk.utilities.convert": {
-      "file_count": 2,
+      "file_count": 4,
       "files": [
+        "plugins.v3/episodefill/metadata.py",
+        "plugins.v3/episodefill/sources.py",
         "plugins.v3/imdbsource/imdbhelper.py",
         "plugins.v3/personmeta/__init__.py"
       ]
@@ -7389,7 +8121,7 @@
       ]
     },
     "app.utils.http.RequestUtils": {
-      "file_count": 63,
+      "file_count": 64,
       "files": [
         "plugins.v2/animeupscale/__init__.py",
         "plugins.v2/autoauction/__init__.py",
@@ -7406,6 +8138,7 @@
         "plugins.v2/autosignin/sites/opencd.py",
         "plugins.v2/autosignin/sites/ptzone.py",
         "plugins.v2/autosignin/sites/rousipro.py",
+        "plugins.v2/autosignin/sites/sunnypt.py",
         "plugins.v2/autosignin/sites/tjupt.py",
         "plugins.v2/autosignin/sites/ttg.py",
         "plugins.v2/autosignin/sites/u2.py",
@@ -7565,22 +8298,32 @@
         "plugins.v2/mediaservermsg/__init__.py",
         "plugins.v2/mediaservernotifyplus/__init__.py"
       ]
+    },
+    "app.workflow.actions.fetch_medias.FetchMediasAction": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/multiratingsrecommend/__init__.py"
+      ]
     }
   },
   "hooks": {
     "get_actions": {
-      "file_count": 0,
-      "files": []
+      "file_count": 1,
+      "files": [
+        "plugins.v3/multiratingsrecommend/__init__.py"
+      ]
     },
     "get_agent_tools": {
-      "file_count": 2,
+      "file_count": 4,
       "files": [
         "plugins.v2/lexiannot/__init__.py",
-        "plugins.v3/libraryintegrity/__init__.py"
+        "plugins.v3/libraryintegrity/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py"
       ]
     },
     "get_api": {
-      "file_count": 157,
+      "file_count": 167,
       "files": [
         "plugins.v2/agenttokens/__init__.py",
         "plugins.v2/airecognizerenhancer/__init__.py",
@@ -7663,12 +8406,14 @@
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/certmanager/__init__.py",
         "plugins.v3/chatgpt/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/fullscreenposterwall/__init__.py",
@@ -7688,9 +8433,11 @@
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/mediaservernotifyplus/core.py",
         "plugins.v3/moviepilotupdatenotify/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/musiclibrarymanager/__init__.py",
         "plugins.v3/napcatmsg/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
@@ -7700,7 +8447,9 @@
         "plugins.v3/shortcutmodified/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
         "plugins.v3/siteuserdetail/__init__.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/subtitleassistant/__init__.py",
         "plugins.v3/subtitleassistant/plugin/runtime.py",
         "plugins.v3/torrentblacklist/__init__.py",
@@ -7709,7 +8458,11 @@
         "plugins.v3/tunnelyield/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py",
         "plugins.v3/tvfirstwatch/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/watchedcleanup/__init__.py",
+        "plugins.v3/wecomipguard/__init__.py",
         "plugins.v3/wpushmsg/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py",
         "plugins/apprisemsg/__init__.py",
         "plugins/barkmsg/__init__.py",
         "plugins/categoryeditor/__init__.py",
@@ -7746,7 +8499,7 @@
       "files": []
     },
     "get_command": {
-      "file_count": 151,
+      "file_count": 159,
       "files": [
         "plugins.v2/agenttokens/__init__.py",
         "plugins.v2/airecognizerenhancer/__init__.py",
@@ -7825,6 +8578,7 @@
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/certmanager/__init__.py",
         "plugins.v3/chatgpt/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
@@ -7849,9 +8603,11 @@
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/mediaservernotifyplus/core.py",
         "plugins.v3/moviepilotupdatenotify/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/musiclibrarymanager/__init__.py",
         "plugins.v3/napcatmsg/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
@@ -7862,6 +8618,7 @@
         "plugins.v3/simplemoviecalendar/__init__.py",
         "plugins.v3/siteuserdetail/__init__.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/subtitleassistant/__init__.py",
         "plugins.v3/subtitleassistant/plugin/runtime.py",
         "plugins.v3/trackereditor/__init__.py",
@@ -7869,7 +8626,11 @@
         "plugins.v3/tunnelyield/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py",
         "plugins.v3/tvfirstwatch/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/watchedcleanup/__init__.py",
+        "plugins.v3/wecomipguard/__init__.py",
         "plugins.v3/wpushmsg/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py",
         "plugins/apprisemsg/__init__.py",
         "plugins/barkmsg/__init__.py",
         "plugins/categoryeditor/__init__.py",
@@ -7902,7 +8663,7 @@
       ]
     },
     "get_dashboard": {
-      "file_count": 18,
+      "file_count": 21,
       "files": [
         "plugins.v2/agenttokens/__init__.py",
         "plugins.v2/brushflow/__init__.py",
@@ -7917,15 +8678,18 @@
         "plugins.v3/certmanager/__init__.py",
         "plugins.v3/fullscreenposterwall/__init__.py",
         "plugins.v3/imdbsource/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/seedstats/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
+        "plugins.v3/watchedcleanup/__init__.py",
         "plugins/dailyword/__init__.py",
         "plugins/mpserverstatus/__init__.py",
         "plugins/trendingshow/__init__.py"
       ]
     },
     "get_form": {
-      "file_count": 157,
+      "file_count": 167,
       "files": [
         "plugins.v2/agenttokens/__init__.py",
         "plugins.v2/airecognizerenhancer/__init__.py",
@@ -8008,12 +8772,14 @@
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/certmanager/__init__.py",
         "plugins.v3/chatgpt/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/fullscreenposterwall/__init__.py",
@@ -8033,9 +8799,11 @@
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/mediaservernotifyplus/core.py",
         "plugins.v3/moviepilotupdatenotify/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/musiclibrarymanager/__init__.py",
         "plugins.v3/napcatmsg/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
@@ -8045,7 +8813,9 @@
         "plugins.v3/shortcutmodified/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
         "plugins.v3/siteuserdetail/__init__.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/subtitleassistant/__init__.py",
         "plugins.v3/subtitleassistant/plugin/runtime.py",
         "plugins.v3/torrentblacklist/__init__.py",
@@ -8054,7 +8824,11 @@
         "plugins.v3/tunnelyield/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py",
         "plugins.v3/tvfirstwatch/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/watchedcleanup/__init__.py",
+        "plugins.v3/wecomipguard/__init__.py",
         "plugins.v3/wpushmsg/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py",
         "plugins/apprisemsg/__init__.py",
         "plugins/barkmsg/__init__.py",
         "plugins/categoryeditor/__init__.py",
@@ -8087,7 +8861,7 @@
       ]
     },
     "get_module": {
-      "file_count": 11,
+      "file_count": 14,
       "files": [
         "plugins.v2/autosports/__init__.py",
         "plugins.v2/blurayremux/__init__.py",
@@ -8098,12 +8872,15 @@
         "plugins.v3/imdbsource/__init__.py",
         "plugins.v3/iqiyidiscover/__init__.py",
         "plugins.v3/lunatvsource/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/napcatmsg/__init__.py",
-        "plugins.v3/simplemoviecalendar/__init__.py"
+        "plugins.v3/otvdiscover/__init__.py",
+        "plugins.v3/simplemoviecalendar/__init__.py",
+        "plugins.v3/specialepisodeorder/__init__.py"
       ]
     },
     "get_page": {
-      "file_count": 157,
+      "file_count": 167,
       "files": [
         "plugins.v2/agenttokens/__init__.py",
         "plugins.v2/airecognizerenhancer/__init__.py",
@@ -8186,12 +8963,14 @@
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/certmanager/__init__.py",
         "plugins.v3/chatgpt/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/fullscreenposterwall/__init__.py",
@@ -8211,9 +8990,11 @@
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/mediaservernotifyplus/core.py",
         "plugins.v3/moviepilotupdatenotify/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/musiclibrarymanager/__init__.py",
         "plugins.v3/napcatmsg/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
@@ -8223,7 +9004,9 @@
         "plugins.v3/shortcutmodified/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
         "plugins.v3/siteuserdetail/__init__.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/subtitleassistant/__init__.py",
         "plugins.v3/subtitleassistant/plugin/runtime.py",
         "plugins.v3/torrentblacklist/__init__.py",
@@ -8232,7 +9015,11 @@
         "plugins.v3/tunnelyield/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py",
         "plugins.v3/tvfirstwatch/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/watchedcleanup/__init__.py",
+        "plugins.v3/wecomipguard/__init__.py",
         "plugins.v3/wpushmsg/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py",
         "plugins/apprisemsg/__init__.py",
         "plugins/barkmsg/__init__.py",
         "plugins/categoryeditor/__init__.py",
@@ -8265,7 +9052,7 @@
       ]
     },
     "get_render_mode": {
-      "file_count": 22,
+      "file_count": 23,
       "files": [
         "plugins.v2/agenttokens/__init__.py",
         "plugins.v2/airecognizerenhancer/__init__.py",
@@ -8288,11 +9075,12 @@
         "plugins.v3/musiclibrarymanager/__init__.py",
         "plugins.v3/subtitleassistant/__init__.py",
         "plugins.v3/subtitleassistant/plugin/runtime.py",
-        "plugins.v3/torrentblacklist/__init__.py"
+        "plugins.v3/torrentblacklist/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py"
       ]
     },
     "get_service": {
-      "file_count": 78,
+      "file_count": 86,
       "files": [
         "plugins.v2/autoauction/__init__.py",
         "plugins.v2/autoclean/__init__.py",
@@ -8339,10 +9127,12 @@
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/certmanager/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/hdbluesignin/core.py",
         "plugins.v3/hrblocker/__init__.py",
         "plugins.v3/imdbsource/__init__.py",
@@ -8355,6 +9145,7 @@
         "plugins.v3/moviepilotupdatenotify/__init__.py",
         "plugins.v3/musiclibrarymanager/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/rsssubscribe/__init__.py",
@@ -8362,10 +9153,15 @@
         "plugins.v3/simplemoviecalendar/__init__.py",
         "plugins.v3/siteuserdetail/__init__.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/trackereditor/__init__.py",
         "plugins.v3/traktcleaner/__init__.py",
         "plugins.v3/tunnelyield/__init__.py",
         "plugins.v3/tvfirstwatch/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/watchedcleanup/__init__.py",
+        "plugins.v3/wecomipguard/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py",
         "plugins/cloudflarespeedtest/__init__.py",
         "plugins/downloadingmsg/__init__.py",
         "plugins/ipdetect/__init__.py",
@@ -8379,7 +9175,7 @@
       "files": []
     },
     "get_state": {
-      "file_count": 159,
+      "file_count": 169,
       "files": [
         "plugins.v2/agenttokens/__init__.py",
         "plugins.v2/airecognizerenhancer/__init__.py",
@@ -8464,12 +9260,14 @@
         "plugins.v3/certmanager/__init__.py",
         "plugins.v3/chatgpt/__init__.py",
         "plugins.v3/chatgpt/openai.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/fullscreenposterwall/__init__.py",
@@ -8489,9 +9287,11 @@
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/mediaservernotifyplus/core.py",
         "plugins.v3/moviepilotupdatenotify/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/musiclibrarymanager/__init__.py",
         "plugins.v3/napcatmsg/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
@@ -8501,7 +9301,9 @@
         "plugins.v3/shortcutmodified/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
         "plugins.v3/siteuserdetail/__init__.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/subtitleassistant/__init__.py",
         "plugins.v3/subtitleassistant/plugin/runtime.py",
         "plugins.v3/torrentblacklist/__init__.py",
@@ -8510,7 +9312,11 @@
         "plugins.v3/tunnelyield/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py",
         "plugins.v3/tvfirstwatch/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/watchedcleanup/__init__.py",
+        "plugins.v3/wecomipguard/__init__.py",
         "plugins.v3/wpushmsg/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py",
         "plugins/apprisemsg/__init__.py",
         "plugins/barkmsg/__init__.py",
         "plugins/categoryeditor/__init__.py",
@@ -8543,7 +9349,7 @@
       ]
     },
     "init_plugin": {
-      "file_count": 156,
+      "file_count": 166,
       "files": [
         "plugins.v2/agenttokens/__init__.py",
         "plugins.v2/airecognizerenhancer/__init__.py",
@@ -8626,12 +9432,14 @@
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/certmanager/__init__.py",
         "plugins.v3/chatgpt/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/fullscreenposterwall/__init__.py",
@@ -8651,9 +9459,11 @@
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/mediaservernotifyplus/core.py",
         "plugins.v3/moviepilotupdatenotify/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/musiclibrarymanager/__init__.py",
         "plugins.v3/napcatmsg/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
@@ -8663,7 +9473,9 @@
         "plugins.v3/shortcutmodified/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
         "plugins.v3/siteuserdetail/__init__.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/subtitleassistant/__init__.py",
         "plugins.v3/torrentblacklist/__init__.py",
         "plugins.v3/trackereditor/__init__.py",
@@ -8671,7 +9483,11 @@
         "plugins.v3/tunnelyield/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py",
         "plugins.v3/tvfirstwatch/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/watchedcleanup/__init__.py",
+        "plugins.v3/wecomipguard/__init__.py",
         "plugins.v3/wpushmsg/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py",
         "plugins/apprisemsg/__init__.py",
         "plugins/barkmsg/__init__.py",
         "plugins/categoryeditor/__init__.py",
@@ -8704,7 +9520,7 @@
       ]
     },
     "stop_service": {
-      "file_count": 156,
+      "file_count": 166,
       "files": [
         "plugins.v2/agenttokens/__init__.py",
         "plugins.v2/airecognizerenhancer/__init__.py",
@@ -8787,12 +9603,14 @@
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/certmanager/__init__.py",
         "plugins.v3/chatgpt/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/fullscreenposterwall/__init__.py",
@@ -8812,9 +9630,11 @@
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/mediaservernotifyplus/core.py",
         "plugins.v3/moviepilotupdatenotify/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/musiclibrarymanager/__init__.py",
         "plugins.v3/napcatmsg/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
@@ -8824,7 +9644,9 @@
         "plugins.v3/shortcutmodified/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
         "plugins.v3/siteuserdetail/__init__.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/subtitleassistant/__init__.py",
         "plugins.v3/torrentblacklist/__init__.py",
         "plugins.v3/trackereditor/__init__.py",
@@ -8832,7 +9654,11 @@
         "plugins.v3/tunnelyield/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py",
         "plugins.v3/tvfirstwatch/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/watchedcleanup/__init__.py",
+        "plugins.v3/wecomipguard/__init__.py",
         "plugins.v3/wpushmsg/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py",
         "plugins/apprisemsg/__init__.py",
         "plugins/barkmsg/__init__.py",
         "plugins/categoryeditor/__init__.py",
@@ -8866,10 +9692,17 @@
     }
   },
   "imports": {
+    "app.adapters.external.cookiecloud": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/wecomipguard/__init__.py"
+      ]
+    },
     "app.adapters.external.ocr": {
-      "file_count": 2,
+      "file_count": 3,
       "files": [
         "plugins.v3/autosignin/sites/hdsky.py",
+        "plugins.v3/autosignin/sites/nexusattendance.py",
         "plugins.v3/autosignin/sites/opencd.py"
       ]
     },
@@ -8888,10 +9721,9 @@
       ]
     },
     "app.adapters.network.cloudflare": {
-      "file_count": 3,
+      "file_count": 2,
       "files": [
-        "plugins.v3/autosignin/__init__.py",
-        "plugins.v3/autosignin/sites/ptzone.py",
+        "plugins.v3/autosignin/result.py",
         "plugins.v3/siteuserdetail/adapters/base.py"
       ]
     },
@@ -8916,10 +9748,18 @@
       ]
     },
     "app.agent.tools.base": {
-      "file_count": 2,
+      "file_count": 4,
       "files": [
         "plugins.v2/lexiannot/agenttool.py",
-        "plugins.v3/libraryintegrity/agent.py"
+        "plugins.v3/libraryintegrity/agent.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py"
+      ]
+    },
+    "app.api.dependencies.auth": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/watchedcleanup/platform.py"
       ]
     },
     "app.api.deps": {
@@ -8949,12 +9789,19 @@
         "plugins.v3/brushflow/__init__.py"
       ]
     },
+    "app.application": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/watchedcleanup/moviepilot.py"
+      ]
+    },
     "app.application.directory": {
-      "file_count": 3,
+      "file_count": 4,
       "files": [
         "plugins.v2/courseorganizer/__init__.py",
         "plugins.v3/autosports/monitor/__init__.py",
-        "plugins.v3/lunatvsource/__init__.py"
+        "plugins.v3/lunatvsource/__init__.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.application.image": {
@@ -8970,9 +9817,28 @@
       ]
     },
     "app.application.messaging.plugin": {
+      "file_count": 2,
+      "files": [
+        "plugins.v2/updatewechatip/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py"
+      ]
+    },
+    "app.application.subscription.contract": {
       "file_count": 1,
       "files": [
-        "plugins.v2/updatewechatip/__init__.py"
+        "plugins.v3/watchedcleanup/moviepilot.py"
+      ]
+    },
+    "app.application.subscription.mutation": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/watchedcleanup/moviepilot.py"
+      ]
+    },
+    "app.application.subscription.priority": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/watchedcleanup/moviepilot.py"
       ]
     },
     "app.chain": {
@@ -8989,7 +9855,7 @@
       ]
     },
     "app.chain.download": {
-      "file_count": 20,
+      "file_count": 19,
       "files": [
         "plugins.v2/autosports/__init__.py",
         "plugins.v2/doubanrank/__init__.py",
@@ -8998,7 +9864,6 @@
         "plugins.v2/rsssubscribe/__init__.py",
         "plugins.v2/shortcutmodified/__init__.py",
         "plugins.v2/tvfirstwatch/__init__.py",
-        "plugins.v3/autosports/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
@@ -9014,7 +9879,7 @@
       ]
     },
     "app.chain.media": {
-      "file_count": 19,
+      "file_count": 20,
       "files": [
         "plugins.v2/airecognizerenhancer/__init__.py",
         "plugins.v2/autosports/__init__.py",
@@ -9024,16 +9889,17 @@
         "plugins.v2/lexiannot/__init__.py",
         "plugins.v2/libraryscraper/__init__.py",
         "plugins.v2/shortcutmodified/__init__.py",
-        "plugins.v3/autosports/__init__.py",
         "plugins.v3/courseorganizer/providers.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/lunatvsource/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/musiclibrarymanager/service.py",
         "plugins.v3/shortcutmodified/__init__.py",
         "plugins.v3/subtitleassistant/attribution/matching.py",
         "plugins.v3/subtitleassistant/target/projection.py",
+        "plugins.v3/watchedcleanup/moviepilot.py",
         "plugins/downloadingmsg/__init__.py"
       ]
     },
@@ -9054,10 +9920,11 @@
       ]
     },
     "app.chain.recommend": {
-      "file_count": 2,
+      "file_count": 3,
       "files": [
         "plugins.v2/fullscreenposterwall/__init__.py",
-        "plugins.v3/fullscreenposterwall/__init__.py"
+        "plugins.v3/fullscreenposterwall/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py"
       ]
     },
     "app.chain.scraping": {
@@ -9068,13 +9935,12 @@
       ]
     },
     "app.chain.search": {
-      "file_count": 13,
+      "file_count": 12,
       "files": [
         "plugins.v2/autosports/__init__.py",
         "plugins.v2/doubansync/__init__.py",
         "plugins.v2/hrblocker/__init__.py",
         "plugins.v2/shortcutmodified/__init__.py",
-        "plugins.v3/autosports/__init__.py",
         "plugins.v3/autosports/search/__init__.py",
         "plugins.v3/autosubtitle/__init__.py",
         "plugins.v3/doubansync/__init__.py",
@@ -9086,21 +9952,24 @@
       ]
     },
     "app.chain.site": {
-      "file_count": 2,
+      "file_count": 3,
       "files": [
+        "plugins.v2/iyuuautoseed/__init__.py",
         "plugins.v2/sitestatistic/__init__.py",
         "plugins/siterefresh/__init__.py"
       ]
     },
     "app.chain.storage": {
-      "file_count": 6,
+      "file_count": 8,
       "files": [
         "plugins.v2/autoclean/__init__.py",
         "plugins.v2/courseorganizer/__init__.py",
         "plugins.v3/autoclean/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/episodegroupmeta/__init__.py",
-        "plugins.v3/lunatvsource/__init__.py"
+        "plugins.v3/lunatvsource/__init__.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.chain.subscribe": {
@@ -9112,7 +9981,6 @@
         "plugins.v2/maoyanrank/__init__.py",
         "plugins.v2/rsssubscribe/__init__.py",
         "plugins.v2/shortcutmodified/__init__.py",
-        "plugins.v3/autosports/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
@@ -9120,7 +9988,14 @@
         "plugins.v3/maoyanrank/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
         "plugins.v3/rsssubscribe/__init__.py",
-        "plugins.v3/shortcutmodified/__init__.py"
+        "plugins.v3/shortcutmodified/__init__.py",
+        "plugins.v3/watchedcleanup/moviepilot.py"
+      ]
+    },
+    "app.chain.subscribe.identity": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/watchedcleanup/moviepilot.py"
       ]
     },
     "app.chain.system": {
@@ -9151,9 +10026,10 @@
       ]
     },
     "app.chain.transfer": {
-      "file_count": 3,
+      "file_count": 4,
       "files": [
         "plugins.v2/courseorganizer/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/lunatvsource/__init__.py"
       ]
@@ -9185,7 +10061,7 @@
       ]
     },
     "app.core.config": {
-      "file_count": 91,
+      "file_count": 92,
       "files": [
         "plugins.v2/airecognizerenhancer/__init__.py",
         "plugins.v2/autoauction/__init__.py",
@@ -9203,6 +10079,7 @@
         "plugins.v2/autosignin/sites/opencd.py",
         "plugins.v2/autosignin/sites/ptzone.py",
         "plugins.v2/autosignin/sites/rousipro.py",
+        "plugins.v2/autosignin/sites/sunnypt.py",
         "plugins.v2/autosignin/sites/tjupt.py",
         "plugins.v2/autosignin/sites/ttg.py",
         "plugins.v2/autosignin/sites/u2.py",
@@ -9508,7 +10385,7 @@
       ]
     },
     "app.db.oper.downloadhistory": {
-      "file_count": 7,
+      "file_count": 9,
       "files": [
         "plugins.v3/autoclean/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
@@ -9516,11 +10393,13 @@
         "plugins.v3/lunatvsource/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
-        "plugins.v3/torrentblacklist/api.py"
+        "plugins.v3/torrentblacklist/api.py",
+        "plugins.v3/watchedcleanup/moviepilot.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.db.oper.site": {
-      "file_count": 7,
+      "file_count": 8,
       "files": [
         "plugins.v3/autosignin/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
@@ -9528,16 +10407,24 @@
         "plugins.v3/qbuploadlimiter/__init__.py",
         "plugins.v3/seedstats/__init__.py",
         "plugins.v3/siteuserdetail/__init__.py",
-        "plugins.v3/torrentblacklist/api.py"
+        "plugins.v3/torrentblacklist/api.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.db.oper.subscribe": {
-      "file_count": 4,
+      "file_count": 5,
       "files": [
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/doubansync/__init__.py",
-        "plugins.v3/lunatvsource/__init__.py"
+        "plugins.v3/lunatvsource/__init__.py",
+        "plugins.v3/watchedcleanup/moviepilot.py"
+      ]
+    },
+    "app.db.oper.subscribehistory": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/watchedcleanup/moviepilot.py"
       ]
     },
     "app.db.oper.systemconfig": {
@@ -9547,13 +10434,15 @@
       ]
     },
     "app.db.oper.transferhistory": {
-      "file_count": 5,
+      "file_count": 7,
       "files": [
         "plugins.v3/autoclean/__init__.py",
         "plugins.v3/libraryintegrity/local.py",
         "plugins.v3/libraryscraper/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
-        "plugins.v3/scrapefileclean/__init__.py"
+        "plugins.v3/scrapefileclean/__init__.py",
+        "plugins.v3/watchedcleanup/moviepilot.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.db.oper.user": {
@@ -9627,6 +10516,12 @@
         "plugins.v2/doubansync/__init__.py",
         "plugins.v2/oidcauth/__init__.py",
         "plugins.v3/subtitleassistant/api/router.py"
+      ]
+    },
+    "app.domain.site": {
+      "file_count": 1,
+      "files": [
+        "plugins.v2/iyuuautoseed/__init__.py"
       ]
     },
     "app.foundation.reflection": {
@@ -9786,10 +10681,11 @@
       ]
     },
     "app.helper.torrent": {
-      "file_count": 6,
+      "file_count": 7,
       "files": [
         "plugins.v2/crossseed/__init__.py",
         "plugins.v2/iyuuautoseed/__init__.py",
+        "plugins.v2/iyuuautoseed/site_limit.py",
         "plugins.v2/tobypasstrackers/__init__.py",
         "plugins.v2/traktcleaner/__init__.py",
         "plugins.v3/autosubtitle/__init__.py",
@@ -9803,7 +10699,7 @@
       ]
     },
     "app.log": {
-      "file_count": 145,
+      "file_count": 147,
       "files": [
         "plugins.v2/agenttokens/__init__.py",
         "plugins.v2/airecognizerenhancer/__init__.py",
@@ -9827,6 +10723,7 @@
         "plugins.v2/autosignin/sites/pterclub.py",
         "plugins.v2/autosignin/sites/pttime.py",
         "plugins.v2/autosignin/sites/rousipro.py",
+        "plugins.v2/autosignin/sites/sunnypt.py",
         "plugins.v2/autosignin/sites/tjupt.py",
         "plugins.v2/autosignin/sites/ttg.py",
         "plugins.v2/autosignin/sites/u2.py",
@@ -9869,6 +10766,7 @@
         "plugins.v2/invitessignin/__init__.py",
         "plugins.v2/iqiyidiscover/__init__.py",
         "plugins.v2/iyuuautoseed/__init__.py",
+        "plugins.v2/iyuuautoseed/iyuu_helper.py",
         "plugins.v2/lexiannot/__init__.py",
         "plugins.v2/lexiannot/pipeline.py",
         "plugins.v2/lexiannot/spacyworker.py",
@@ -9977,6 +10875,12 @@
         "plugins.v2/blurayremux/__init__.py"
       ]
     },
+    "app.modules.filemanager.storages.u115": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/cloudarchivetransfer/__init__.py"
+      ]
+    },
     "app.modules.filemanager.transhandler": {
       "file_count": 3,
       "files": [
@@ -9986,12 +10890,11 @@
       ]
     },
     "app.modules.qbittorrent": {
-      "file_count": 6,
+      "file_count": 5,
       "files": [
         "plugins.v2/autosports/__init__.py",
         "plugins.v2/brushflow/__init__.py",
         "plugins.v2/torrenttransfer/__init__.py",
-        "plugins.v3/autosports/__init__.py",
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/trackereditor/__init__.py"
       ]
@@ -10020,12 +10923,11 @@
       ]
     },
     "app.modules.transmission": {
-      "file_count": 6,
+      "file_count": 5,
       "files": [
         "plugins.v2/autosports/__init__.py",
         "plugins.v2/brushflow/__init__.py",
         "plugins.v2/torrenttransfer/__init__.py",
-        "plugins.v3/autosports/__init__.py",
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/trackereditor/__init__.py"
       ]
@@ -10183,7 +11085,7 @@
       ]
     },
     "app.plugins.autosignin.result": {
-      "file_count": 18,
+      "file_count": 20,
       "files": [
         "plugins.v2/autosignin/__init__.py",
         "plugins.v2/autosignin/sites/__init__.py",
@@ -10199,6 +11101,8 @@
         "plugins.v3/autosignin/sites/btschool.py",
         "plugins.v3/autosignin/sites/hares.py",
         "plugins.v3/autosignin/sites/hdarea.py",
+        "plugins.v3/autosignin/sites/hdsky.py",
+        "plugins.v3/autosignin/sites/nexusattendance.py",
         "plugins.v3/autosignin/sites/opencd.py",
         "plugins.v3/autosignin/sites/pterclub.py",
         "plugins.v3/autosignin/sites/ptzone.py",
@@ -10206,7 +11110,7 @@
       ]
     },
     "app.plugins.autosignin.sites": {
-      "file_count": 45,
+      "file_count": 48,
       "files": [
         "plugins.v2/autosignin/sites/52pt.py",
         "plugins.v2/autosignin/sites/btschool.py",
@@ -10225,6 +11129,7 @@
         "plugins.v2/autosignin/sites/pttime.py",
         "plugins.v2/autosignin/sites/ptzone.py",
         "plugins.v2/autosignin/sites/rousipro.py",
+        "plugins.v2/autosignin/sites/sunnypt.py",
         "plugins.v2/autosignin/sites/tjupt.py",
         "plugins.v2/autosignin/sites/ttg.py",
         "plugins.v2/autosignin/sites/u2.py",
@@ -10242,12 +11147,14 @@
         "plugins.v3/autosignin/sites/hdsky.py",
         "plugins.v3/autosignin/sites/hdupt.py",
         "plugins.v3/autosignin/sites/mteam.py",
+        "plugins.v3/autosignin/sites/nexusattendance.py",
         "plugins.v3/autosignin/sites/nexushd.py",
         "plugins.v3/autosignin/sites/opencd.py",
         "plugins.v3/autosignin/sites/pterclub.py",
         "plugins.v3/autosignin/sites/pttime.py",
         "plugins.v3/autosignin/sites/ptzone.py",
         "plugins.v3/autosignin/sites/rousipro.py",
+        "plugins.v3/autosignin/sites/sunnypt.py",
         "plugins.v3/autosignin/sites/tjupt.py",
         "plugins.v3/autosignin/sites/ttg.py",
         "plugins.v3/autosignin/sites/u2.py",
@@ -10284,7 +11191,7 @@
     "app.plugins.autosports.search.indexer": {
       "file_count": 1,
       "files": [
-        "plugins.v3/autosports/__init__.py"
+        "plugins.v3/autosports/search/__init__.py"
       ]
     },
     "app.plugins.autosports.search.models": {
@@ -10343,10 +11250,22 @@
         "plugins.v2/iyuuautoseed/__init__.py"
       ]
     },
+    "app.plugins.iyuuautoseed.site_limit": {
+      "file_count": 1,
+      "files": [
+        "plugins.v2/iyuuautoseed/__init__.py"
+      ]
+    },
     "app.plugins.zvideohelper.DoubanHelper": {
       "file_count": 1,
       "files": [
         "plugins/zvideohelper/__init__.py"
+      ]
+    },
+    "app.runtime.loop": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/watchedcleanup/moviepilot.py"
       ]
     },
     "app.runtime.thread": {
@@ -10369,7 +11288,7 @@
       ]
     },
     "app.schemas": {
-      "file_count": 75,
+      "file_count": 79,
       "files": [
         "plugins.v2/autoclean/__init__.py",
         "plugins.v2/autosports/__init__.py",
@@ -10421,8 +11340,10 @@
         "plugins.v3/autosubv2/__init__.py",
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/chatgpt/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/fullscreenposterwall/__init__.py",
         "plugins.v3/hrblocker/__init__.py",
@@ -10435,6 +11356,7 @@
         "plugins.v3/mediadirwatcher/__init__.py",
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/moviepilotupdatenotify/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
@@ -10442,6 +11364,7 @@
         "plugins.v3/shortcutmodified/__init__.py",
         "plugins.v3/subtitleassistant/api/router.py",
         "plugins.v3/tvdbdiscover/__init__.py",
+        "plugins.v3/watchedcleanup/__init__.py",
         "plugins/downloadingmsg/__init__.py",
         "plugins/ipdetect/__init__.py",
         "plugins/linkmonitor/__init__.py",
@@ -10470,9 +11393,10 @@
       ]
     },
     "app.schemas.file": {
-      "file_count": 2,
+      "file_count": 3,
       "files": [
         "plugins.v3/autosubtitle/__init__.py",
+        "plugins.v3/mediadownloadfolder/__init__.py",
         "plugins.v3/mediadownloadfolder/paths.py"
       ]
     },
@@ -10480,19 +11404,28 @@
       "file_count": 2,
       "files": [
         "plugins.v2/updatewechatip/__init__.py",
-        "plugins.v3/autosignin/notification.py"
+        "plugins.v3/subtitleagentbridge/__init__.py"
       ]
     },
     "app.schemas.notification": {
-      "file_count": 1,
+      "file_count": 2,
       "files": [
-        "plugins.v2/updatewechatip/__init__.py"
+        "plugins.v2/updatewechatip/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py"
       ]
     },
     "app.schemas.query": {
-      "file_count": 1,
+      "file_count": 2,
       "files": [
-        "plugins.v3/torrentblacklist/api.py"
+        "plugins.v3/torrentblacklist/api.py",
+        "plugins.v3/watchedcleanup/moviepilot.py"
+      ]
+    },
+    "app.schemas.response": {
+      "file_count": 2,
+      "files": [
+        "plugins.v3/multiratingsrecommend/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py"
       ]
     },
     "app.schemas.system": {
@@ -10515,7 +11448,7 @@
       ]
     },
     "app.schemas.types": {
-      "file_count": 137,
+      "file_count": 149,
       "files": [
         "plugins.v2/agenttokens/__init__.py",
         "plugins.v2/airecognizerenhancer/__init__.py",
@@ -10584,12 +11517,14 @@
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/certmanager/__init__.py",
         "plugins.v3/chatgpt/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/courseorganizer/providers.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/fullscreenposterwall/__init__.py",
@@ -10608,9 +11543,11 @@
         "plugins.v3/mediaoverviewenhancer/__init__.py",
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/mediaservernotifyplus/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/musiclibrarymanager/service.py",
         "plugins.v3/napcatmsg/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
@@ -10619,7 +11556,9 @@
         "plugins.v3/seedstats/__init__.py",
         "plugins.v3/shortcutmodified/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/subtitleassistant/__init__.py",
         "plugins.v3/subtitleassistant/attribution/matching.py",
         "plugins.v3/subtitleassistant/event/publication.py",
@@ -10632,7 +11571,13 @@
         "plugins.v3/tunnelyield/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py",
         "plugins.v3/tvfirstwatch/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/watchedcleanup/moviepilot.py",
+        "plugins.v3/watchedcleanup/platform.py",
+        "plugins.v3/wecomipguard/__init__.py",
         "plugins.v3/wpushmsg/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py",
+        "plugins.v3/zspacevideo/host.py",
         "plugins/apprisemsg/__init__.py",
         "plugins/barkmsg/__init__.py",
         "plugins/cleaninvalidplugin/__init__.py",
@@ -10656,12 +11601,21 @@
         "plugins/zvideohelper/__init__.py"
       ]
     },
+    "app.schemas.workflow": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/multiratingsrecommend/__init__.py"
+      ]
+    },
     "app.sdk": {
-      "file_count": 3,
+      "file_count": 6,
       "files": [
         "plugins.v3/libraryintegrity/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
-        "plugins.v3/tunnelyield/__init__.py"
+        "plugins.v3/specialepisodeorder/__init__.py",
+        "plugins.v3/tunnelyield/__init__.py",
+        "plugins.v3/watchedcleanup/platform.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.sdk.browser": {
@@ -10671,13 +11625,22 @@
       ]
     },
     "app.sdk.cache": {
-      "file_count": 5,
+      "file_count": 8,
       "files": [
         "plugins.v3/autosports/__init__.py",
         "plugins.v3/imdbsource/imdbapi.py",
         "plugins.v3/imdbsource/imdbhelper.py",
         "plugins.v3/imdbsource/officialapi.py",
-        "plugins.v3/mediaservermsg/__init__.py"
+        "plugins.v3/mediaservermsg/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
+        "plugins.v3/specialepisodeorder/client.py",
+        "plugins.v3/specialepisodeorder/repair.py"
+      ]
+    },
+    "app.sdk.channel": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/cloudarchivetransfer/__init__.py"
       ]
     },
     "app.sdk.classification": {
@@ -10688,7 +11651,7 @@
       ]
     },
     "app.sdk.config": {
-      "file_count": 61,
+      "file_count": 73,
       "files": [
         "plugins.v3/autoclean/__init__.py",
         "plugins.v3/autosignin/__init__.py",
@@ -10701,10 +11664,12 @@
         "plugins.v3/autosignin/sites/hdchina.py",
         "plugins.v3/autosignin/sites/hdsky.py",
         "plugins.v3/autosignin/sites/mteam.py",
+        "plugins.v3/autosignin/sites/nexusattendance.py",
         "plugins.v3/autosignin/sites/nexushd.py",
         "plugins.v3/autosignin/sites/opencd.py",
         "plugins.v3/autosignin/sites/ptzone.py",
         "plugins.v3/autosignin/sites/rousipro.py",
+        "plugins.v3/autosignin/sites/sunnypt.py",
         "plugins.v3/autosignin/sites/tjupt.py",
         "plugins.v3/autosignin/sites/ttg.py",
         "plugins.v3/autosignin/sites/u2.py",
@@ -10718,12 +11683,15 @@
         "plugins.v3/autosubv2/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/brushflow/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/providers.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
+        "plugins.v3/episodefill/sources.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/fullscreenposterwall/__init__.py",
@@ -10739,6 +11707,7 @@
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/moviepilotupdatenotify/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
@@ -10747,25 +11716,40 @@
         "plugins.v3/siteuserdetail/__init__.py",
         "plugins.v3/siteuserdetail/adapters/base.py",
         "plugins.v3/siteuserdetail/adapters/mteam.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
+        "plugins.v3/specialepisodeorder/client.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/traktcleaner/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py",
-        "plugins.v3/tvfirstwatch/__init__.py"
+        "plugins.v3/tvfirstwatch/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/watchedcleanup/platform.py",
+        "plugins.v3/wecomipguard/__init__.py"
+      ]
+    },
+    "app.sdk.database": {
+      "file_count": 2,
+      "files": [
+        "plugins.v3/multiratingsrecommend/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py"
       ]
     },
     "app.sdk.events": {
-      "file_count": 35,
+      "file_count": 42,
       "files": [
         "plugins.v3/autoclean/__init__.py",
         "plugins.v3/autosignin/__init__.py",
         "plugins.v3/autosubv2/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/brushflow/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/fullscreenposterwall/__init__.py",
@@ -10780,21 +11764,26 @@
         "plugins.v3/mediaservernotifyplus/__init__.py",
         "plugins.v3/napcatmsg/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/scrapefileclean/__init__.py",
         "plugins.v3/seedstats/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/torrentblacklist/__init__.py",
         "plugins.v3/tunnelyield/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py",
         "plugins.v3/tvfirstwatch/__init__.py",
-        "plugins.v3/wpushmsg/__init__.py"
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/wecomipguard/__init__.py",
+        "plugins.v3/wpushmsg/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py"
       ]
     },
     "app.sdk.logging": {
-      "file_count": 86,
+      "file_count": 101,
       "files": [
         "plugins.v3/animeupscale/__init__.py",
         "plugins.v3/autoclean/__init__.py",
@@ -10811,11 +11800,13 @@
         "plugins.v3/autosignin/sites/hdcity.py",
         "plugins.v3/autosignin/sites/hdsky.py",
         "plugins.v3/autosignin/sites/hdupt.py",
+        "plugins.v3/autosignin/sites/nexusattendance.py",
         "plugins.v3/autosignin/sites/nexushd.py",
         "plugins.v3/autosignin/sites/opencd.py",
         "plugins.v3/autosignin/sites/pterclub.py",
         "plugins.v3/autosignin/sites/pttime.py",
         "plugins.v3/autosignin/sites/rousipro.py",
+        "plugins.v3/autosignin/sites/sunnypt.py",
         "plugins.v3/autosignin/sites/tjupt.py",
         "plugins.v3/autosignin/sites/ttg.py",
         "plugins.v3/autosignin/sites/u2.py",
@@ -10828,12 +11819,14 @@
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/brushflow/__init__.py",
         "plugins.v3/certmanager/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/courseorganizer/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/hdbluesignin/__init__.py",
@@ -10860,9 +11853,11 @@
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/mediaservernotifyplus/__init__.py",
         "plugins.v3/moviepilotupdatenotify/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/musiclibrarymanager/service.py",
         "plugins.v3/napcatmsg/__init__.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
@@ -10875,17 +11870,26 @@
         "plugins.v3/siteuserdetail/adapters/base.py",
         "plugins.v3/siteuserdetail/adapters/mteam.py",
         "plugins.v3/siteuserdetail/adapters/nexusphp.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
+        "plugins.v3/specialepisodeorder/client.py",
+        "plugins.v3/specialepisodeorder/repair.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/trackereditor/__init__.py",
         "plugins.v3/traktcleaner/__init__.py",
         "plugins.v3/tunnelyield/__init__.py",
         "plugins.v3/tvdbdiscover/__init__.py",
         "plugins.v3/tvfirstwatch/__init__.py",
-        "plugins.v3/wpushmsg/__init__.py"
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/watchedcleanup/platform.py",
+        "plugins.v3/wecomipguard/__init__.py",
+        "plugins.v3/wpushmsg/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.sdk.media": {
-      "file_count": 37,
+      "file_count": 41,
       "files": [
         "plugins.v3/autosports/monitor/__init__.py",
         "plugins.v3/autosports/recognition/__init__.py",
@@ -10894,6 +11898,7 @@
         "plugins.v3/autosubv2/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/brushflow/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
@@ -10915,19 +11920,22 @@
         "plugins.v3/mediadownloadfolder/paths.py",
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/mediaservernotifyplus/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/musiclibrarymanager/service.py",
         "plugins.v3/neodbsync/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/rsssubscribe/__init__.py",
         "plugins.v3/shortcutmodified/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/traktcleaner/__init__.py",
         "plugins.v3/tvfirstwatch/__init__.py"
       ]
     },
     "app.sdk.network": {
-      "file_count": 54,
+      "file_count": 62,
       "files": [
         "plugins.v3/animeupscale/__init__.py",
         "plugins.v3/autosignin/__init__.py",
@@ -10942,23 +11950,27 @@
         "plugins.v3/autosignin/sites/hdchina.py",
         "plugins.v3/autosignin/sites/hdsky.py",
         "plugins.v3/autosignin/sites/mteam.py",
+        "plugins.v3/autosignin/sites/nexusattendance.py",
         "plugins.v3/autosignin/sites/nexushd.py",
         "plugins.v3/autosignin/sites/opencd.py",
         "plugins.v3/autosignin/sites/ptzone.py",
         "plugins.v3/autosignin/sites/rousipro.py",
+        "plugins.v3/autosignin/sites/sunnypt.py",
         "plugins.v3/autosignin/sites/tjupt.py",
         "plugins.v3/autosignin/sites/ttg.py",
         "plugins.v3/autosignin/sites/u2.py",
         "plugins.v3/autosignin/sites/yema.py",
         "plugins.v3/autosignin/sites/zhuque.py",
-        "plugins.v3/autosports/__init__.py",
         "plugins.v3/autosports/recognition/__init__.py",
         "plugins.v3/autosports/search/__init__.py",
         "plugins.v3/bangumicoll/__init__.py",
         "plugins.v3/brushflow/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/doubansync/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
+        "plugins.v3/episodefill/library.py",
+        "plugins.v3/episodefill/sources.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/fullscreenposterwall/__init__.py",
         "plugins.v3/historytov2/__init__.py",
@@ -10971,7 +11983,9 @@
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/mediaservernotifyplus/__init__.py",
         "plugins.v3/moviepilotupdatenotify/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/napcatmsg/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/personmeta/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
@@ -10981,16 +11995,26 @@
         "plugins.v3/siteuserdetail/__init__.py",
         "plugins.v3/siteuserdetail/adapters/base.py",
         "plugins.v3/siteuserdetail/adapters/mteam.py",
+        "plugins.v3/specialepisodeorder/client.py",
         "plugins.v3/tvdbdiscover/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
         "plugins.v3/wpushmsg/__init__.py"
       ]
     },
+    "app.sdk.notification": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/autosignin/notification.py"
+      ]
+    },
     "app.sdk.plugin": {
-      "file_count": 23,
+      "file_count": 33,
       "files": [
         "plugins.v3/autosignin/__init__.py",
         "plugins.v3/certmanager/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/__init__.py",
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/fullscreenposterwall/__init__.py",
         "plugins.v3/libraryintegrity/__init__.py",
@@ -10998,19 +12022,27 @@
         "plugins.v3/mediadownloadfolder/__init__.py",
         "plugins.v3/mediaoverviewenhancer/__init__.py",
         "plugins.v3/mediaservernotifyplus/__init__.py",
+        "plugins.v3/multiratingsrecommend/__init__.py",
         "plugins.v3/musiclibrarymanager/__init__.py",
         "plugins.v3/napcatmsg/__init__.py",
+        "plugins.v3/otvdiscover/__init__.py",
         "plugins.v3/promotiontag/__init__.py",
         "plugins.v3/qbuploadlimiter/__init__.py",
         "plugins.v3/scrapefileclean/__init__.py",
         "plugins.v3/seedstats/__init__.py",
         "plugins.v3/simplemoviecalendar/__init__.py",
         "plugins.v3/siteuserdetail/__init__.py",
+        "plugins.v3/specialepisodeorder/__init__.py",
         "plugins.v3/strmnfo/__init__.py",
+        "plugins.v3/subtitleagentbridge/__init__.py",
         "plugins.v3/torrentblacklist/__init__.py",
         "plugins.v3/trackereditor/__init__.py",
         "plugins.v3/traktcleaner/__init__.py",
-        "plugins.v3/tunnelyield/__init__.py"
+        "plugins.v3/tunnelyield/__init__.py",
+        "plugins.v3/updatewechatip/__init__.py",
+        "plugins.v3/watchedcleanup/platform.py",
+        "plugins.v3/wecomipguard/__init__.py",
+        "plugins.v3/zspacevideo/__init__.py"
       ]
     },
     "app.sdk.plugin.manager": {
@@ -11026,8 +12058,9 @@
       ]
     },
     "app.sdk.scheduler": {
-      "file_count": 2,
+      "file_count": 3,
       "files": [
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/seedstats/__init__.py",
         "plugins.v3/traktcleaner/__init__.py"
       ]
@@ -11041,12 +12074,13 @@
       ]
     },
     "app.sdk.services": {
-      "file_count": 22,
+      "file_count": 27,
       "files": [
         "plugins.v3/autosports/__init__.py",
         "plugins.v3/autosports/search/__init__.py",
         "plugins.v3/autosports/ui/__init__.py",
         "plugins.v3/brushflow/__init__.py",
+        "plugins.v3/cloudarchivetransfer/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emailmsg/__init__.py",
         "plugins.v3/emosupload/__init__.py",
@@ -11054,6 +12088,7 @@
         "plugins.v3/episodetag/__init__.py",
         "plugins.v3/libraryintegrity/__init__.py",
         "plugins.v3/lunatvsource/__init__.py",
+        "plugins.v3/mediadownloadfolder/paths.py",
         "plugins.v3/mediaoverviewenhancer/__init__.py",
         "plugins.v3/mediaservermsg/__init__.py",
         "plugins.v3/mediaservernotifyplus/__init__.py",
@@ -11064,7 +12099,10 @@
         "plugins.v3/qbuploadlimiter/__init__.py",
         "plugins.v3/seedstats/__init__.py",
         "plugins.v3/siteuserdetail/__init__.py",
-        "plugins.v3/tunnelyield/__init__.py"
+        "plugins.v3/subtitleagentbridge/__init__.py",
+        "plugins.v3/tunnelyield/__init__.py",
+        "plugins.v3/watchedcleanup/platform.py",
+        "plugins.v3/zspacevideo/host.py"
       ]
     },
     "app.sdk.utilities": {
@@ -11073,7 +12111,6 @@
         "plugins.v3/autosignin/__init__.py",
         "plugins.v3/autosignin/sites/52pt.py",
         "plugins.v3/autosignin/sites/__init__.py",
-        "plugins.v3/autosignin/sites/agsvpt.py",
         "plugins.v3/autosignin/sites/btschool.py",
         "plugins.v3/autosignin/sites/chdbits.py",
         "plugins.v3/autosignin/sites/haidan.py",
@@ -11086,7 +12123,6 @@
         "plugins.v3/autosignin/sites/mteam.py",
         "plugins.v3/autosignin/sites/nexushd.py",
         "plugins.v3/autosignin/sites/opencd.py",
-        "plugins.v3/autosignin/sites/pterclub.py",
         "plugins.v3/autosignin/sites/pttime.py",
         "plugins.v3/autosignin/sites/rousipro.py",
         "plugins.v3/autosignin/sites/tjupt.py",
@@ -11100,6 +12136,8 @@
         "plugins.v3/doubanrank/__init__.py",
         "plugins.v3/downloadsitetag/__init__.py",
         "plugins.v3/emosupload/__init__.py",
+        "plugins.v3/episodefill/metadata.py",
+        "plugins.v3/episodefill/sources.py",
         "plugins.v3/episodegroupmeta/__init__.py",
         "plugins.v3/imdbsource/imdbapi.py",
         "plugins.v3/imdbsource/imdbhelper.py",
@@ -11136,7 +12174,7 @@
       ]
     },
     "app.utils.http": {
-      "file_count": 70,
+      "file_count": 71,
       "files": [
         "plugins.v2/animeupscale/__init__.py",
         "plugins.v2/autoauction/__init__.py",
@@ -11153,6 +12191,7 @@
         "plugins.v2/autosignin/sites/opencd.py",
         "plugins.v2/autosignin/sites/ptzone.py",
         "plugins.v2/autosignin/sites/rousipro.py",
+        "plugins.v2/autosignin/sites/sunnypt.py",
         "plugins.v2/autosignin/sites/tjupt.py",
         "plugins.v2/autosignin/sites/ttg.py",
         "plugins.v2/autosignin/sites/u2.py",
@@ -11319,12 +12358,18 @@
         "plugins.v2/mediaservermsg/__init__.py",
         "plugins.v2/mediaservernotifyplus/__init__.py"
       ]
+    },
+    "app.workflow.actions.fetch_medias": {
+      "file_count": 1,
+      "files": [
+        "plugins.v3/multiratingsrecommend/__init__.py"
+      ]
     }
   },
   "provenance": {
-    "head": "6300780455dcea69f19b8f56b5fd689239cf15ea",
-    "python_file_count": 447,
-    "source_sha256": "c8ba454b2e1df15260da5da1365c5176887f5e83b24e65aec7656f99027d167a"
+    "head": "22aaf3863f6a1df7a1809979f9f012b197366a31",
+    "python_file_count": 487,
+    "source_sha256": "e548cab1720bcff40d7c9f0b23a56585d0110b258eef55c74d8e99cb1b2af4e0"
   },
   "schema_version": 4,
   "scope": {
