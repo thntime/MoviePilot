@@ -615,10 +615,8 @@
   },
   "app/modules/netdisk/engine.py:threading.Thread": {
     "owners": {
-      "ChunkedDownloader._refill_missing": 1,
-      "ChunkedDownloader._run_elastic": 1,
-      "ChunkedDownloader._run_main": 1,
-      "ChunkedDownloader.run": 1
+      "ChunkedDownloader.run": 1,
+      "_start_download_thread": 1
     },
     "target": "threading.Thread"
   },

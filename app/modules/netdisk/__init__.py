@@ -16,7 +16,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Mapping
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1904,6 +1904,40 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
             pending.append(item)
         return pending
 
+    def _reserve_download_resources(
+        self,
+        *,
+        pending: Sequence[ShareFile],
+        platform: NetdiskPlatform,
+        task_tuning: NetdiskTuning,
+        resolver: NetdiskResolveService,
+        per_file_threads: int,
+    ) -> Tuple[int, int]:
+        """在临界区内计算并发并预占转存峰值，返回 worker 数与预占字节数。"""
+        with selection.transfer_reservation_lock():
+            workers = max(1, min(int(task_tuning.max_tasks), len(pending))) if pending else 1
+            workers = self._limit_workers_for_task(workers, pending, platform, task_tuning)
+            workers = _cap_platform_workers(platform, workers, per_file_threads)
+            peak_bytes = _peak_transfer_bytes(pending, workers)
+            # 滚动转存的实际峰值：网盘里同时只放最大的 workers 个文件。
+            # 取链服务每个任务一份实例，直接写预算，避免改动取链调用签名。
+            resolver.peak_bytes = peak_bytes
+            resolver.reserved_bytes = 0
+            if peak_bytes > 0 and task_tuning.auto_transfer:
+                try:
+                    adapter = find_adapter(platform)
+                    can_transfer = (
+                        getattr(adapter, "link_policy", LinkPolicy.DIRECT)
+                        is not LinkPolicy.DIRECT
+                    )
+                except Exception:  # noqa: BLE001 - 适配器不可用时不预占
+                    can_transfer = False
+                if can_transfer and self._most_free_bytes(platform) >= peak_bytes * 1.2:
+                    selection.reserve_transfer_bytes(platform, peak_bytes)
+                    resolver.reserved_bytes = peak_bytes
+                    return workers, peak_bytes
+            return workers, 0
+
     def _download_pending_files(
         self,
         pending: Sequence[ShareFile],
@@ -1944,31 +1978,13 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
         runtimes = _build_runtimes(episode_runtimes, media_runtime, files)
         account_map = self._assign_accounts(platform, pending)
         per_file_threads = max(1, int(task_tuning.threads))
-        reserved = 0
-        # “按余额选并发 + 预占峰值”必须是一个临界区：否则多个任务会读到同一份
-        # 余额各自放行，实际转存时再次超卖。锁内只做内存计算与登记。
-        with selection.transfer_reservation_lock():
-            workers = max(1, min(int(task_tuning.max_tasks), len(pending))) if pending else 1
-            workers = self._limit_workers_for_task(workers, pending, platform, task_tuning)
-            workers = _cap_platform_workers(platform, workers, per_file_threads)
-            peak_bytes = _peak_transfer_bytes(pending, workers)
-            # 滚动转存的实际峰值：网盘里同时只放最大的 workers 个文件。
-            # 取链服务每个任务一份实例，直接写预算，避免改动取链调用签名。
-            resolver.peak_bytes = peak_bytes
-            resolver.reserved_bytes = 0
-            if peak_bytes > 0 and task_tuning.auto_transfer:
-                try:
-                    adapter = find_adapter(platform)
-                    can_transfer = (
-                        getattr(adapter, "link_policy", LinkPolicy.DIRECT)
-                        is not LinkPolicy.DIRECT
-                    )
-                except Exception:  # noqa: BLE001 - 适配器不可用时不预占
-                    can_transfer = False
-                if can_transfer and self._most_free_bytes(platform) >= peak_bytes * 1.2:
-                    selection.reserve_transfer_bytes(platform, peak_bytes)
-                    resolver.reserved_bytes = peak_bytes
-                    reserved = peak_bytes
+        workers, reserved = self._reserve_download_resources(
+            pending=pending,
+            platform=platform,
+            task_tuning=task_tuning,
+            resolver=resolver,
+            per_file_threads=per_file_threads,
+        )
         cooling_abort = threading.Event()
 
         def download_one(item: ShareFile) -> bool:
@@ -2001,49 +2017,65 @@ class NetdiskModule(_DownloaderModuleBase[Any]):
                     pool.submit(download_one, item): item
                     for item in pending
                 }
-                file_errors: Dict[str, str] = {}
-                # 保留原始异常，全批失败时用 `raise ... from` 保住分享级错误的判定链。
-                file_exceptions: Dict[str, Exception] = {}
-                for future in as_completed(futures):
-                    item = futures[future]
-                    try:
-                        downloaded = future.result()
-                    except DownloadCancelled:
-                        # 用户暂停：保持 paused，不能被后续的「内部异常」分支记成失败。
-                        for pending_future in futures:
-                            pending_future.cancel()
-                        raise
-                    except Exception as err:  # noqa: BLE001
-                        if (
-                            isinstance(err, NetdiskError)
-                            and err.code is NetdiskErrorCode.RATE_LIMITED
-                            and _max_account_cooldown_remaining(platform) > 0
-                        ):
-                            # 账号冷却不是单文件失败：停掉还没开始的任务，整轮只排一次
-                            # retry_wait，不把剩下的文件逐个写成 failed_files。
-                            cooling_abort.set()
-                            for pending_future in futures:
-                                pending_future.cancel()
-                            raise _AccountCoolingAbort(str(err)) from err
-                        # 单文件失败只记账，不打断其他文件，也不让整个任务失败。
-                        file_errors[item.name] = _friendly_download_error(err)
-                        file_exceptions[item.name] = err
-                        logger.warning(
-                            f"网盘文件失败，继续其他文件：{item.name} - "
-                            f"{file_errors[item.name]}"
-                        )
-                        progress_writer.discard(item.name)
-                        continue
-                    if downloaded is False:
-                        # 冷却中止后排队线程直接跳过，不能把未下载文件误记完成。
-                        continue
-                    progress_writer.complete(item.name, int(item.size or 0))
-            return file_errors, file_exceptions
+                return self._collect_download_results(
+                    futures=futures,
+                    platform=platform,
+                    cooling_abort=cooling_abort,
+                    progress_writer=progress_writer,
+                )
         finally:
             if reserved:
                 selection.release_transfer_bytes(platform, reserved)
             resolver.reserved_bytes = 0
             resolver.peak_bytes = 0
+
+    def _collect_download_results(
+        self,
+        *,
+        futures: Dict[Future[bool], ShareFile],
+        platform: NetdiskPlatform,
+        cooling_abort: threading.Event,
+        progress_writer: _FileProgressWriter,
+    ) -> Tuple[Dict[str, str], Dict[str, Exception]]:
+        """收敛并发下载结果，把单文件失败记账并保留原始异常链。"""
+        file_errors: Dict[str, str] = {}
+        # 保留原始异常，全批失败时用 `raise ... from` 保住分享级错误的判定链。
+        file_exceptions: Dict[str, Exception] = {}
+        for future in as_completed(futures):
+            item = futures[future]
+            try:
+                downloaded = future.result()
+            except DownloadCancelled:
+                # 用户暂停：保持 paused，不能被后续的「内部异常」分支记成失败。
+                for pending_future in futures:
+                    pending_future.cancel()
+                raise
+            except Exception as err:  # noqa: BLE001
+                if (
+                    isinstance(err, NetdiskError)
+                    and err.code is NetdiskErrorCode.RATE_LIMITED
+                    and _max_account_cooldown_remaining(platform) > 0
+                ):
+                    # 账号冷却不是单文件失败：停掉还没开始的任务，整轮只排一次
+                    # retry_wait，不把剩下的文件逐个写成 failed_files。
+                    cooling_abort.set()
+                    for pending_future in futures:
+                        pending_future.cancel()
+                    raise _AccountCoolingAbort(str(err)) from err
+                # 单文件失败只记账，不打断其他文件，也不让整个任务失败。
+                file_errors[item.name] = _friendly_download_error(err)
+                file_exceptions[item.name] = err
+                logger.warning(
+                    f"网盘文件失败，继续其他文件：{item.name} - "
+                    f"{file_errors[item.name]}"
+                )
+                progress_writer.discard(item.name)
+                continue
+            if downloaded is False:
+                # 冷却中止后排队线程直接跳过，不能把未下载文件误记完成。
+                continue
+            progress_writer.complete(item.name, int(item.size or 0))
+        return file_errors, file_exceptions
 
     @staticmethod
     def _discard_partial_outputs(task_dir: Path, missing: Sequence[ShareFile]) -> None:
