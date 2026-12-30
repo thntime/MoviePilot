@@ -10,8 +10,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
+from itertools import batched
 from pathlib import Path
-from typing import Any, Optional, Protocol, Union
+from typing import Any, NamedTuple, Optional, Protocol, Union
 
 from cachetools import TTLCache, cached
 
@@ -96,12 +97,14 @@ class MediaServerBrowseName:
     :param item_id: 媒体服务器分配的条目标识
     :param title: 条目的原始展示标题
     :param item_type: 上游条目类型，用于应用音乐开关
+    :param initial: 来自同代本地索引的首字母，未提供时按原始标题计算
     """
 
     offset: int
     item_id: str
     title: str
     item_type: str
+    initial: Optional[str] = None
 
 
 def build_media_server_browse_index(
@@ -117,17 +120,18 @@ def build_media_server_browse_index(
     """
     entries: dict[str, MediaServerBrowseIndexEntry] = {}
     include_music = music_enabled()
-    for page in pages:
-        visible = [
-            row for row in page
-            if row.item_id and row.title and (include_music or row.item_type.casefold() not in _BROWSE_MUSIC_TYPES)
-        ]
-        if not visible:
-            continue
-        cached = read_initials([row.item_id for row in visible])
+    # 本地查询可能一次交付全部名称。保留原始偏移，为服务器参数预留数据库绑定变量。
+    batches = (batch for page in pages for batch in batched(
+        (row for row in page if row.item_id and row.title
+         and (include_music or row.item_type.casefold() not in _BROWSE_MUSIC_TYPES)), 500,
+    ))
+    for visible in batches:
+        keys = [row.item_id for row in visible if row.initial is None]
+        cached = read_initials(keys) if keys else {}
         for row in visible:
             known = cached.get(row.item_id)
-            letter = known[1] if known is not None and known[0] == row.title else media_title_initial(row.title)
+            letter = row.initial or (known[1] if known is not None and known[0] == row.title else
+                                     media_title_initial(row.title))
             if letter not in entries:
                 entries[letter] = MediaServerBrowseIndexEntry(
                     letter=letter, offset=row.offset, item_id=row.item_id,
@@ -264,6 +268,11 @@ class LocalPageQuery:
     :param descending: 是否倒序
     :param offset: 起始位置
     :param limit: 单次请求的最大条目数
+    :param receive: 本次请求接收已验证的电影页原始卡片，旧库或父项页沿用分块恢复
+    :param merged: 允许按当前分库顺序合并同编号作品
+    :param member_library: 合并时要求作品属于选中的分库，展示字段仍按全部已授权来源归并
+    :param receive_names: 请求每个首字母的首个名称及原始位置，缺少同代索引时回退
+    :param include_music: 名称索引是否显示音乐作品，隐藏时仍保留原分页位置
     """
 
     revisions: dict[str, str]
@@ -274,6 +283,103 @@ class LocalPageQuery:
     descending: bool
     offset: int
     limit: int
+    receive: Optional[Callable[[list[tuple[str, bytes]]], None]] = None
+    merged: bool = False
+    member_library: Optional[str] = None
+    receive_names: Optional[Callable[[list[MediaServerBrowseName]], None]] = None
+    include_music: bool = False
+
+
+@dataclass(frozen=True, slots=True)
+class LocalCandidateQuery:
+    """
+    已授权的发现或查重候选查询。
+
+    :param revisions: 当前请求可见的分库及其目录指纹
+    :param ids: 发现卡片的原生编号与已缓存跨源映射编号
+    :param titles: 允许标题回退的名称
+    :param include_episodes: 严格查重同时读取命中作品的实际分集
+    """
+
+    revisions: dict[str, str]
+    ids: set[str]
+    titles: set[str]
+    include_episodes: bool = False
+
+
+class LocalEntryRow(NamedTuple):
+    """
+    单条已冻结的逻辑条目。事务只为当前 SQL 批次展开参数字典。
+    """
+
+    # 分库、条目、顶层作品和直接父项的稳定编号。
+    library: str
+    item_id: str
+    work_id: str
+    parent_id: str
+    # 条目类型和经核验的媒体来源身份。
+    kind: str
+    provider: str
+    provider_id: str
+    # 规范化标题、原始标题及顶层首字母。
+    title: str
+    original: str
+    initial: str
+    # 年份、首播日期、评分和纳秒级更新时间。
+    year: str
+    premiere: str
+    rating: float
+    modified: int
+    # 成员状态填充前的展示详情及各版本定位。
+    detail: bytes
+
+
+class LocalVersionRow(NamedTuple):
+    """
+    单条已冻结的物理文件记录，保存相对路径和版本分级证据。
+    """
+
+    # 所属分库、目录、文件版本、可播放叶子及顶层作品的稳定编号。
+    library: str
+    directory_id: str
+    version_id: str
+    item_id: str
+    work_id: str
+    # 相对于分库根的路径及纳秒级更新时间。
+    relative_path: str
+    modified: int
+    # 已核验的分级以及同名描述文件修订凭据，缺失时为空。
+    classification: str
+    nfo_stamp: tuple[int, ...]
+
+
+@dataclass(slots=True)
+class LocalIndexBatch:
+    """
+    仅在后台校准期间传递的单库关系快照。所有文件操作均在传入写事务之前完成。
+
+    :param library: 当前已复核的分库
+    :param scope_key: 存储和配置的联合摘要
+    :param fingerprint: 与兼容投影一致的内容指纹
+    :param manifest: 恢复时用于核对条目数量与目录状态的摘要
+    :param directories: 目录编号到原始清单及卡片
+    :param entries: 按库归并的作品及子项
+    :param versions: 各物理文件的来源、分类和路径
+    :param base_fingerprint: 局部批次所用的原分库指纹，完整快照时为空
+    :param removed_directories: 仅在局部批次中显式确认已删除的目录编号
+    :param works: 局部批次需重新聚合的顶层作品编号
+    """
+
+    library: str
+    scope_key: str
+    fingerprint: str
+    manifest: dict[str, Any]
+    directories: dict[str, dict[str, Any]]
+    entries: list[LocalEntryRow]
+    versions: list[LocalVersionRow]
+    base_fingerprint: str | None = None
+    removed_directories: frozenset[str] = frozenset()
+    works: frozenset[str] = frozenset()
 
 
 class MediaServerRepository(Protocol):
@@ -324,14 +430,48 @@ class MediaServerRepository(Protocol):
         """
         ...
 
+    def local_snapshot(self, library: str, scope_key: str) -> Optional[LocalIndexBatch]:
+        """
+        按当前根目录和配置身份恢复同一代的原始目录及卡片，缺失或跨代时返回空值。
+        """
+        ...
+
+    def local_candidates(self, query: LocalCandidateQuery) -> Optional[dict[str, list[bytes]]]:
+        """
+        一次读取指定分库及目录代中的匹配作品和直接季子项。
+
+        :param query: 已授权的分库回执及待查候选
+        :return: 各库命中的卡片。回执过期或旧库还未回填时返回 None
+        """
+        ...
+
+    def local_generations(self) -> dict[str, str]:
+        """
+        取得本次扫描的起始代号，提交前在事务中重新核验。
+        """
+        ...
+
+    def local_revisions(self, expected: dict[str, str]) -> dict[str, str]:
+        """
+        仅返回关系索引与兼容投影均已发布且提交代未改变的目录指纹。
+
+        :param expected: 扫描开始前已读取的提交代号
+        :return: 可以复用的分库到内容指纹的映射
+        """
+        ...
+
     def replace_local(self, items: list[MediaServerSyncItem], libraries: Optional[set[str]],
-                      revisions: dict[str, str]) -> tuple[int, int]:
+                      revisions: dict[str, str], *, batches: Optional[list[LocalIndexBatch]] = None,
+                      expected: Optional[dict[str, str]] = None, incremental: bool = False) -> tuple[int, int]:
         """
         原子发布一次完整的本地目录快照，失败回滚且不修改外部缓存。
 
         :param items: 按作品去重的本地同步条目
         :param libraries: 指定分库及同组合并库，None 表示完整配置
         :param revisions: 已确认目录的版本摘要
+        :param batches: 与投影共同发布的分库快照
+        :param expected: 启动扫描前的代号，已被其他写者替换时拒绝发布
+        :param incremental: 允许使用同代关系计算兼容投影的受影响作品范围
         :return: 有变化及过期删除的条目数
         """
         ...

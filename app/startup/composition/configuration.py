@@ -2,6 +2,8 @@
 把可变部署设置转换成宿主各领域使用的类型化配置快照。
 """
 
+from __future__ import annotations
+
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Callable, cast
@@ -46,6 +48,7 @@ from app.runtime.settings import (
 from app.schemas.types import MediaType
 
 if TYPE_CHECKING:
+    from app.application.localwatch import WatchRepository
     from app.application.messaging.channel.platform import ChannelPlatformCatalog
 
 
@@ -57,6 +60,7 @@ class ConfigurationComposition:
     :param system_config: 读写 SystemConfig 表的持久化访问对象，由组合根管理其会话
     :param system_service: 处理系统配置值和变更通知的应用服务
     :param user_service: 按用户管理配置的应用服务
+    :param watch_repository: 独立的成员观看记录存储
     :param runtime: 从进程环境解析的运行配置快照
     :param settings: 查询和修改可见系统设置的服务
     """
@@ -66,6 +70,7 @@ class ConfigurationComposition:
     user_service: UserConfigurationService
     runtime: RuntimeConfiguration
     settings: RuntimeSettingsService
+    watch_repository: WatchRepository | None = None
 
 
 async def compose_configuration(
@@ -76,8 +81,11 @@ async def compose_configuration(
     """
     加载系统与用户配置快照，并在全部成功后发布配置服务。
     """
+    from app.db.adapters.localwatch import TransactionalWatchRepository
+
     system_config = cast(Callable[[], SystemConfigOper], SystemConfigOper)()
-    user_config = TransactionalUserConfigurationRepository(SessionFactory)
+    watch_repository = TransactionalWatchRepository(SessionFactory)
+    user_config = TransactionalUserConfigurationRepository(SessionFactory, watch_repository=watch_repository)
     await executor.run(system_config.load_snapshot)
     await executor.run(user_config.load_snapshot)
     directory_mutation = DirectoryConfigurationMutationService(
@@ -108,7 +116,17 @@ async def compose_configuration(
             channels=build_channel_platform_catalog,
         ),
         settings=RuntimeSettingsService(settings),
+        watch_repository=watch_repository,
     )
+
+
+def configure_watch_repository(repository: WatchRepository | None) -> None:
+    """
+    在配置组合发布时连接观看端口，冷导入配置入口不加载观看实现。
+    """
+    from app.application.localwatch import configure_watch_repository as publish_watch_repository
+
+    publish_watch_repository(repository)
 
 
 def publish_configuration(
@@ -126,6 +144,7 @@ def publish_configuration(
         _ConfigurationEventAdapter().publish
     )
     configure_user_configuration(composition.user_service)
+    configure_watch_repository(composition.watch_repository)
     configure_runtime_configuration(composition.runtime)
     configure_runtime_settings(composition.settings)
     configure_runtime_setting_provider(lambda key: getattr(settings, key))
@@ -139,6 +158,7 @@ def reset_configuration() -> None:
     """
     reset_runtime_setting_ports()
     reset_user_configuration()
+    configure_watch_repository(None)
     reset_configuration_services()
 
 

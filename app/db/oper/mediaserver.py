@@ -2,15 +2,26 @@
 媒体服务器条目缓存的数据访问入口，适配调用方会话及兼容事务执行器。
 """
 
+from collections.abc import Iterable
+from itertools import batched
 from typing import TYPE_CHECKING, Any, Optional, Union, cast
+from uuid import uuid4
 
-from sqlalchemy import insert, literal, or_, select
+from sqlalchemy import delete, insert, literal, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from app.application.mediaserver import LocalIndexBatch
 from app.application.subscription.cards import LibraryCandidate
 from app.db.base import DbOper
-from app.db.models.mediaserver import LocalLibraryRevision, MediaServerItem
+from app.db.models.mediaserver import (
+    LocalDirectory,
+    LocalIndexState,
+    LocalLibraryRevision,
+    LocalMediaEntry,
+    LocalMediaVersion,
+    MediaServerItem,
+)
 from app.schemas.mediaserver import LOCAL_MEDIA_SERVER
 
 if TYPE_CHECKING:
@@ -121,8 +132,190 @@ class MediaServerOper(DbOper):
         self._stage_create(MediaServerItem(**kwargs))
         return True
 
-    def replace_local(self, payloads: list[dict[str, Any]], libraries: Optional[set[str]],
-                      revisions: dict[str, str]) -> tuple[int, int]:
+    @classmethod
+    def _replace_relations(cls, session: Session, batch: LocalIndexBatch, previous: Optional[LocalIndexState]) -> set[str]:
+        """
+        只重写变化目录及其新旧版本所涉及的作品，其他目录贡献的同一作品需一起重算。
+
+        :param session: 与兼容投影共享的会话
+        :param batch: 本次已确认的分库
+        :param previous: 上一代提交标记，首次回填为空
+        :return: 变化目录在新旧两代中涉及的顶层作品标识
+        """
+        library = batch.library
+        generation = uuid4().hex
+        if previous:
+            # SQLite 不支持行级 FOR UPDATE，依靠条件更新拒绝读后已过期的工作副本。
+            marker = session.scalar(update(LocalIndexState).where(
+                LocalIndexState.library == library, LocalIndexState.generation == previous.generation,
+            ).values(generation=generation, scope_key=batch.scope_key, fingerprint=batch.fingerprint,
+                     manifest=batch.manifest).returning(LocalIndexState.id))
+            if marker is None:
+                raise ValueError("本地媒体库提交代号已失效")
+        old = cls._directory_digests(session, batch) if previous else {}
+        dirty = {key for key, row in batch.directories.items() if old.get(key) != row["digest"]}
+        removed = old.keys() - batch.directories.keys() if batch.base_fingerprint is None else set(batch.removed_directories)
+        works = {row.work_id for row in batch.versions if row.directory_id in dirty}
+        works.update(cls._remove_directory_rows(session, library, removed | (dirty & old.keys())))
+        if batch.base_fingerprint is not None:
+            if not works.issubset(batch.works):
+                raise ValueError("本地媒体库局部批次缺少受影响的作品")
+            works.update(batch.works)
+        cls._write_relation_rows(session, batch, dirty, works, replace=previous is not None)
+        if not previous:
+            session.execute(insert(LocalIndexState), [dict(library=library, scope_key=batch.scope_key,
+                                                           fingerprint=batch.fingerprint, generation=generation,
+                                                           manifest=batch.manifest)])
+        return works
+
+    @staticmethod
+    def _directory_digests(session: Session, batch: LocalIndexBatch) -> dict[str, str]:
+        """
+        局部批次仅查询将被写入或移除的目录摘要。完整批次按全部旧目录核对可能的删除。
+        """
+        directory = LocalDirectory
+        statement = select(directory.directory_id, directory.digest).where(directory.library == batch.library)
+        if batch.base_fingerprint is None:
+            return dict(session.execute(statement).tuples().all())
+        keys = sorted(batch.directories.keys() | batch.removed_directories)
+        return {key: digest for chunk in batched(keys, 400) for key, digest in session.execute(
+            statement.where(directory.directory_id.in_(chunk))).tuples()}
+
+    @staticmethod
+    def _remove_directory_rows(session: Session, library: str, directories: set[str]) -> set[str]:
+        """
+        先从待替换版本反查原作品，再删除目录贡献。调用方必须在同一事务内恢复受影响作品。
+        """
+        works: set[str] = set()
+        for keys in batched(sorted(directories), 400):
+            scope = (LocalMediaVersion.library == library, LocalMediaVersion.directory_id.in_(keys))
+            works.update(session.scalars(select(LocalMediaVersion.work_id).where(*scope)))
+            session.execute(delete(LocalMediaVersion).where(*scope))
+            session.execute(delete(LocalDirectory).where(LocalDirectory.library == library,
+                                                         LocalDirectory.directory_id.in_(keys)))
+        return works
+
+    @staticmethod
+    def _write_relation_rows(session: Session, batch: LocalIndexBatch, dirty: set[str], works: set[str], *,
+                             replace: bool) -> None:
+        """
+        只重写待更新的目录贡献及其完整聚合，未受影响的记录保留原主键。
+        """
+        if replace:
+            for keys in batched(sorted(works), 400):
+                session.execute(delete(LocalMediaEntry).where(LocalMediaEntry.library == batch.library,
+                                                              LocalMediaEntry.work_id.in_(keys)))
+        for model, rows in (
+            (LocalDirectory, (row for key, row in batch.directories.items() if key in dirty)),
+            (LocalMediaVersion, (row._asdict() for row in batch.versions if row.directory_id in dirty)),
+            (LocalMediaEntry, (row._asdict() for row in batch.entries if row.work_id in works)),
+        ):
+            for chunk in batched(rows, 500):
+                # 关联行不需要 ORM 状态或回填主键，直接执行当前批次的列参数。
+                session.execute(insert(model.__table__), list(chunk))
+
+    @staticmethod
+    def _require_relation_base(batch: LocalIndexBatch, previous: Optional[LocalIndexState],
+                               affected: Optional[set[str]]) -> None:
+        """
+        局部批次只能接在同分库、同指纹的已确认索引和兼容投影之后，禁止被当作全库内容使用。
+        """
+        if batch.base_fingerprint is None:
+            return
+        if (affected is None or previous is None or previous.scope_key != batch.scope_key
+                or previous.fingerprint != batch.base_fingerprint):
+            raise ValueError("本地媒体库局部批次的原索引已失效")
+        if (not batch.removed_directories.isdisjoint(batch.directories)
+                or any(row.directory_id not in batch.directories for row in batch.versions)
+                or any(row.work_id not in batch.works for row in batch.entries)):
+            raise ValueError("本地媒体库局部批次内容超出变更范围")
+
+    @classmethod
+    def _publish_relations(cls, session: Session, batches: list[LocalIndexBatch], expected: dict[str, str],
+                           libraries: Optional[set[str]], revisions: dict[str, str], *,
+                           incremental: bool = False) -> Optional[set[str]]:
+        """
+        锁定提交代号后再核对，拒绝覆盖其他进程刚完成的校准，完整扫描才可移除已删除分库。
+        """
+        states = {row.library: row for row in session.scalars(
+            select(LocalIndexState).order_by(LocalIndexState.library).with_for_update())}
+        if (libraries is not None and libraries != set(revisions)) or (
+                {row.library: row.fingerprint for row in batches} != revisions or len(batches) != len(revisions)):
+            raise ValueError("本地媒体库发布范围不完整")
+        if {key: row.generation for key, row in states.items()} != expected:
+            raise ValueError("本地媒体库已被其他任务更新")
+        affected = cls._incremental_projection(session, batches, states) if incremental else None
+        for batch in batches:
+            previous = states.pop(batch.library, None)
+            cls._require_relation_base(batch, previous, affected)
+            if previous and previous.fingerprint == batch.fingerprint and previous.scope_key == batch.scope_key:
+                continue
+            updated = cls._replace_relations(session, batch, previous)
+            if affected is not None:
+                affected.update(updated)
+        if libraries is None and states:
+            for model in (LocalDirectory, LocalMediaEntry, LocalMediaVersion, LocalIndexState):
+                session.execute(delete(model).where(model.library.in_(list(states))))
+        return affected
+
+    @staticmethod
+    def _incremental_projection(session: Session, batches: list[LocalIndexBatch],
+                                states: dict[str, LocalIndexState]) -> Optional[set[str]]:
+        """
+        仅当单个非合并分库已有同代的关系索引与兼容投影时，按受影响作品更新投影。
+        """
+        if len(batches) != 1:
+            return None
+        batch = batches[0]
+        state = states.get(batch.library)
+        if not state or state.scope_key != batch.scope_key:
+            return None
+        receipt = session.scalar(select(LocalLibraryRevision.fingerprint).where(LocalLibraryRevision.library == batch.library))
+        return set() if receipt == state.fingerprint else None
+
+    @staticmethod
+    def _previous_projection(session: Session, libraries: Optional[set[str]],
+                             affected: Optional[set[str]]) -> dict[Optional[str], MediaServerItem]:
+        """
+        仅加载投影范围内由本地索引生成的旧记录，分批控制 SQL 参数数量。
+        """
+        item = MediaServerItem
+        statement = select(item).where(item.server == LOCAL_MEDIA_SERVER)
+        if libraries is not None:
+            statement = statement.where(item.library.in_(libraries))
+        queries = (statement.where(item.item_id.in_(keys)) for keys in batched(affected, 400)) if affected is not None else (statement,)
+        return {row.item_id: row for query in queries for row in session.scalars(query)
+                if isinstance(row.note, dict) and row.note.get("local_index") == 1}
+
+    @staticmethod
+    def _publish_revisions(session: Session, revisions: dict[str, str], libraries: Optional[set[str]]) -> None:
+        """
+        同步兼容分页使用的分库指纹，只有完整扫描能移除不再配置的分库。
+        """
+        versions = {row.library: row for row in session.scalars(select(LocalLibraryRevision))}
+        added_versions = []
+        for library_id, fingerprint in revisions.items():
+            if marker := versions.pop(library_id, None):
+                marker.fingerprint = fingerprint
+            else:
+                added_versions.append(dict(library=library_id, fingerprint=fingerprint))
+        if added_versions:
+            session.execute(insert(LocalLibraryRevision), added_versions)
+        if libraries is None:
+            for marker in versions.values():
+                session.delete(marker)
+
+    @staticmethod
+    def _insert_local_projection(session: Session, additions: list[dict[str, Any]]) -> None:
+        """
+        按批写入兼容投影，显式空值保持不同元数据来源使用同样的列集合。
+        """
+        session.execute(insert(MediaServerItem).execution_options(render_nulls=True), additions)
+        additions.clear()
+
+    def replace_local(self, payloads: Iterable[dict[str, Any]], libraries: Optional[set[str]],
+                      revisions: dict[str, str], *, batches: Optional[list[LocalIndexBatch]] = None,
+                      expected: Optional[dict[str, str]] = None, incremental: bool = False) -> tuple[int, int]:
         """
         比对完整快照，只写变化行。保留历史同名外部配置的数据，禁止用不完整索引覆盖整库。
         """
@@ -130,20 +323,21 @@ class MediaServerOper(DbOper):
             """
             在调用方事务内完成差异写入和过期清理，禁止逐条提交。
             """
-            statement = select(MediaServerItem).where(MediaServerItem.server == LOCAL_MEDIA_SERVER)
-            if libraries is not None:
-                statement = statement.where(MediaServerItem.library.in_(libraries))
-            previous = {row.item_id: row for row in session.scalars(statement)
-                        if isinstance(row.note, dict) and row.note.get("local_index") == 1}
+            affected = self._publish_relations(
+                session, batches, expected or {}, libraries, revisions, incremental=incremental and libraries is not None,
+            ) if batches is not None else None
+            previous = self._previous_projection(session, libraries, affected)
             additions: list[dict[str, Any]] = []
             changed = 0
-            for payload in payloads:
+            for payload in (row for row in payloads if affected is None or row["item_id"] in affected):
                 if payload["server"] != LOCAL_MEDIA_SERVER or (libraries is not None and payload["library"] not in libraries):
                     raise ValueError("本地条目超出本次同步范围")
                 old = previous.pop(payload["item_id"], None)
                 if old is None:
                     additions.append(payload)
                     changed += 1
+                    if len(additions) == 500:
+                        self._insert_local_projection(session, additions)
                     continue
                 normalized = dict(payload, seasoninfo={str(k): v for k, v in payload["seasoninfo"].items()},
                                   year=str(payload["year"]) if payload["year"] is not None else None)
@@ -152,22 +346,10 @@ class MediaServerOper(DbOper):
                         setattr(old, key, value)
                     changed += 1
             if additions:
-                # 快照无需回填自增主键，显式空值可让不同来源的条目共享一次批量写入。
-                session.execute(insert(MediaServerItem).execution_options(render_nulls=True), additions)
+                self._insert_local_projection(session, additions)
             for row in previous.values():
                 session.delete(row)
-            versions = {row.library: row for row in session.scalars(select(LocalLibraryRevision))}
-            added_versions = []
-            for library_id, fingerprint in revisions.items():
-                if marker := versions.pop(library_id, None):
-                    marker.fingerprint = fingerprint
-                else:
-                    added_versions.append(dict(library=library_id, fingerprint=fingerprint))
-            if added_versions:
-                session.execute(insert(LocalLibraryRevision), added_versions)
-            if libraries is None:
-                for marker in versions.values():
-                    session.delete(marker)
+            self._publish_revisions(session, revisions, libraries)
             return changed, len(previous)
 
         return self._execute_sync_write(publish)

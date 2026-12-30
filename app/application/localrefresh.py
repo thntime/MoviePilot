@@ -7,15 +7,18 @@ from collections.abc import Callable, Iterable
 from contextvars import Context
 from pathlib import Path
 from threading import Event, Lock
+from time import monotonic
 from time import time as timestamp
 from typing import Optional
 
-from app.application.mediaserver import LibraryChangePath
+from app.application.mediaserver import LibraryChangePath, LocalCandidateQuery, LocalIndexBatch
 from app.runtime.log import logger
 from app.runtime.stop import runtime_stop_state
 from app.runtime.thread import ThreadHelper
 from app.schemas.exception import BusinessRejectedError
 from app.schemas.mediaserver import LocalScanStatus
+
+_MAX_PENDING_PATHS = 4096
 
 
 class LocalScanStopped(BusinessRejectedError):
@@ -30,10 +33,14 @@ class LocalRefreshQueue:
     """
 
     def __init__(self, refresh: Callable[[set[LibraryChangePath]], None], enabled: Callable[[], bool],
-                 scan: Optional[Callable[[Optional[str]], object]] = None):
+                 scan: Optional[Callable[[Optional[str]], object]] = None, *,
+                 restore: Optional[Callable[[str, str], Optional[LocalIndexBatch]]] = None,
+                 candidates: Optional[Callable[[LocalCandidateQuery], Optional[dict[str, list[bytes]]]]] = None):
         """
         绑定当前生命周期的刷新入口及轻量配置探测，队列不保存用户身份或媒体对象。
         """
+        self.restore = restore
+        self.candidates = candidates
         self._refresh = refresh
         self._scan = scan
         self._requested: set[Optional[str]] = set()
@@ -42,6 +49,7 @@ class LocalRefreshQueue:
         self._lock = Lock()
         self._stop_event = Event()
         self._paths: set[LibraryChangePath] = set()
+        self._queued_at: Optional[float] = None
         self._running = False
         self._closed = False
 
@@ -54,6 +62,7 @@ class LocalRefreshQueue:
             self._stop_event.set()
             self._paths.clear()
             self._requested.clear()
+            self._queued_at = None
 
     def is_stop_requested(self) -> bool:
         """返回当前扫描批次是否已被请求停止。"""
@@ -71,6 +80,7 @@ class LocalRefreshQueue:
             self._stop_event.set()
             self._paths.clear()
             self._requested.clear()
+            self._queued_at = None
             if self._running or self.status.state in ("queued", "running"):
                 self.status = LocalScanStatus(
                     state="stopped",
@@ -103,9 +113,15 @@ class LocalRefreshQueue:
                 return
             if not self._running:
                 self._stop_event.clear()
-            self._requested.add(library_id)
+            if library_id is None:
+                self._requested = {None}
+                self._paths.clear()
+            elif None not in self._requested:
+                self._requested.add(library_id)
+            if self._queued_at is None:
+                self._queued_at = monotonic()
             if not self._running or self._stop_event.is_set() or self.status.state == "queued":
-                target = library_id if len(self._requested) == 1 else None
+                target = next(iter(self._requested)) if len(self._requested) == 1 else None
                 self.status = LocalScanStatus(state="queued", library_id=target, updated_at=int(timestamp()))
         self._schedule()
 
@@ -140,11 +156,42 @@ class LocalRefreshQueue:
         with self._lock:
             if self._closed:
                 return
-            for entry in paths:
-                path = entry if isinstance(entry, Path) else entry[1]
-                if path.is_absolute() and ".." not in path.parts:
-                    self._paths.add(entry)
+            self._queue_paths(paths)
+            if (self._paths or self._requested) and self._queued_at is None:
+                self._queued_at = monotonic()
         self._schedule()
+
+    def _queue_paths(self, paths: Iterable[LibraryChangePath]) -> None:
+        """
+        在队列锁内合并路径。宿主有完整校准入口时，达到容量上限就改为一次完整校准。
+        正在执行的校准已取走请求，后续事件仍进入下一批。
+        """
+        if None in self._requested:
+            return
+        for entry in paths:
+            path = entry if isinstance(entry, Path) else entry[1]
+            if not path.is_absolute() or ".." in path.parts:
+                continue
+            self._paths.add(entry)
+            if self._scan and len(self._paths) > _MAX_PENDING_PATHS:
+                self._paths.clear()
+                self._requested = {None}
+                logger.debug("本地媒体库待处理文件变更超过 %d 条，合并为一次完整校准", _MAX_PENDING_PATHS)
+                break
+
+    def _retry_batch(self, paths: set[LibraryChangePath], requests: set[Optional[str]],
+                     queued_at: Optional[float]) -> None:
+        """
+        将失败批次合入新事件。完整校准覆盖此前的提示，合并后仍限制待处理路径数。
+        """
+        self._requested.update(requests)
+        if None in self._requested:
+            self._requested = {None}
+            self._paths.clear()
+        else:
+            self._queue_paths(paths)
+        if queued_at is not None and (self._queued_at is None or queued_at < self._queued_at):
+            self._queued_at = queued_at
 
     def _schedule(self) -> None:
         """
@@ -178,11 +225,13 @@ class LocalRefreshQueue:
                 self._stop_event.clear()
                 paths, self._paths = self._paths, set()
                 requests, self._requested = self._requested, set()
+                queued_at, self._queued_at = self._queued_at, None
             # 入队后总开关可能已关闭，不执行积压的刷新或旧目录的增量任务。
             if not self._enabled():
                 self.status = LocalScanStatus()
                 retries = 0
                 continue
+            started = monotonic()
             try:
                 if requests and self._scan:
                     targets: list[Optional[str]] = [None] if None in requests else sorted(requests, key=str)
@@ -199,11 +248,14 @@ class LocalRefreshQueue:
                 logger.warning("本地媒体库变更刷新失败，已保留原索引：%s", type(exc).__name__)
                 with self._lock:
                     if retries < 2 and not self._closed and not self._stop_event.is_set():
-                        self._paths.update(paths)
-                        self._requested.update(requests)
+                        self._retry_batch(paths, requests, queued_at)
                         retries += 1
                     else:
                         retries = 0
+            finally:
+                logger.debug("本地媒体库刷新批次，路径数 %d，扫描请求 %d，等待 %.3f 秒，执行 %.3f 秒",
+                             len(paths), len(requests), started - queued_at if queued_at is not None else 0,
+                             monotonic() - started)
             with self._lock:
                 if not (self._paths or self._requested):
                     self._running = False
@@ -238,6 +290,22 @@ def request_local_refresh(paths: Iterable[LibraryChangePath]) -> None:
 def managed_local_scan() -> bool:
     """判断当前生命周期能否在后台校准，独立命令行工具不依赖宿主队列。"""
     return bool(_queue and _queue.can_scan())
+
+
+def committed_local_snapshot(library: str, scope_key: str) -> Optional[LocalIndexBatch]:
+    """
+    仅使用当前生命周期注入的只读端口。独立命令行未装配时沿用文件缓存。
+    """
+    queue = _queue
+    return queue.restore(library, scope_key) if queue and queue.can_scan() and queue.restore else None
+
+
+def committed_local_candidates(query: LocalCandidateQuery) -> Optional[dict[str, list[bytes]]]:
+    """
+    通过当前运行周期注入的端口查询指定分库的同代候选。离线工具沿用文件视图。
+    """
+    queue = _queue
+    return queue.candidates(query) if queue and queue.can_scan() and queue.candidates else None
 
 
 def recover_local_scan(library_id: str) -> Optional[LocalScanStatus]:

@@ -8,15 +8,27 @@ import json
 from collections.abc import Callable
 from typing import Any, Optional, TypeVar, Union
 
-from sqlalchemy import BigInteger, func, or_, select
+from sqlalchemy import BigInteger, case, func, or_, select, true
 from sqlalchemy.orm import Session
 
-from app.application.mediaserver import LocalPageQuery, MediaServerSyncItem
-from app.db.models.mediaserver import LocalLibraryRevision, MediaServerItem
+from app.application.mediaserver import (
+    LocalCandidateQuery,
+    LocalIndexBatch,
+    LocalPageQuery,
+    MediaServerBrowseName,
+    MediaServerSyncItem,
+)
+from app.db.models.mediaserver import (
+    LocalDirectory,
+    LocalIndexState,
+    LocalLibraryRevision,
+    LocalMediaEntry,
+    MediaServerItem,
+)
 from app.db.oper.mediaserver import MediaServerOper
 from app.db.uow import SqlAlchemyUnitOfWork
 from app.schemas.mediaserver import LOCAL_MEDIA_SERVER
-from app.schemas.types import MediaSource
+from app.schemas.types import MediaSource, MediaType
 
 T = TypeVar("T")
 
@@ -148,13 +160,177 @@ class TransactionalMediaServerRepository:
 
     def local_page(self, query: LocalPageQuery) -> Optional[tuple[list[str], int]]:
         """
-        先核对所有目标目录版本，再在数据库完成过滤、稳定排序、计数与截取。只返回标识。
+        先核对所有目标目录版本，再完成过滤、稳定排序、计数与截取。纯电影页可一并传出卡片。
 
         :param query: 已授权分库的指纹、筛选与分页条件
         :return: 本页条目标识和匹配总数，目录版本不一致时返回空值让调用方重新核对
         """
-        if not query.revisions:
+        if not query.revisions or (query.member_library and query.member_library not in query.revisions):
             return None
+        with self._session_factory() as session:
+            revision = LocalLibraryRevision
+            state = LocalIndexState
+            receipts = session.execute(select(revision.library, revision.fingerprint, state.fingerprint,
+                                              state.generation, state.manifest).outerjoin(
+                state, revision.library == state.library,
+            ).where(revision.library.in_(list(query.revisions)))).all()
+            if {row[0]: row[1] for row in receipts} != query.revisions:
+                return None
+            if all(row[1] == row[2] for row in receipts):
+                generations = [row[3] for row in receipts]
+                if query.merged:
+                    return self._merged_entry_page(session, query, generations)
+                known_count = sum(row[4]["works"] for row in receipts) if all(
+                    "works" in row[4] for row in receipts) else None
+                return self._entry_page(session, query, generations, known_count)
+            return None if query.merged or query.receive_names else self._legacy_page(session, query)
+
+    @staticmethod
+    def _merged_entry_page(session: Session, query: LocalPageQuery,
+                           generations: list[str]) -> Optional[tuple[list[str], int]]:
+        """
+        在当前成员可见范围内按编号归并。标题等字段由第一个来源提供，入库时间取授权版本最大值。
+        """
+        item = LocalMediaEntry
+        rank = case({key: order for order, key in enumerate(query.revisions)}, value=item.library)
+        merged = select(item.item_id, item.title, item.initial, item.original, item.kind, item.year,
+                        item.premiere, item.rating,
+                        func.max(item.modified).over(partition_by=item.item_id).label("modified"),
+                        func.row_number().over(partition_by=item.item_id, order_by=rank).label("priority")).where(
+            item.library.in_(list(query.revisions)), item.parent_id == "",
+        ).subquery()
+        columns = merged.c
+        matching = select(columns.item_id, columns.title, columns.initial, columns.kind,
+                          columns.modified, columns.premiere, columns.rating).where(
+            columns.priority == 1, *TransactionalMediaServerRepository._merged_entry_filters(columns, query),
+        ).cte("matching_local_works")
+        fields = matching.c
+        primary = {"premiere_date": fields.premiere, "rating": fields.rating}.get(query.sort, fields.modified)
+        order = [fields.title, fields.item_id] if query.sort == "name" else [primary, fields.title, fields.item_id]
+        ordering = [column.desc() if query.descending else column.asc() for column in order]
+        page = select(fields.item_id, func.row_number().over(order_by=ordering).label("position")).order_by(
+            *ordering,
+        ).offset(query.offset).limit(query.limit).subquery()
+        current = select(func.count()).select_from(LocalIndexState).where(
+            LocalIndexState.library.in_(list(query.revisions)), LocalIndexState.generation.in_(generations),
+        ).scalar_subquery()
+        if query.receive_names:
+            return TransactionalMediaServerRepository._entry_initials(session, query, fields, current, ordering)
+        receipt = select(func.count().label("total")).select_from(matching).having(current == len(generations)).subquery()
+        rows = session.execute(select(page.c.item_id, receipt.c.total).select_from(receipt.outerjoin(page, true()))
+                               .order_by(page.c.position)).all()
+        return ([key for key, _ in rows if key], rows[0][1]) if rows else None
+
+    @staticmethod
+    def _merged_entry_filters(columns: Any, query: LocalPageQuery) -> list[Any]:
+        """
+        作品属于所选分库即可入选。片名、类型和年份使用归并后的主来源字段。
+        """
+        item = LocalMediaEntry
+        clauses = []
+        if query.member_library:
+            clauses.append(columns.item_id.in_(select(item.item_id).where(
+                item.library == query.member_library, item.parent_id == "",
+            )))
+        if query.item_types:
+            kinds = {MediaType.MOVIE.value: "Movie", MediaType.TV.value: "Series"}
+            clauses.append(columns.kind.in_([kinds.get(kind, kind) for kind in query.item_types]))
+        if query.year:
+            clauses.append(columns.year == query.year)
+        if query.keyword:
+            clauses.append(or_(columns.title.contains(query.keyword, autoescape=True),
+                               columns.original.contains(query.keyword, autoescape=True)))
+        return clauses
+
+    @staticmethod
+    def _entry_page(session: Session, query: LocalPageQuery, generations: list[str],
+                    known_count: Optional[int]) -> Optional[tuple[list[str], int]]:
+        """
+        用组合索引直接定位顶层作品。页查询再次检查代号，阻止读已提交隔离下跨代拼接。
+        """
+        item = LocalMediaEntry
+        conditions = [item.library.in_(list(query.revisions)), item.parent_id == ""]
+        if query.item_types:
+            mapping = {MediaType.MOVIE.value: "Movie", MediaType.TV.value: "Series", MediaType.MUSIC.value: "MusicAlbum"}
+            conditions.append(item.kind.in_([mapping.get(kind, kind) for kind in query.item_types]))
+        if query.year:
+            conditions.append(item.year == query.year)
+        if query.keyword:
+            conditions.append(or_(item.title.contains(query.keyword, autoescape=True),
+                                  item.original.contains(query.keyword, autoescape=True)))
+        current = select(func.count()).select_from(LocalIndexState).where(
+            LocalIndexState.library.in_(list(query.revisions)), LocalIndexState.generation.in_(generations),
+        ).scalar_subquery()
+        if query.receive_names:
+            fields = select(item.item_id, item.title, item.initial, item.kind).where(*conditions).subquery().c
+            order = [column.desc() if query.descending else column.asc() for column in (fields.title, fields.item_id)]
+            return TransactionalMediaServerRepository._entry_initials(session, query, fields, current, order)
+        total = known_count
+        if total is None or query.item_types or query.year or query.keyword:
+            total = session.scalar(select(func.count()).select_from(item).where(*conditions)) or 0
+        primary = {"premiere_date": item.premiere, "rating": item.rating}.get(query.sort, item.modified)
+        ordering = [item.title, item.item_id] if query.sort == "name" else [primary, item.title, item.item_id]
+        rows = TransactionalMediaServerRepository._entry_details(session, query, conditions, current, ordering)
+        if len(rows) != min(query.limit, max(0, total - query.offset)):
+            return None
+        if not rows and session.scalar(select(current)) != len(generations):
+            return None
+        if query.receive and rows and all(row.kind == "Movie" for row in rows):
+            query.receive([(row.library, row.detail) for row in rows])
+        return [row.item_id for row in rows], total
+
+    @staticmethod
+    def _entry_details(session: Session, query: LocalPageQuery, conditions: list[Any],
+                       current: Any, ordering: list[Any]) -> list[Any]:
+        """
+        先用窄列排序并截取页，再按主键读取详情。跨库排序和深页跳转无需读取被跳过作品的卡片。
+        代号与详情在同一条语句内核对，避免跨提交读取。
+        """
+        item = LocalMediaEntry
+
+        def order(columns: list[Any]) -> list[Any]:
+            """
+            保持数据库定位页与最终响应相同的排序方向。
+            """
+            return [column.desc() if query.descending else column.asc() for column in columns]
+
+        page = select(item.id, *ordering).where(*conditions, current == len(query.revisions)).order_by(
+            *order(ordering),
+        ).offset(query.offset).limit(query.limit).subquery()
+        return list(session.execute(select(item.item_id, item.library, item.detail, item.kind).join(
+            page, item.id == page.c.id,
+        ).order_by(*order([page.c[column.key] for column in ordering]))))
+
+    @staticmethod
+    def _entry_initials(session: Session, query: LocalPageQuery, fields: Any, current: Any,
+                        ordering: list[Any]) -> Optional[tuple[list[str], int]]:
+        """
+        按普通页顺序编号后再取每组首个位置，单次数据库读取最多返回 27 个首字母。
+        """
+        indexed = select(fields.item_id, fields.title, fields.initial, fields.kind,
+                         (func.row_number().over(order_by=ordering) - 1).label("offset")).subquery().c
+        first = select(indexed, func.row_number().over(
+            partition_by=indexed.initial, order_by=indexed.offset,
+        ).label("priority")).where(indexed.initial != "", indexed.title != "")
+        if not query.include_music:
+            first = first.where(indexed.kind.not_in(("MusicAlbum", "Audio")))
+        matches = first.subquery()
+        names = matches.c
+        receipt = select(current.label("count")).where(current == len(query.revisions)).subquery()
+        rows = session.execute(select(names.item_id, names.title, names.kind, names.initial, names.offset).select_from(
+            receipt.outerjoin(matches, names.priority == 1),
+        ).order_by(names.offset)).all()
+        if not rows or query.receive_names is None:
+            return None
+        query.receive_names([MediaServerBrowseName(row.offset, row.item_id, row.title, row.kind, row.initial)
+                             for row in rows if row.item_id])
+        return [], 0
+
+    @staticmethod
+    def _legacy_page(session: Session, query: LocalPageQuery) -> tuple[list[str], int]:
+        """
+        旧库仍未完成首次校准时保留原有 JSON 查询及纳秒顺序。
+        """
         item = MediaServerItem
         note = item.note
         conditions = [item.server == LOCAL_MEDIA_SERVER, item.library.in_(list(query.revisions)),
@@ -171,24 +347,101 @@ class TransactionalMediaServerRepository:
         # 文件修改时间以纳秒保存。先提取 JSON 标量再转 64 位，避免 PostgreSQL 先按 INTEGER 溢出。
         primary = sort.get(query.sort, note["modified"].as_string().cast(BigInteger))
         ordering = [primary, title, item.item_id] if query.sort != "name" else [title, item.item_id]
+        total = session.scalar(select(func.count()).select_from(item).where(*conditions)) or 0
+        order = [column.desc() if query.descending else column.asc() for column in ordering]
+        keys = session.scalars(select(item.item_id).where(*conditions).order_by(*order)
+                               .offset(query.offset).limit(query.limit))
+        return [key for key in keys if key], total
+
+    def local_candidates(self, query: LocalCandidateQuery) -> Optional[dict[str, list[bytes]]]:
+        """
+        只读取命中标题或编号的作品及相关季集。回执和内容在同一 SQL 快照中读取。
+        """
+        if not query.revisions or not (query.ids or query.titles):
+            return {}
+        entry = LocalMediaEntry
+        state = LocalIndexState
+        conditions = (entry.library.in_(list(query.revisions)), entry.parent_id == "")
+        matches = []
+        if query.ids:
+            matches.append(select(entry.id).where(*conditions, entry.provider_id.in_(query.ids)))
+        if query.titles:
+            matches.append(select(entry.id).where(*conditions, entry.title.in_({title.casefold() for title in query.titles})))
+        keys = (matches[0].union(matches[1]) if len(matches) == 2 else matches[0]).cte()
+        works = select(entry.library, entry.item_id, entry.detail, entry.id).join(keys, entry.id == keys.c.id).cte()
+        children = select(entry.library, entry.detail, entry.id).join(
+            works, (entry.library == works.c.library) & (entry.work_id == works.c.item_id),
+        ).where(entry.kind == ("Episode" if query.include_episodes else "Season"))
+        cards = select(works.c.library, works.c.detail, works.c.id).union_all(children).subquery()
+        statement = select(state.library, state.fingerprint, cards.c.detail).outerjoin(
+            cards, state.library == cards.c.library,
+        ).where(state.library.in_(list(query.revisions))).order_by(cards.c.id)
         with self._session_factory() as session:
-            versions = session.execute(select(LocalLibraryRevision.library, LocalLibraryRevision.fingerprint).where(
-                LocalLibraryRevision.library.in_(list(query.revisions))))
-            if dict(versions.tuples().all()) != query.revisions:
-                return None
-            total = session.scalar(select(func.count()).select_from(item).where(*conditions)) or 0
-            order = [column.desc() if query.descending else column.asc() for column in ordering]
-            keys = session.scalars(select(item.item_id).where(*conditions).order_by(*order)
-                                   .offset(query.offset).limit(query.limit))
-            return [key for key in keys if key], total
+            revisions: dict[str, str] = {}
+            result: dict[str, list[bytes]] = {}
+            for library, fingerprint, detail in session.execute(statement):
+                revisions[library] = fingerprint
+                if detail is not None:
+                    result.setdefault(library, []).append(detail)
+        return result if revisions == query.revisions else None
+
+    def local_snapshot(self, library: str, scope_key: str) -> Optional[LocalIndexBatch]:
+        """
+        单条查询取得同代目录贡献和回执，只在可重建缓存失效时读取。
+
+        :param library: 已授权的分库编号
+        :param scope_key: 根目录、实例、合并配置和音乐开关摘要
+        :return: 已提交的原始目录，不重复载入可以从目录推导的作品和版本
+        """
+        state = LocalIndexState
+        directory = LocalDirectory
+        with self._session_factory() as session:
+            statement = select(state.fingerprint, state.manifest, directory.directory_id, directory.relative_path,
+                               directory.digest, directory.listing, directory.cards).join_from(
+                state, directory, state.library == directory.library,
+            ).where(state.library == library, state.scope_key == scope_key)
+            batch = None
+            for row in session.execute(statement.execution_options(yield_per=128)):
+                if batch is None:
+                    batch = LocalIndexBatch(library, scope_key, row.fingerprint, row.manifest, {}, [], [])
+                batch.directories[row.directory_id] = dict(relative_path=row.relative_path, digest=row.digest,
+                                                           listing=row.listing, cards=row.cards)
+            if batch and len(batch.directories) == batch.manifest.get("directories"):
+                return batch
+            return None
+
+    def local_generations(self) -> dict[str, str]:
+        """
+        在目录扫描前关闭读会话，避免远端访问期间占有数据库连接。
+        """
+        with self._session_factory() as session:
+            return dict(session.execute(select(LocalIndexState.library, LocalIndexState.generation)).tuples().all())
+
+    def local_revisions(self, expected: dict[str, str]) -> dict[str, str]:
+        """
+        校准结束后用一次轻量查询复核提交代和兼容投影回执，无需读取作品。
+        """
+        if not expected:
+            return {}
+        state, legacy = LocalIndexState, LocalLibraryRevision
+        with self._session_factory() as session:
+            rows = session.execute(select(state.library, state.generation, legacy.fingerprint).outerjoin(
+                legacy, (legacy.library == state.library) & (legacy.fingerprint == state.fingerprint),
+            )).all()
+        if {library: generation for library, generation, _ in rows} != expected:
+            return {}
+        return {library: fingerprint for library, _, fingerprint in rows if fingerprint is not None}
 
     def replace_local(self, items: list[MediaServerSyncItem], libraries: Optional[set[str]],
-                      revisions: dict[str, str]) -> tuple[int, int]:
+                      revisions: dict[str, str], *, batches: Optional[list[LocalIndexBatch]] = None,
+                      expected: Optional[dict[str, str]] = None, incremental: bool = False) -> tuple[int, int]:
         """
         所有目录确认成功后才开启写事务。只替换本地投影，保留未扫描的分库和所有外部服务。
         """
-        payloads = [self._payload(item) for item in items]
-        return self._write(lambda repository: repository.replace_local(payloads, libraries, revisions))
+        payloads = (self._payload(item) for item in items)
+        return self._write(lambda repository: repository.replace_local(
+            payloads, libraries, revisions, batches=batches, expected=expected, incremental=incremental,
+        ))
 
     def delete_item(self, *, server: str, item_id: str) -> int:
         """
