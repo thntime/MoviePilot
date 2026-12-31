@@ -65,6 +65,22 @@
         "ChainBase.async_search_musicdock_torrents": 1
       },
       "reason": "MusicDock 搜索复用同步 HTTP 客户端，而异步搜索事件循环不能直接阻塞；只把这一个站点搜索调用移到工作线程。"
+    },
+    {
+      "key": "app/adapters/system/plugin/package.py:app.runtime.execution.run_in_threadpool_to_completion",
+      "owners": {
+        "PluginPackageManager.__async_download_files": 1,
+        "PluginPackageManager.__async_install_from_release": 1
+      },
+      "reason": "插件包下载写归档与从 release 安装解包都是同步文件 I/O，异步流程通过宿主 run_in_threadpool_to_completion 投递线程池并等待完成，避免阻塞事件循环，沿用上游统一短命任务调度边界。"
+    },
+    {
+      "key": "app/modules/anilist/anilist.py:app.runtime.execution.run_in_threadpool_to_completion",
+      "owners": {
+        "AniListApi._async_translation_map": 1,
+        "AniListApi._download_translations": 4
+      },
+      "reason": "AniList 中文翻译映射与下载沿用同步 HTTP/文件读写实现，异步接口需要把整段同步调用及逐块文件 open/write/close 投递宿主线程池，避免阻塞事件循环。"
     }
   ]
 }
