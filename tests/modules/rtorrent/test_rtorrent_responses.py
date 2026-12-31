@@ -227,3 +227,65 @@ def test_hash_checking_is_unknown_when_query_fails(client):
 
     assert client.is_hash_checking("ABC") is None
     assert client.is_hash_checking("") is None
+
+
+def test_selected_rows_preserve_partial_completion_and_fail_closed(client, torrent_row):
+    """
+    稀疏候选仅拉取目标详情，校验错误和不完整批次不能被当成任务不存在。
+    """
+    torrent_row[-1] = 1
+    summary = [["ABC", "keep"], ["OLD", "keep,已整理"]]
+    client._proxy.d.multicall2.return_value = summary
+    client._proxy.system.multicall.return_value = [[v] for v in torrent_row]
+    rows = client.get_completed_torrents(tags="keep", transfer=True)
+    assert len(rows) == 1 and rows[0]["complete"] == 1 and rows[0]["progress"] == 25
+    assert {call["params"][0] for call in client._proxy.system.multicall.call_args.args[0]} == {"ABC"}
+    assert client.get_torrents(ids="other") == ([], False)
+    client._proxy.system.multicall.return_value = []
+    assert client.get_torrents(ids="abc") == ([], True)
+    client._proxy.system.multicall.return_value = [{}] * len(torrent_row)
+    client._proxy.d.multicall2.side_effect = [summary, [torrent_row]]
+    assert client.get_torrents(ids="abc")[0] == rows
+
+
+def test_direct_hash_and_completion_summary_skip_unrelated_details(client, torrent_row):
+    """
+    已知主键直接批量调用，整理在摘要中排除未完成任务，同时保留选中部分已完成的任务。
+    """
+    key = "A" * 40
+    torrent_row[0] = key
+    torrent_row[-1] = 1
+    client._proxy.system.multicall.return_value = [[v] for v in torrent_row]
+    assert client.get_torrents(ids=key.lower())[0][0]["hash"] == key
+    client._proxy.d.multicall2.assert_not_called()
+    client._proxy.d.multicall2.return_value = [[key, "", 0, 1, 8], ["OTHER", "", 0, 1, 0], ["NEXT", "", 0, 0, 5]]
+    assert [row["hash"] for row in client.iter_transfer(None)] == [key]
+    assert {entry["params"][0] for entry in client._proxy.system.multicall.call_args.args[0]} == {key}
+
+
+def test_temporary_tag_reads_only_hash_and_labels(client, monkeypatch):
+    """
+    临时标签按主视图顺序匹配，短暂断线后仍能找到首个任务并清理标签。
+    """
+    monkeypatch.setattr("time.sleep", lambda _delay: None)
+    client._proxy.d.multicall2.side_effect = [OSError(), [["A", "other"], ["B", "tmp, MP"], ["C", "tmp"]]]
+    client.remove_torrents_tag = Mock()
+    assert client.get_torrent_id_by_tag("tmp") == "B"
+    client._proxy.d.multicall2.assert_called_with("", "main", "d.hash=", "d.custom1=")
+    client._proxy.system.multicall.assert_not_called()
+    client.remove_torrents_tag.assert_called_once_with(ids="B", tag=["tmp"])
+
+
+def test_downloading_skips_finished_and_partial_selection_before_details(client, torrent_row):
+    """
+    处于下载中的任务只取未完成的详情，选集已完成的任务不参与，详情阶段仍复核实时进度。
+    """
+    client._proxy.d.multicall2.return_value = [
+        ["FULL", "keep", 1, 1, 1000], ["PART", "keep", 0, 1, 250], ["ABC", "keep", 0, 0, 250],
+    ]
+    client._proxy.system.multicall.return_value = [[v] for v in torrent_row]
+    assert [item["hash"] for item in client.get_downloading_torrents()] == ["ABC"]
+    assert {call["params"][0] for call in client._proxy.system.multicall.call_args.args[0]} == {"ABC"}
+    torrent_row[-1] = 1
+    client._proxy.system.multicall.return_value = [[v] for v in torrent_row]
+    assert client.get_downloading_torrents() == []

@@ -1,6 +1,6 @@
 ---
 name: moviepilot-api
-version: 90
+version: 91
 description: >-
   Use this skill for MoviePilot product operations such as media search, torrent
   search, downloads, subscriptions, library checks, sites, storage, workflows,

@@ -138,6 +138,20 @@ analysis cache; startup injects it.
   `search/`, `media/`) keep class identity and event wrappers on `facade.py` and
   isolate queue, planning, execution, settlement and cache adapters in
   single-word owner modules, and retired single-file monoliths must not return.
+- Short-lived jobs share admission, cancellation and shutdown in
+  `runtime/workers/`. `adapters/system/workers/` owns process I/O, protocol
+  and temporary directories. `startup/composition/workers/entry.py` selects
+  only registered handlers and imports them after the handshake. Each job
+  exits before the host validates and publishes its files. Local media
+  retains its refresh and transaction owners. AniList keeps HTTP in the
+  host and uses the managed completion helper for asynchronous file I/O
+  and cancellable index builds under the shared snapshot lock. Remote
+  monitoring keeps account access, directory enumeration and dispatch in
+  the host. Only local snapshot migration and full rebuilding run in a
+  worker. Incremental updates use one SQLite transaction per storage.
+- Plugin download staging uses the managed completion helper for copying
+  raw files and extracting releases. Cancellation must finish the current
+  file operation before the installation owner can remove its workspace.
 - Automatic subscription refresh policy and restartable time-slot facts belong
   to `application/subscription/refresh.py`; `chain/subscribe/poll.py` owns the
   finite set of in-flight site futures through real completion, and
@@ -207,6 +221,10 @@ analysis cache; startup injects it.
   (`app.agent.llm.LLMHelper`, `app.helper.llm`) resolve through exact
   `SYMBOL_ALIASES`. Models created by `LLMHelper.get_llm()` own dedicated HTTP
   clients closed via `LLMHelper.close_llm()`.
+- Model-specific SDK patches and request option tables live under
+  `app/agent/llm/patches/` by provider or protocol. The loader selects
+  patches for the actual client adapter and installs them before construction.
+  Importing the helper or loader leaves provider SDKs unloaded.
 - `app/agent/evidence/` owns per-turn in-memory knowledge and request projection.
   Tools publish a safe receipt before logging; only the main model receives the
   temporary content. Summarization inputs and state commands redact it at their

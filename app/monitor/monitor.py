@@ -11,6 +11,7 @@ from threading import Lock, Thread
 from typing import Any, Callable, Dict, List, Optional, Tuple, cast
 
 from apscheduler.schedulers.background import BackgroundScheduler
+from watchfiles import Change
 
 from app.adapters.system.host import SystemUtils
 from app.application.directory import DirectoryHelper
@@ -109,7 +110,7 @@ class Monitor(ConfigReloadMixin, metaclass=SingletonClass):
             retry_abandoned_callback=self.__dispatcher_retry_abandoned,
         )
         # 快照存储
-        self._store = SnapshotStore()
+        self._store = SnapshotStore(cancel=self._work_stop_event)
         # 远程轮询监控
         self._poller = RemotePoller(store=self._store, dispatcher=self._dispatcher,
                                     alert_cb=self.__poller_alert)
@@ -297,7 +298,7 @@ class Monitor(ConfigReloadMixin, metaclass=SingletonClass):
                 return False
             # 远程目录监控 - 使用智能间隔
             # 先尝试加载已有快照获取文件数量
-            snapshot_data = self._store.load(storage)
+            snapshot_data = self._store.summary(storage)
             snapshot_is_current = bool(
                 snapshot_data and snapshot_data.get('version') == SnapshotStore.VERSION
             )
@@ -853,6 +854,8 @@ class Monitor(ConfigReloadMixin, metaclass=SingletonClass):
             for file_path in mon_path.rglob("*"):
                 # 扩展名判断是纯字符串运算，先过滤能省掉大量 FUSE 挂载上昂贵的 stat
                 if not self._dispatcher.is_transfer_candidate_path(file_path):
+                    continue
+                if not LocalDirectoryWatcher.WATCH_FILTER(Change.added, str(file_path)):
                     continue
                 try:
                     if not file_path.is_file():

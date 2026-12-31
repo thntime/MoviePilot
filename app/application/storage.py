@@ -10,6 +10,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
+from dataclasses import dataclass
 from functools import partial, wraps
 from typing import Any, Callable, Iterator, Mapping, Optional, ParamSpec, Sequence, TypeVar, cast
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -472,6 +473,21 @@ class StorageSnapshot:
         return bound
 
 
+_scan_accounts: ContextVar[list[StorageConf] | None] = ContextVar("scan_accounts", default=None)
+
+
+@contextmanager
+def scan_storage_accounts(accounts: list[StorageConf]) -> Iterator[None]:
+    """
+    只在独立扫描进程内提供本批所需的实例快照，避免装配配置数据库或隐式取得其它账号。
+    """
+    token = _scan_accounts.set(accounts)
+    try:
+        yield
+    finally:
+        _scan_accounts.reset(token)
+
+
 class StorageHelper:
     """
     按实例 ID 或旧类型别名管理存储，所有写入只修改事务内的最新配置。
@@ -484,6 +500,8 @@ class StorageHelper:
 
         旧数据的确定性 ID 仅存在于返回视图，读取不会迁移或重写数据库。
         """
+        if (accounts := _scan_accounts.get()) is not None:
+            return accounts
         value = get_configured_system_config().get(SystemConfigKey.Storages)
         return [StorageConf(**item) for item in normalize_storage_configurations(value) or []]
 
@@ -614,6 +632,17 @@ def _storage_reference_view(value: Any, aliases: set[str], reference: str, *, st
     return value
 
 
+@dataclass(slots=True)
+class SnapshotOutput:
+    """
+    仅用于监控与内置存储之间的逐条写入。第三方仍收到上次快照字典。
+    """
+
+    write: Callable[[str, Any], None]
+    retain: Callable[[str], None]
+    previous: Callable[[], dict[str, Any] | None]
+
+
 class StorageModuleCallPolicy:
     """
     给旧插件提供首实例的类型视图，后续实例只交给明确支持实例的插件或绑定适配器。
@@ -726,6 +755,9 @@ class StorageModuleCallPolicy:
             key: reference if key == "storage" else _storage_reference_view(value, aliases, reference)
             for key, value in kwargs.items()
         }
+
+        if method == "snapshot_storage" and isinstance(output := kwargs.get("previous_snapshot"), SnapshotOutput):
+            call_kwargs["previous_snapshot"] = output.previous()
 
         def project_result(value: Any) -> Any:
             """

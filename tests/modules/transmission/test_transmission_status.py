@@ -58,3 +58,39 @@ def test_normalize_state_uses_transmission_rpc_status_values(status: Status, exp
     normalize = getattr(TransmissionModule, "_TransmissionModule__normalize_torrent_state")
 
     assert normalize(status) == expected.value
+
+
+def test_summary_selects_batches_and_rechecks_changed_labels():
+    """
+    只为候选种子拉取详情，二次过滤期间已完成整理的任务，RPC 故障丢弃整个结果。
+    """
+    tasks = [SimpleNamespace(status=Status.SEEDING, hash_string=str(i), labels=["mp"]) for i in range(505)]
+    client = _client()
+    client.trc.get_torrents.side_effect = [tasks, tasks[:500], [SimpleNamespace(status=Status.SEEDING, labels=["已整理"]),
+                                                                *tasks[501:]]]
+    assert client.get_completed_torrents(tags="mp", transfer=True) == tasks[:500] + tasks[501:]
+    requests = client.trc.get_torrents.call_args_list
+    assert requests[0].kwargs["arguments"] == ["id", "hashString", "status", "labels"]
+    assert [len(c.kwargs["ids"]) for c in requests[1:]] == [500, 5]
+    client.trc.get_torrents.side_effect = [tasks, tasks[:500], OSError(), OSError()]
+    client.reconnect = MagicMock()
+    assert client.get_completed_torrents(tags="mp", transfer=True) is None
+    client.reconnect.assert_called_once()
+    client.trc.get_torrents.side_effect = [tasks]
+    assert client.get_completed_torrents(tags="missing", transfer=True) == []
+
+
+def test_transfer_projects_compact_details_per_batch():
+    """
+    第一条任务交付时不能读取第二批，整理不要求 Tracker 列表，公开列表字段保持不变。
+    """
+    tasks = [SimpleNamespace(hash_string=str(i), labels=["mp"], status=Status.SEEDING) for i in range(501)]
+    client = Transmission.__new__(Transmission)
+    client.trc = MagicMock()
+    client.trc.get_torrents.side_effect = [tasks, tasks[:500], tasks[500:]]
+    rows = client.iter_transfer("mp")
+    assert next(rows) is tasks[0]
+    assert client.trc.get_torrents.call_count == 2
+    assert "trackerStats" not in client.trc.get_torrents.call_args.kwargs["arguments"]
+    assert "trackerStats" in client._trarg
+    assert list(rows) == tasks[1:]

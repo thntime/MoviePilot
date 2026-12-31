@@ -122,3 +122,65 @@ def test_select_download_files_refuses_start_when_unwanted_priority_never_settle
     assert ok is False
     assert "未确认" in msg
     server.start_torrents.assert_not_called()
+
+
+def test_paged_query_retries_drift_and_discards_incomplete_page():
+    """
+    页间删除造成锚点变化时重新查询，后续页失败不能返回部分成功。
+    """
+    client = Qbittorrent.__new__(Qbittorrent)
+    first = [{"hash": str(i), "tags": "mp", "progress": 1} for i in range(500)]
+    other = {"hash": "new", "tags": "mp,已整理", "progress": 1}
+    client.qbc = Mock()
+    client.qbc.torrents_info.side_effect = [first, [other], first, [first[-1], other]]
+    assert client.get_completed_torrents(tags="mp", transfer=True) == first
+    assert [c.kwargs["offset"] for c in client.qbc.torrents_info.call_args_list] == [0, 499, 0, 499]
+    client.qbc.torrents_info.side_effect = [first, ConnectionError()]
+    assert client.get_torrents() == ([], True)
+    client.qbc.torrents_info.side_effect = [first, [], first, []]
+    assert client.get_torrents() == ([], True)
+    client.qbc.torrents_info.side_effect = [[other], [], []]
+    assert client.get_torrents(ids=[str(i) for i in range(401)])[0] == [other]
+
+
+def test_native_tag_shortcuts_and_legacy_local_filter():
+    """
+    原生筛选选择一个必要标签，保留多标签复核。临时标签命中后不应再读取下一页。
+    """
+    client = Qbittorrent.__new__(Qbittorrent)
+    client.qbc = Mock()
+    client.qbc.app_web_api_version.return_value = "2.8.3"
+    client.qbc.torrents_info.return_value = [{"hash": str(i), "tags": "tmp"} for i in range(500)]
+    assert client._Qbittorrent__get_last_add_torrentid_by_tag("tmp") == "0"
+    client.qbc.torrents_info.assert_called_once_with(torrent_hashes=None, status_filter=None, limit=500, offset=0,
+                                                  tag="tmp")
+    row = {"hash": "one", "tags": "MP,TV", "progress": 1}
+    client.qbc.torrents_info.return_value = [row, {"hash": "two", "tags": "MP"}]
+    assert list(client.iter_transfer("MP, TV")) == [row]
+    assert client.qbc.torrents_info.call_args.kwargs["tag"] == "MP"
+    client.qbc.app_web_api_version.assert_called_once()
+    client.qbc = Mock()
+    client.qbc.app_web_api_version.return_value = "2.8.2"
+    client.qbc.torrents_info.return_value = [row, {"hash": "other", "tags": "other"}]
+    assert client.get_torrents(tags="MP") == ([row], False)
+    assert "tag" not in client.qbc.torrents_info.call_args.kwargs
+
+
+def test_rejected_add_targets_hash_then_streams_only_v2_aliases():
+    """
+    只有 v2 别名主键未命中时逐页查找，丢弃没有实际哈希证据的同名任务。
+    """
+    from app.modules.qbittorrent import QbittorrentModule
+
+    module = object.__new__(QbittorrentModule)
+    server = Mock()
+    v1, v2 = "a" * 40, "b" * 64
+    server.get_torrents.return_value = ([{"hash": v1}], False)
+    assert module._find_rejected_task(server, frozenset([v1]), "temp") == (v1, False)
+    server.get_torrents.assert_called_once_with(ids=[v1])
+    server.iter_torrents.assert_not_called()
+    server.get_torrents.return_value = ([], False)
+    server.iter_torrents.return_value = iter([{"hash": v1, "infohash_v2": v2}])
+    assert module._find_rejected_task(server, frozenset([v2]), "temp") == (v1, False)
+    server.iter_torrents.side_effect = ConnectionError()
+    assert module._find_rejected_task(server, frozenset([v2]), "temp") == (None, True)
