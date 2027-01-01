@@ -194,6 +194,20 @@ def _same_work_matched(
     if not candidate:
         logger.debug(f"{torrent.site_name} - {torrent.title} 按名称未识别到作品，保留别名匹配结果")
         return True
+    target_identity = resolve_media_identity(media=mediainfo)
+    candidate_identity = resolve_media_identity(media=candidate)
+    both_dated = bool(getattr(mediainfo, "year", None)) and bool(getattr(torrent_meta, "year", None))
+    if (
+        both_dated
+        and str(mediainfo.year)[:4] != str(torrent_meta.year)[:4]
+    ):
+        # 年度连载资源年份晚于剧集首播年，只接受明确识别为同一作品的结果。
+        return (
+            candidate.type == mediainfo.type
+            and all(target_identity)
+            and all(candidate_identity)
+            and target_identity == candidate_identity
+        )
     matched, evidence = TorrentHelper.match_same_work_evidence(
         target_mediainfo=mediainfo,
         candidate_mediainfo=candidate,

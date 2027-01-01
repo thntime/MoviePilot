@@ -291,3 +291,136 @@ def test_undated_alias_survives_unrelated_cached_recognition(monkeypatch, cache_
 
     assert search_module._match_source(torrent, MetaInfo(torrent.title), sequel, {}) == "title"
     media_chain.recognize_by_meta.assert_called_once()
+
+
+ANNUAL_ARC_TITLES = [
+    "斗罗大陆Ⅱ绝世唐门 年番4 (2026) 4K WEB-DL 2160p-臻彩-第186集",
+    "斗罗大陆Ⅱ绝世唐门（2026）4K 10bit 立体环绕声 更至EP186 S01E185-E186",
+    "斗罗大陆Ⅱ 绝世唐门\u200e (2026) 4K SDR 臻彩 中字【1.3GB/集】更186集，斗罗大陆2",
+]
+
+
+@pytest.fixture
+def annual_arc_target() -> MediaInfo:
+    """
+    构造单季跨年播出的年度连载动画目标，首播 2023，更新到 2026/2027。
+    """
+    return MediaInfo(
+        media_source=MediaSource.TMDB,
+        media_id="228429",
+        tmdb_id=228429,
+        title="斗罗大陆Ⅱ绝世唐门",
+        original_title="斗罗大陆Ⅱ绝世唐门",
+        names=["斗罗大陆Ⅱ绝世唐门", "斗罗大陆2：绝世唐门", "Soul Land 2: The Peerless Tang Clan"],
+        type=MediaType.TV,
+        year="2023",
+        first_air_date="2023-06-24",
+        last_air_date="2026-12-11",
+        next_episode_to_air={"air_date": "2027-01-01", "episode_number": 186, "season_number": 1},
+        status="Returning Series",
+        number_of_episodes=202,
+        number_of_seasons=1,
+        season_years={1: "2023"},
+        seasons={1: list(range(1, 203))},
+    )
+
+
+@pytest.mark.parametrize("title", ANNUAL_ARC_TITLES)
+def test_annual_arc_later_year_matches_single_season_target(annual_arc_target, title):
+    """
+    年度连载单季跨年播出时，后续年度资源仍匹配同一作品。
+    """
+    torrent = TorrentInfo(
+        title=title,
+        category=MediaType.TV.value,
+        download_type="netdisk",
+        netdisk_platform="quark",
+    )
+
+    assert TorrentHelper.match_torrent(annual_arc_target, MetaInfo(title), torrent)
+
+
+@pytest.mark.parametrize(("title", "recognized"), [
+    (ANNUAL_ARC_TITLES[0], False),
+    (ANNUAL_ARC_TITLES[1], True),
+    (ANNUAL_ARC_TITLES[2], True),
+])
+def test_annual_arc_later_year_passes_identity_check(
+    annual_arc_target, monkeypatch, title, recognized
+):
+    """
+    年番资源经同作品识别确认，或识别不到反证时，都能进入最终结果。
+    """
+    torrent = TorrentInfo(
+        title=title,
+        category=MediaType.TV.value,
+        download_type="netdisk",
+        netdisk_platform="quark",
+    )
+    media_chain = Mock()
+    media_chain.recognize_by_meta.return_value = annual_arc_target if recognized else None
+    monkeypatch.setattr(search_module, "MediaChain", Mock(return_value=media_chain))
+
+    assert search_module._match_source(
+        torrent, MetaInfo(title), annual_arc_target, {}
+    ) == "title"
+    media_chain.recognize_by_meta.assert_called_once()
+
+
+def test_annual_arc_first_year_pack_still_matches(annual_arc_target):
+    """
+    首播年份的旧合集继续按原标题匹配，不受后续年度篇放宽影响。
+    """
+    torrent = TorrentInfo(
+        title="斗罗大陆Ⅱ绝世唐门 年番1 (2023)",
+        category=MediaType.TV.value,
+        download_type="netdisk",
+        netdisk_platform="quark",
+    )
+
+    assert TorrentHelper.match_torrent(annual_arc_target, MetaInfo(torrent.title), torrent)
+
+
+def test_annual_arc_same_name_other_work_still_rejected(annual_arc_target, monkeypatch):
+    """
+    资源名称相同但识别为另一部同年份作品时，仍不得按年度续篇接收。
+    """
+    title = ANNUAL_ARC_TITLES[1]
+    torrent = TorrentInfo(
+        title=title,
+        category=MediaType.TV.value,
+        download_type="netdisk",
+        netdisk_platform="quark",
+    )
+    remake = MediaInfo(
+        media_source=MediaSource.TMDB,
+        media_id="999999",
+        tmdb_id=999999,
+        title="斗罗大陆Ⅱ绝世唐门",
+        type=MediaType.TV,
+        year="2026",
+        season_years={1: "2026"},
+        seasons={1: list(range(1, 30))},
+    )
+    media_chain = Mock()
+    media_chain.recognize_by_meta.return_value = remake
+    monkeypatch.setattr(search_module, "MediaChain", Mock(return_value=media_chain))
+
+    assert search_module._match_source(
+        torrent, MetaInfo(title), annual_arc_target, {}
+    ) is None
+
+
+def test_annual_arc_year_outside_airing_range_still_rejected(annual_arc_target):
+    """
+    超出目标已知播出年份范围的资源不得借年度续篇名义放行。
+    """
+    title = "斗罗大陆Ⅱ绝世唐门 年番4 (2028) 4K WEB-DL 2160p-臻彩-第190集"
+    torrent = TorrentInfo(
+        title=title,
+        category=MediaType.TV.value,
+        download_type="netdisk",
+        netdisk_platform="quark",
+    )
+
+    assert not TorrentHelper.match_torrent(annual_arc_target, MetaInfo(title), torrent)

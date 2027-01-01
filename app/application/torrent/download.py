@@ -887,6 +887,71 @@ class TorrentHelper:
         return False
 
     @staticmethod
+    def _parse_year(value: object) -> Optional[int]:
+        """
+        从日期或年份文本中提取四位年份。
+
+        :param value: 日期、年份或其字符串形式
+        :return: 四位年份；无法解析时返回 None
+        """
+        if value is None:
+            return None
+        match = re.match(r"^\s*(\d{4})", str(value))
+        return int(match.group(1)) if match else None
+
+    @staticmethod
+    def _single_season_airing_years(mediainfo: MediaInfo) -> set[str]:
+        """
+        返回单季跨年连载覆盖的年份集合，无跨年证据时返回空集合。
+
+        只有媒体只有一季，且首播日期、最近播出日期或下一集日期证明该季跨越多
+        个年份时，才把后续播出年份视为同一季的年度篇章。多季作品继续按各季
+        首播年份匹配，不用整剧跨度放宽单季校验。
+
+        :param mediainfo: 目标媒体信息
+        :return: 单季跨年覆盖的年份字符串集合
+        """
+        season_years = getattr(mediainfo, "season_years", None) or {}
+        if len(season_years) != 1:
+            return set()
+        next_episode = getattr(mediainfo, "next_episode_to_air", None)
+        if isinstance(next_episode, Mapping):
+            next_air_date = next_episode.get("air_date")
+        else:
+            next_air_date = getattr(next_episode, "air_date", None)
+        years = {
+            year
+            for raw in (
+                getattr(mediainfo, "year", None),
+                *season_years.values(),
+                getattr(mediainfo, "first_air_date", None),
+                getattr(mediainfo, "last_air_date", None),
+                next_air_date,
+            )
+            if (year := TorrentHelper._parse_year(raw)) is not None
+        }
+        if not years or max(years) <= min(years):
+            return set()
+        return {str(year) for year in range(min(years), max(years) + 1)}
+
+    @staticmethod
+    def _tv_match_years(mediainfo: MediaInfo) -> set[str]:
+        """
+        返回电视剧资源可接受的年份集合。
+
+        :param mediainfo: 目标媒体信息
+        :return: 各季首播年及单季跨年连载覆盖年的字符串集合
+        """
+        season_years = getattr(mediainfo, "season_years", None) or {}
+        years = {
+            str(year)
+            for raw in season_years.values()
+            if (year := TorrentHelper._parse_year(raw)) is not None
+        }
+        years.update(TorrentHelper._single_season_airing_years(mediainfo))
+        return years
+
+    @staticmethod
     def match_torrent(
             mediainfo: MediaInfo,
             torrent_meta: MetaBase,
@@ -929,9 +994,12 @@ class TorrentHelper:
         if mediainfo.year:
             if mediainfo.type == MediaType.TV:
                 # 剧集年份，每季的年份可能不同，没年份时不比较年份（很多剧集种子不带年份）
-                if torrent_meta.year and torrent_meta.year not in [year for year in
-                                                                   mediainfo.season_years.values()]:
-                    logger.debug(f'{torrent.site_name} - {torrent.title} 年份不匹配 {mediainfo.season_years}')
+                torrent_year = str(torrent_meta.year or "")[:4]
+                if torrent_year and torrent_year not in TorrentHelper._tv_match_years(mediainfo):
+                    logger.debug(
+                        f'{torrent.site_name} - {torrent.title} 年份不匹配 '
+                        f'{mediainfo.season_years}'
+                    )
                     return False
             else:
                 # 电影年份，上下浮动1年，没年份时不通过
@@ -991,10 +1059,12 @@ class TorrentHelper:
         :param torrent_meta: 资源识别信息
         :return: 命中包含匹配时返回 True
         """
-        target_years = {str(mediainfo.year)} if mediainfo.year else set()
-        target_years.update(
-            str(year) for year in (getattr(mediainfo, "season_years", None) or {}).values() if year
-        )
+        if mediainfo.type == MediaType.TV:
+            target_years = TorrentHelper._tv_match_years(mediainfo)
+            if mediainfo.year:
+                target_years.add(str(mediainfo.year))
+        else:
+            target_years = {str(mediainfo.year)} if mediainfo.year else set()
         if not target_years:
             return False
         raw_title = torrent_meta.org_string or torrent.title or ""
@@ -1115,12 +1185,23 @@ class TorrentHelper:
             torrent_meta: MetaBase,
     ) -> bool:
         """
-        判断是否需要对仅靠别名命中的剧集再识别一次。
+        判断是否需要对剧集资源再识别一次确认作品身份。
 
-        目标和资源只有一侧缺年份时才消歧。两侧都有年份时沿用普通年份校验，
-        两侧都缺年份时按别名兜底，避免用无日期约束的同名查询排除资源。
+        单季跨年目标遇到落在已知播出跨度内的不同年份时，年度续篇必须再识别；
+        只有一侧缺年份时沿用别名消歧；两侧年份相同或都缺年份时不额外识别，
+        避免用无日期约束的同名查询排除资源。
         """
-        if mediainfo.type != MediaType.TV or bool(mediainfo.year) == bool(torrent_meta.year):
+        if mediainfo.type != MediaType.TV:
+            return False
+        media_has_year = bool(getattr(mediainfo, "year", None))
+        torrent_has_year = bool(getattr(torrent_meta, "year", None))
+        if media_has_year and torrent_has_year:
+            media_year = str(mediainfo.year)[:4]
+            torrent_year = str(torrent_meta.year)[:4]
+            if media_year == torrent_year:
+                return False
+            return torrent_year in TorrentHelper._single_season_airing_years(mediainfo)
+        if media_has_year == torrent_has_year:
             return False
         media_titles = {
             text_tools.normalize_upper(value)
