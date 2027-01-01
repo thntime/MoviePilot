@@ -1625,7 +1625,22 @@ save(rate_limit=8192)
 assert_downloads_untouched()
 assert _current_rate_limit_bytes() == 8192 * 1024
 
-save(speed_schedule=[{"start": "00:00", "end": "00:00", "limit": 1}])
+save(speed_schedule=[
+    {"start": "00:00", "end": "12:00", "limit": 1},
+    {"start": "12:00", "end": "00:00", "limit": 2},
+])
+assert_downloads_untouched()
+assert _current_rate_limit_bytes() in {1 * 1024 * 1024, 2 * 1024 * 1024}
+
+save(schedule_enabled=False)
+assert_downloads_untouched()
+assert _current_rate_limit_bytes() == 8192 * 1024
+
+save(schedule_enabled=True)
+assert_downloads_untouched()
+assert _current_rate_limit_bytes() in {1 * 1024 * 1024, 2 * 1024 * 1024}
+
+save(schedule_enabled=False)
 assert_downloads_untouched()
 assert _current_rate_limit_bytes() == 8192 * 1024
 

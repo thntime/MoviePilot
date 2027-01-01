@@ -66,6 +66,18 @@ def _flag(value: Any, default: bool) -> bool:
     return default
 
 
+def schedule_rate_limit_enabled(config: Mapping[str, Any]) -> bool:
+    """
+    判断网盘下载器配置是否采用按时段限速。
+
+    字段缺失时默认采用，保持旧配置行为；同时兼容表单遗留的字符串布尔值。
+
+    :param config: 网盘下载器 config
+    :return: 是否采用时段表
+    """
+    return _flag(config.get("schedule_enabled"), True)
+
+
 @dataclass(frozen=True, slots=True)
 class NetdiskRateLimitState:
     """
@@ -74,11 +86,13 @@ class NetdiskRateLimitState:
     :param rate_limit_kb: 下载器配置中的常驻限速，单位 KB/s
     :param effective_limit_kb: 计入时段覆盖后的当前限速，单位 KB/s
     :param scheduled: 当前是否命中时段限速
+    :param schedule_enabled: 是否采用按时段限速；旧配置缺省为 true
     """
 
     rate_limit_kb: int
     effective_limit_kb: int
     scheduled: bool
+    schedule_enabled: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,12 +208,14 @@ def _rate_limit_state_from_items(
         return None
     raw = dict(items[index].get("config") or {})
     base_kb = _non_negative_int(raw.get("rate_limit"))
-    scheduled_bytes = schedule_limit_bytes(raw.get("speed_schedule"), now)
+    schedule_enabled = schedule_rate_limit_enabled(raw)
+    scheduled_bytes = schedule_limit_bytes(raw.get("speed_schedule"), now) if schedule_enabled else None
     if scheduled_bytes is not None:
         return NetdiskRateLimitState(
             rate_limit_kb=base_kb,
             effective_limit_kb=scheduled_bytes // 1024,
             scheduled=True,
+            schedule_enabled=True,
         )
     if "rate_limit" in raw:
         effective_bytes = base_kb * 1024
@@ -209,12 +225,13 @@ def _rate_limit_state_from_items(
         rate_limit_kb=base_kb,
         effective_limit_kb=effective_bytes // 1024,
         scheduled=False,
+        schedule_enabled=schedule_enabled,
     )
 
 
 class NetdiskRateLimitService:
     """
-    读写网盘全局限速的窄应用服务，只修改首个网盘下载器的 rate_limit。
+    读写网盘全局限速与时段开关的窄应用服务，只修改首个网盘下载器的对应字段。
     """
 
     def __init__(self, config: Any = None) -> None:
@@ -245,33 +262,50 @@ class NetdiskRateLimitService:
 
     async def update(
         self,
-        rate_limit_kb: int,
+        rate_limit_kb: Optional[int] = None,
         now: Optional[datetime] = None,
+        *,
+        schedule_enabled: Optional[bool] = None,
     ) -> NetdiskRateLimitUpdateResult:
         """
-        原子更新首份网盘下载器配置的 rate_limit，并返回保存后的状态。
+        原子更新首份网盘下载器的常驻限速和/或时段开关，并返回保存后的状态。
 
-        :param rate_limit_kb: 新的常驻限速，单位 KB/s；0 表示不限速
+        :param rate_limit_kb: 新的常驻限速，单位 KB/s；0 表示不限速；空表示不改
         :param now: 参考时间，默认取本机当前时间
+        :param schedule_enabled: 是否采用时段表；空表示不改
         :return: 更新结果与待发布的完整下载器配置
-        :raises ValueError: 限速不是非负整数
+        :raises ValueError: 一个待更新字段都没传，或字段类型、范围非法
         :raises NetdiskRateLimitNotFoundError: 没有可用的网盘下载器配置
         """
-        if isinstance(rate_limit_kb, bool) or not isinstance(rate_limit_kb, int) or rate_limit_kb < 0:
+        if rate_limit_kb is None and schedule_enabled is None:
+            raise ValueError("rate_limit_kb 与 schedule_enabled 至少提供一个")
+        if rate_limit_kb is not None and (
+            isinstance(rate_limit_kb, bool) or not isinstance(rate_limit_kb, int) or rate_limit_kb < 0
+        ):
             raise ValueError("rate_limit_kb 必须是非负整数")
+        if schedule_enabled is not None and not isinstance(schedule_enabled, bool):
+            raise ValueError("schedule_enabled 必须是布尔值")
         config_service = self._config_service()
 
         def mutate(current: Any) -> tuple[bool, list[Any]]:
-            """在配置写锁内仅替换网盘下载器的 rate_limit。"""
+            """在配置写锁内仅替换网盘下载器的指定限速字段。"""
             items = list(current or [])
             index = _find_netdisk_config_index(items)
             if index is None:
                 raise NetdiskRateLimitNotFoundError("未配置网盘下载器")
             item = dict(items[index])
             raw = dict(item.get("config") or {})
-            if "rate_limit" in raw and raw.get("rate_limit") == rate_limit_kb:
+            changed = False
+            if rate_limit_kb is not None and (
+                "rate_limit" not in raw or raw.get("rate_limit") != rate_limit_kb
+            ):
+                raw["rate_limit"] = rate_limit_kb
+                changed = True
+            if schedule_enabled is not None and schedule_rate_limit_enabled(raw) != schedule_enabled:
+                raw["schedule_enabled"] = schedule_enabled
+                changed = True
+            if not changed:
                 return False, items
-            raw["rate_limit"] = rate_limit_kb
             item["config"] = raw
             items[index] = item
             return True, items

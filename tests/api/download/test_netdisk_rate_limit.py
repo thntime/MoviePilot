@@ -8,7 +8,7 @@ import copy
 import json
 from datetime import datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Optional
 
 import pytest
 from fastapi import FastAPI
@@ -22,6 +22,7 @@ from app.application.netdisk.settings import (
     NetdiskRateLimitService,
     NetdiskRateLimitState,
     NetdiskRateLimitUpdateResult,
+    SystemNetdiskSettings,
 )
 from app.schemas.download import NetdiskRateLimitUpdateRequest
 
@@ -85,12 +86,54 @@ def test_rate_limit_snapshot_reports_base_effective_and_schedule() -> None:
         rate_limit_kb=10240,
         effective_limit_kb=5120,
         scheduled=True,
+        schedule_enabled=True,
     )
     outside = service.snapshot(datetime(2026, 12, 25, 12, 0))
     assert outside == NetdiskRateLimitState(
         rate_limit_kb=10240,
         effective_limit_kb=10240,
         scheduled=False,
+        schedule_enabled=True,
+    )
+
+
+def test_rate_limit_snapshot_ignores_schedule_when_switch_is_off() -> None:
+    """关闭开关时即使命中时段也回落常驻值，时段表原样保留。"""
+    items = _downloaders()
+    items[0]["config"]["schedule_enabled"] = False
+    service = NetdiskRateLimitService(_FakeSystemConfig(items))
+
+    inside = service.snapshot(datetime(2026, 12, 25, 21, 0))
+
+    assert inside == NetdiskRateLimitState(
+        rate_limit_kb=10240,
+        effective_limit_kb=10240,
+        scheduled=False,
+        schedule_enabled=False,
+    )
+    assert items[0]["config"]["speed_schedule"] == [{"start": "20:00", "end": "22:00", "limit": 5}]
+
+
+def test_rate_limit_snapshot_switch_off_without_rate_limit_uses_system_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """关闭时段开关且没有下载器常驻值时，回落系统网盘限速。"""
+    items = _downloaders()
+    items[0]["config"].pop("rate_limit")
+    items[0]["config"]["schedule_enabled"] = False
+    monkeypatch.setattr(
+        SystemNetdiskSettings,
+        "load",
+        lambda self: SimpleNamespace(rate_limit=3 * 1024 * 1024),
+    )
+
+    state = NetdiskRateLimitService(_FakeSystemConfig(items)).snapshot(datetime(2026, 12, 25, 21, 0))
+
+    assert state == NetdiskRateLimitState(
+        rate_limit_kb=0,
+        effective_limit_kb=3072,
+        scheduled=False,
+        schedule_enabled=False,
     )
 
 
@@ -108,6 +151,7 @@ async def test_rate_limit_update_only_changes_netdisk_rate_limit() -> None:
         rate_limit_kb=0,
         effective_limit_kb=0,
         scheduled=False,
+        schedule_enabled=True,
     )
     expected = copy.deepcopy(original)
     expected[0]["config"]["rate_limit"] = 0
@@ -124,6 +168,50 @@ async def test_rate_limit_update_only_changes_netdisk_rate_limit() -> None:
 
 
 @pytest.mark.anyio
+async def test_rate_limit_update_can_toggle_schedule_only() -> None:
+    """只切换时段开关时保留限速与时段表，真实变化才写入。"""
+    default_config = _FakeSystemConfig(_downloaders())
+    default_service = NetdiskRateLimitService(default_config)
+    noop = await default_service.update(schedule_enabled=True)
+    assert noop.changed is False
+    assert default_config.writes == 0
+
+    original = _downloaders()
+    config = _FakeSystemConfig(original)
+    service = NetdiskRateLimitService(config)
+
+    result = await service.update(schedule_enabled=False, now=datetime(2026, 12, 25, 21, 0))
+
+    assert result.changed is True
+    assert result.state == NetdiskRateLimitState(
+        rate_limit_kb=10240,
+        effective_limit_kb=10240,
+        scheduled=False,
+        schedule_enabled=False,
+    )
+    expected = copy.deepcopy(original)
+    expected[0]["config"]["schedule_enabled"] = False
+    assert config.items == expected
+    assert config.items[0]["config"]["speed_schedule"] == original[0]["config"]["speed_schedule"]
+    assert config.writes == 1
+
+    again = await service.update(schedule_enabled=False, now=datetime(2026, 12, 25, 21, 0))
+    assert again.changed is False
+    assert config.writes == 1
+
+    enabled = await service.update(schedule_enabled=True, now=datetime(2026, 12, 25, 21, 0))
+    assert enabled.changed is True
+    assert enabled.state == NetdiskRateLimitState(
+        rate_limit_kb=10240,
+        effective_limit_kb=5120,
+        scheduled=True,
+        schedule_enabled=True,
+    )
+    assert config.items[0]["config"]["schedule_enabled"] is True
+    assert config.items[0]["config"]["speed_schedule"] == original[0]["config"]["speed_schedule"]
+
+
+@pytest.mark.anyio
 async def test_rate_limit_update_rejects_invalid_values_and_missing_netdisk() -> None:
     """非法限速值在写入前被拒绝，没有网盘配置时明确报不存在。"""
     service = NetdiskRateLimitService(_FakeSystemConfig(_downloaders()))
@@ -131,6 +219,8 @@ async def test_rate_limit_update_rejects_invalid_values_and_missing_netdisk() ->
         await service.update(-1)
     with pytest.raises(ValueError):
         await service.update(True)
+    with pytest.raises(ValueError):
+        await service.update()
 
     missing = NetdiskRateLimitService(_FakeSystemConfig([_downloaders()[1]]))
     with pytest.raises(NetdiskRateLimitNotFoundError):
@@ -142,7 +232,12 @@ async def test_rate_limit_update_rejects_invalid_values_and_missing_netdisk() ->
 class _FakeRateLimitService:
     """为路由测试提供可控的快照和更新结果。"""
 
-    state = NetdiskRateLimitState(rate_limit_kb=10240, effective_limit_kb=5120, scheduled=True)
+    state = NetdiskRateLimitState(
+        rate_limit_kb=10240,
+        effective_limit_kb=5120,
+        scheduled=True,
+        schedule_enabled=True,
+    )
     update_result = NetdiskRateLimitUpdateResult(
         state=state,
         changed=True,
@@ -150,7 +245,7 @@ class _FakeRateLimitService:
     )
     snapshot_error: Exception | None = None
     update_error: Exception | None = None
-    updates: list[int] = []
+    updates: list[tuple[Optional[int], Optional[bool]]] = []
 
     def snapshot(self, now: Any = None) -> NetdiskRateLimitState:
         """返回预设快照或抛出预设错误。"""
@@ -159,10 +254,16 @@ class _FakeRateLimitService:
             raise self.snapshot_error
         return self.state
 
-    async def update(self, rate_limit_kb: int, now: Any = None) -> NetdiskRateLimitUpdateResult:
+    async def update(
+        self,
+        rate_limit_kb: Optional[int] = None,
+        now: Any = None,
+        *,
+        schedule_enabled: Optional[bool] = None,
+    ) -> NetdiskRateLimitUpdateResult:
         """记录更新入参并返回预设结果或抛出预设错误。"""
         del now
-        self.updates.append(rate_limit_kb)
+        self.updates.append((rate_limit_kb, schedule_enabled))
         if self.update_error is not None:
             raise self.update_error
         return self.update_result
@@ -225,6 +326,7 @@ def test_rate_limit_get_and_put_are_narrow_and_publish_only_when_changed(
         "rate_limit_kb": 10240,
         "effective_limit_kb": 5120,
         "scheduled": True,
+        "schedule_enabled": True,
     }
     assert "cookie" not in response.text
 
@@ -233,7 +335,7 @@ def test_rate_limit_get_and_put_are_narrow_and_publish_only_when_changed(
         json={"rate_limit_kb": 2048},
     )
     assert response.status_code == 200
-    assert fake_service.updates == [2048]
+    assert fake_service.updates == [(2048, None)]
     assert system.published == [
         ("Downloaders", [{"cookie": "never-return-this"}]),
     ]
@@ -242,6 +344,7 @@ def test_rate_limit_get_and_put_are_narrow_and_publish_only_when_changed(
         "rate_limit_kb",
         "effective_limit_kb",
         "scheduled",
+        "schedule_enabled",
     }
 
     fake_service.update_result = NetdiskRateLimitUpdateResult(
@@ -255,6 +358,57 @@ def test_rate_limit_get_and_put_are_narrow_and_publish_only_when_changed(
     )
     assert response.status_code == 200
     assert len(system.published) == 1
+
+
+def test_rate_limit_route_accepts_partial_updates_and_requires_a_field(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """接口可只传开关或限速，空请求与非布尔开关被拒绝。"""
+    fake_service = _FakeRateLimitService()
+    fake_service.state = NetdiskRateLimitState(
+        rate_limit_kb=10240,
+        effective_limit_kb=10240,
+        scheduled=False,
+        schedule_enabled=False,
+    )
+    fake_service.update_result = NetdiskRateLimitUpdateResult(
+        state=fake_service.state,
+        changed=True,
+        event_value=[{"cookie": "never-return-this"}],
+    )
+    fake_service.updates = []
+    monkeypatch.setattr(download_endpoint, "NetdiskRateLimitService", lambda: fake_service)
+    system = _FakeSystem()
+    runtime = SimpleNamespace(system=system)
+    client = _client_for(SimpleNamespace(is_superuser=True, is_active=True), runtime)
+
+    response = client.put(
+        "/api/v1/download/netdisk/rate-limit",
+        json={"schedule_enabled": False},
+    )
+    assert response.status_code == 200
+    assert fake_service.updates == [(None, False)]
+    assert response.json()["data"]["schedule_enabled"] is False
+    assert response.json()["data"]["scheduled"] is False
+    assert len(system.published) == 1
+
+    response = client.put("/api/v1/download/netdisk/rate-limit", json={})
+    assert response.status_code == 422
+    assert fake_service.updates == [(None, False)]
+
+    response = client.put(
+        "/api/v1/download/netdisk/rate-limit",
+        json={"rate_limit_kb": 1024, "schedule_enabled": True},
+    )
+    assert response.status_code == 200
+    assert fake_service.updates == [(None, False), (1024, True)]
+
+    response = client.put(
+        "/api/v1/download/netdisk/rate-limit",
+        json={"schedule_enabled": "false"},
+    )
+    assert response.status_code == 422
+    assert fake_service.updates == [(None, False), (1024, True)]
 
 
 def test_rate_limit_invalid_body_and_missing_config(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -284,3 +438,6 @@ def test_rate_limit_invalid_body_and_missing_config(monkeypatch: pytest.MonkeyPa
 
     request = NetdiskRateLimitUpdateRequest(rate_limit_kb=0)
     assert request.rate_limit_kb == 0
+    partial = NetdiskRateLimitUpdateRequest(schedule_enabled=False)
+    assert partial.rate_limit_kb is None
+    assert partial.schedule_enabled is False

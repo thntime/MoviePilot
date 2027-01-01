@@ -894,7 +894,7 @@ async def get_netdisk_rate_limit(
     _: ApiPrincipal = Depends(get_current_active_superuser_async),
 ) -> _SchemaResponse[Any]:
     """
-    查询网盘下载器的常驻限速、当前生效限速和时段覆盖状态（仅管理员）。
+    查询网盘下载器的常驻限速、当前生效限速、时段开关和覆盖状态（仅管理员）。
     """
     try:
         state = NetdiskRateLimitService().snapshot()
@@ -906,6 +906,7 @@ async def get_netdisk_rate_limit(
             rate_limit_kb=state.rate_limit_kb,
             effective_limit_kb=state.effective_limit_kb,
             scheduled=state.scheduled,
+            schedule_enabled=state.schedule_enabled,
         ),
     )
 
@@ -921,13 +922,16 @@ async def update_netdisk_rate_limit(
     runtime: HostRuntime = Depends(get_host_runtime),
 ) -> _SchemaResponse[Any]:
     """
-    仅修改网盘下载器配置的 rate_limit（仅管理员）。
+    仅修改网盘下载器配置的 rate_limit 和/或 schedule_enabled（仅管理员）。
 
     保存后发布统一的 Downloaders 配置变更事件；宿主模块管理器会识别纯限速
     变更并热更新限速器，不重载 NetdiskModule。
     """
     try:
-        result = await NetdiskRateLimitService().update(payload.rate_limit_kb)
+        result = await NetdiskRateLimitService().update(
+            payload.rate_limit_kb,
+            schedule_enabled=payload.schedule_enabled,
+        )
     except NetdiskRateLimitNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     if result.changed:
@@ -941,6 +945,7 @@ async def update_netdisk_rate_limit(
             rate_limit_kb=result.state.rate_limit_kb,
             effective_limit_kb=result.state.effective_limit_kb,
             scheduled=result.state.scheduled,
+            schedule_enabled=result.state.schedule_enabled,
         ),
     )
 

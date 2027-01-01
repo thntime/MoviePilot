@@ -28,8 +28,13 @@ from app.application.netdisk.batch_judge import BatchDecision
 from app.application.netdisk.files import NetdiskFilesService
 from app.application.netdisk.registry import find_adapter
 from app.application.netdisk.resolve import NetdiskResolveService
-from app.application.netdisk.settings import enabled_platforms
-from app.application.netdisk.settings import schedule_limit_bytes as _schedule_limit_bytes
+from app.application.netdisk.settings import (
+    enabled_platforms,
+    schedule_rate_limit_enabled,
+)
+from app.application.netdisk.settings import (
+    schedule_limit_bytes as _schedule_limit_bytes,
+)
 from app.application.netdisk.share_blacklist import get_share_blacklist
 from app.domain.episode import episode_numbers, is_special_name
 from app.domain.netdisk import (
@@ -704,14 +709,15 @@ def _current_rate_limit_bytes() -> int:
     """
     读取当前生效的全局限速，单位字节/秒。
 
-    优先级：命中时段表 > 下载器实例的常驻限速 > 系统设置。
+    优先级：开关启用且命中时段表 > 下载器实例的常驻限速 > 系统设置。
 
     :return: 限速字节/秒，0 表示不限速
     """
     raw = _downloader_config_snapshot()
-    scheduled = _schedule_limit_bytes(raw.get("speed_schedule"))
-    if scheduled is not None:
-        return scheduled
+    if schedule_rate_limit_enabled(raw):
+        scheduled = _schedule_limit_bytes(raw.get("speed_schedule"))
+        if scheduled is not None:
+            return scheduled
     if "rate_limit" in raw:
         try:
             return max(0, int(raw.get("rate_limit") or 0)) * 1024

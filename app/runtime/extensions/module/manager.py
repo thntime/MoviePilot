@@ -42,7 +42,7 @@ from app.schemas.types import (
     SystemConfigKey,
 )
 
-_NETDISK_HOT_RELOAD_FIELDS = frozenset({"rate_limit", "speed_schedule"})
+_NETDISK_HOT_RELOAD_FIELDS = frozenset({"rate_limit", "speed_schedule", "schedule_enabled"})
 
 
 class ModuleManager(metaclass=Singleton):
@@ -240,7 +240,7 @@ class ModuleManager(metaclass=Singleton):
         """
         生成下载器配置的完整签名和重载签名。
 
-        只有网盘下载器的 rate_limit / speed_schedule 属于热字段；其他下载器
+        只有网盘下载器的 rate_limit / speed_schedule / schedule_enabled 属于热字段；其他下载器
         配置和网盘的结构配置仍参与比较，确保结构改动不会被误判成限速变更。
 
         :param snapshot: 本轮宿主模块配置快照

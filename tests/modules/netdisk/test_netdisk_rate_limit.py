@@ -7,10 +7,12 @@ import threading
 import time
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, Dict, Iterator, List, Optional
 
 import pytest
 
+import app.modules.netdisk as netdisk_module
 from app.domain.netdisk import DirectLink
 from app.modules.netdisk import (
     _FileProgressWriter,
@@ -544,6 +546,50 @@ def test_schedule_limit_ignores_bad_entries() -> None:
     ]
 
     assert _schedule_limit_bytes(schedule, datetime(2026, 12, 7, 21, 0)) == 3 * 1024 * 1024
+
+
+def test_current_rate_limit_respects_schedule_enabled(monkeypatch: pytest.MonkeyPatch) -> None:
+    """关闭时段开关后实际限速源回落常驻值，缺字段时仍采用时段表。"""
+    schedule = [
+        {"start": "00:00", "end": "12:00", "limit": 1},
+        {"start": "12:00", "end": "00:00", "limit": 2},
+    ]
+    base_kb = 4096
+    monkeypatch.setattr(
+        netdisk_module,
+        "_downloader_config_snapshot",
+        lambda: {"rate_limit": base_kb, "speed_schedule": schedule},
+    )
+    assert netdisk_module._current_rate_limit_bytes() in {1 * 1024 * 1024, 2 * 1024 * 1024}
+
+    monkeypatch.setattr(
+        netdisk_module,
+        "_downloader_config_snapshot",
+        lambda: {"rate_limit": base_kb, "speed_schedule": schedule, "schedule_enabled": False},
+    )
+    assert netdisk_module._current_rate_limit_bytes() == base_kb * 1024
+
+
+def test_current_rate_limit_falls_back_to_system_when_schedule_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """关闭时段且没有下载器常驻值时，实际限速源回落系统设置。"""
+    system_bytes = 3 * 1024 * 1024
+    monkeypatch.setattr(
+        netdisk_module,
+        "_downloader_config_snapshot",
+        lambda: {
+            "speed_schedule": [{"start": "00:00", "end": "00:00", "limit": 1}],
+            "schedule_enabled": False,
+        },
+    )
+    monkeypatch.setattr(
+        netdisk_module,
+        "NetdiskResolveService",
+        lambda: SimpleNamespace(tuning=SimpleNamespace(rate_limit=system_bytes)),
+    )
+
+    assert netdisk_module._current_rate_limit_bytes() == system_bytes
 
 
 def test_progress_speed_skips_first_baseline_sample() -> None:
