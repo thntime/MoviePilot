@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from app.application.mediaserver import (
     LocalCandidateQuery,
     LocalIndexBatch,
+    LocalPageEpisodes,
     LocalPageQuery,
     MediaServerBrowseName,
     MediaServerSyncItem,
@@ -160,7 +161,7 @@ class TransactionalMediaServerRepository:
 
     def local_page(self, query: LocalPageQuery) -> Optional[tuple[list[str], int]]:
         """
-        先核对所有目标目录版本，再完成过滤、稳定排序、计数与截取。纯电影页可一并传出卡片。
+        核对授权目录版本后过滤、排序并截取一页，可一并传出同代作品与季集。
 
         :param query: 已授权分库的指纹、筛选与分页条件
         :return: 本页条目标识和匹配总数，目录版本不一致时返回空值让调用方重新核对
@@ -270,21 +271,34 @@ class TransactionalMediaServerRepository:
             total = session.scalar(select(func.count()).select_from(item).where(*conditions)) or 0
         primary = {"premiere_date": item.premiere, "rating": item.rating}.get(query.sort, item.modified)
         ordering = [item.title, item.item_id] if query.sort == "name" else [primary, item.title, item.item_id]
-        rows = TransactionalMediaServerRepository._entry_details(session, query, conditions, current, ordering)
+        details = TransactionalMediaServerRepository._entry_details(session, query, conditions, current, ordering)
+        rows = [row for row in details if not row.parent_id]
         if len(rows) != min(query.limit, max(0, total - query.offset)):
             return None
         if not rows and session.scalar(select(current)) != len(generations):
             return None
-        if query.receive and rows and all(row.kind == "Movie" for row in rows):
-            query.receive([(row.library, row.detail) for row in rows])
+        supported = ("Movie", "Series") if query.include_series else ("Movie",)
+        if query.receive and rows and all(row.kind in supported for row in rows):
+            if query.receive_episodes and query.include_series:
+                episodes: LocalPageEpisodes = {}
+                cards = []
+                for key, library, detail, work, kind, parent in details:
+                    if kind == "Episode":
+                        episodes.setdefault((library, work, parent), []).append(key)
+                    else:
+                        cards.append((library, detail))
+                query.receive_episodes(episodes)
+                query.receive(cards)
+            else:
+                query.receive([(row.library, row.detail) for row in details])
         return [row.item_id for row in rows], total
 
     @staticmethod
     def _entry_details(session: Session, query: LocalPageQuery, conditions: list[Any],
                        current: Any, ordering: list[Any]) -> list[Any]:
         """
-        先用窄列排序并截取页，再按主键读取详情。跨库排序和深页跳转无需读取被跳过作品的卡片。
-        代号与详情在同一条语句内核对，避免跨提交读取。
+        先用窄列排序并截取顶层作品，再按授权分库和作品编号补齐该页季集。
+        代号、顶层卡片与子项使用同一条语句，避免跨提交读取或把子项计入分页。
         """
         item = LocalMediaEntry
 
@@ -294,12 +308,22 @@ class TransactionalMediaServerRepository:
             """
             return [column.desc() if query.descending else column.asc() for column in columns]
 
-        page = select(item.id, *ordering).where(*conditions, current == len(query.revisions)).order_by(
-            *order(ordering),
-        ).offset(query.offset).limit(query.limit).subquery()
-        return list(session.execute(select(item.item_id, item.library, item.detail, item.kind).join(
-            page, item.id == page.c.id,
-        ).order_by(*order([page.c[column.key] for column in ordering]))))
+        page = select(item.id, item.library, item.kind, *ordering).where(
+            *conditions, current == len(query.revisions),
+        ).order_by(*order(ordering)).offset(query.offset).limit(query.limit).subquery()
+        match = item.id == page.c.id
+        if query.receive and query.include_series:
+            # 专辑等其他父项仍走分块恢复，不为它们额外取出所有下级。
+            match = ((item.library == page.c.library) & (item.work_id == page.c.item_id)
+                     & or_(page.c.kind == "Series", item.id == page.c.id))
+        # 列表统计和季卡片必须来自同一条语句。省去单集大字段，避免数据库排序和驱动传输整季的路径与简介。
+        fields: list[Any] = [item.detail]
+        if query.receive_episodes and query.include_series:
+            fields = [case((item.kind == "Episode", None), else_=item.detail).label("detail"), item.work_id]
+        statement = select(item.item_id, item.library, *fields, item.kind, item.parent_id).join(
+            page, match,
+        ).order_by(*order([page.c[column.key] for column in ordering]), item.id)
+        return list(session.execute(statement.execution_options(yield_per=128)))
 
     @staticmethod
     def _entry_initials(session: Session, query: LocalPageQuery, fields: Any, current: Any,

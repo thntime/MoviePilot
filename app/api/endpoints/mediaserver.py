@@ -2,6 +2,7 @@
 提供媒体服务器配置对应的媒体库、条目与播放信息查询接口。
 """
 
+from asyncio import sleep
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -30,14 +31,17 @@ from app.adapters.mediastream import (
     _subtitle_tracks,
     _validate_stream_url,
     storage_stream_response,
+    upstream_media_ranges,
 )
 from app.adapters.mediastream import _configured_stream_hosts as _configured_media_stream_hosts
 from app.adapters.mediastream import _create_file_stream_ticket as _create_media_file_stream_ticket
 from app.adapters.mediastream import (
     _create_storage_file_stream_ticket as _create_media_storage_file_stream_ticket,
 )
-from app.adapters.web.security.access import verify_media_stream_token, verify_resource_token, verify_token
+from app.adapters.system import locallibrary as media_files
+from app.adapters.system.mediainput import media_input
 from app.api.dependencies.auth import (
+    ensure_web_operation,
     get_current_active_superuser_async,
     get_user_service,
     require_operation_token,
@@ -52,9 +56,13 @@ from app.api.dependencies.locallibrary import (
     LibraryChange,
     LibrarySettings,
     LocalMediaAccess,
+    _render,
     available,
+    hls_response,
     manage_libraries,
     member_candidates,
+    playback_denied,
+    watch_segment,
 )
 from app.api.endpoints.storage import _ensure_manage_storage_item
 from app.api.principal import ApiPrincipal
@@ -70,6 +78,7 @@ from app.application.image import WallpaperHelper
 from app.application.mediaserver import (
     MEDIA_SERVER_EXISTENCE_QUERY,
     MediaServerBrowseIndexUnavailable,
+    MediaServerItemUnavailable,
     MediaServerQueryError,
     MediaServerQueryService,
     get_builtin_media_config,
@@ -94,6 +103,7 @@ from app.application.playback import (
     resolve_server_sync_mode,
     save_user_mediaserver_credential,
 )
+from app.application.playbackcontrol import PlaybackDenied, PlaybackSnapshot, local_playback
 from app.application.security.user import UserService
 from app.application.storage import StorageHelper, StorageModuleCallPolicy, StorageSnapshot, storage_module_invocation
 from app.application.subscription.cards import match_library_candidate
@@ -110,6 +120,14 @@ from app.schemas.common import ServiceClientInfo as _SchemaServiceClientInfo
 from app.schemas.context import MediaInfo as _SchemaMediaInfo
 from app.schemas.file import FileItem as _SchemaFileItem
 from app.schemas.media import MediaStatusQuery, build_media_key, resolve_media_identity
+from app.schemas.mediaserver import (
+    LOCAL_MEDIA_SERVER,
+    MediaServerField,
+    MediaServerPlaybackCommand,
+    MediaServerPlaybackLease,
+    MediaServerQueryOptions,
+    NotExistMediaInfo,
+)
 from app.schemas.mediaserver import MediaServerAccountBinding as _SchemaMediaServerAccountBinding
 from app.schemas.mediaserver import MediaServerAccountBindRequest as _SchemaMediaServerAccountBindRequest
 from app.schemas.mediaserver import MediaServerBrowseIndex as _SchemaMediaServerBrowseIndex
@@ -120,7 +138,6 @@ from app.schemas.mediaserver import MediaServerDeleteRequest as _SchemaMediaServ
 from app.schemas.mediaserver import MediaServerExistingEpisodes as _SchemaMediaServerExistingEpisodes
 from app.schemas.mediaserver import MediaServerExistsData as _SchemaMediaServerExistsData
 from app.schemas.mediaserver import MediaServerFavoriteRequest as _SchemaMediaServerFavoriteRequest
-from app.schemas.mediaserver import MediaServerField, MediaServerQueryOptions, NotExistMediaInfo
 from app.schemas.mediaserver import MediaServerFileStreamTicket as _SchemaMediaServerFileStreamTicket
 from app.schemas.mediaserver import MediaServerFileStreamTicketRequest as _SchemaMediaServerFileStreamTicketRequest
 from app.schemas.mediaserver import MediaServerFilterOptions as _SchemaMediaServerFilterOptions
@@ -146,6 +163,11 @@ from app.schemas.token import TokenPayload as _SchemaTokenPayload
 from app.schemas.types import MediaSource, MediaType
 
 router = ResponseAPIRouter()
+
+# 每次读取当前授权，已有播放地址、客户端令牌和封面 Cookie 均不能延续已撤销的权限。
+require_library = require_operation_token("library.browse")
+require_library_image = require_operation_token("library.browse", resource=True)
+require_library_stream = require_operation_token("library.browse", stream=True)
 
 
 def _configured_stream_hosts(path: Optional[Path], *, include_media_servers: bool = False) -> set[str]:
@@ -353,7 +375,10 @@ def _prepare_manifest_playback_session(
         app_version=client_ctx["app_version"],
     )
     if not isinstance(session_info, dict):
-        return None, server_type, sync_mode
+        if request.query_params.get("web_playback") != "1" or server_type == "trimemedia":
+            return None, server_type, sync_mode
+        # 部分原始流没有上游会话，Web 仍需一个绑定成员和媒体版本的本机会话。
+        session_info = {}
     upstream_session_id = str(session_info.get("play_session_id") or "").strip() or None
     reported_sync_mode = session_info.get("sync_mode")
     if reported_sync_mode in {"session", "userdata", "scrobble", "none"}:
@@ -582,6 +607,7 @@ def create_file_stream_ticket(
     :return: 与当前用户及文件身份绑定的短期播放标识
     :raises HTTPException: 用户无权访问文件、存储不支持在线流、文件不可读或格式不受支持时
     """
+    ensure_web_operation(current_user, "library.browse")
     return _create_file_stream_ticket_response(request.file, current_user, request.media_type)
 
 
@@ -658,6 +684,56 @@ def _storage_stream_response(
             hosts=lambda: _configured_stream_hosts(None, include_media_servers=True),
             client_user_agent=client_user_agent, proxy=_remote_stream_response,
         )
+
+
+def _web_compatible_url(
+    request: Request, user: _SchemaTokenPayload, server: Optional[str], item_id: str,
+    detail: Optional[_SchemaMediaServerItemDetail], source_id: Optional[str], session_id: Optional[str],
+) -> Optional[str]:
+    """
+    仅在 Web 请求兼容播放时为当前原画登记可信时长。客户端不能指定转码时长或输入地址。
+
+    :param request: 当前播放清单请求
+    :param user: 已认证成员
+    :param server: 已解析的外部媒体服务器
+    :param item_id: 播放条目编号
+    :param detail: 服务端读取的当前条目及各版轨道信息
+    :param source_id: 清单选定的原画版本
+    :param session_id: 本机播放会话编号
+    :return: 同源 HLS 主清单地址，缺少必要信息或转换能力时仅保留原画
+    """
+    if request.query_params.get("web_playback") != "1" or not (detail and server and session_id and user.sub):
+        return None
+    session = get_playback_session_registry().get_for_stream(
+        session_id, user_id=user.sub, server=server, item_id=item_id,
+    )
+    if not session or session.media_source_id != source_id:
+        return None
+    source = next((row for row in detail.media_sources if row.id == source_id), None)
+    if detail.media_sources and not source:
+        return None
+    duration = (source.duration_ms if source else None) or detail.duration_ms or 0
+    hdr = any(track.type == "video" and (track.video_range or "").upper() in {"PQ", "HLG", "HDR", "HDR10", "HDR10+"}
+              for track in (source.streams if source else []))
+    if not media_files.supports_adaptive(duration, hdr):
+        return None
+    session.web_transcode = duration, hdr
+    params = _web_stream_params(session)
+    return str(request.url_for("stream_item_content").include_query_params(**params))
+
+
+def _web_stream_params(session: PlaybackSessionState) -> dict[str, str]:
+    """
+    所有清单仅携带已登记的身份关联参数，不复制请求中的其他查询字段。
+
+    :param session: 已核验的原始播放会话
+    :return: 主清单、档位与分片共用的查询参数
+    """
+    params = {"itemid": session.item_id, "server": session.server,
+              "play_session_id": session.play_session_id, "transcode": "auto"}
+    if session.media_source_id:
+        params["media_source_id"] = session.media_source_id
+    return params
 
 
 class _ConfiguredStream:
@@ -745,6 +821,9 @@ class _ConfiguredStream:
             server_type=server_type,
             title=item.title or (path.stem if path else itemid),
             content_url=content_url,
+            compatible_url=None if is_audio else _web_compatible_url(
+                request, userinfo, server_name, item.item_id or itemid, detail, resolved_source_id, play_session_id,
+            ),
             strm_url=strm_url,
             playback_routes=playback_routes,
             media_type="audio" if is_audio else "video",
@@ -834,26 +913,20 @@ class _ConfiguredStream:
             if play_session_id and server_name
             else None
         )
+        if "transcode" in request.query_params:
+            return self._web_content(request, itemid, item, path, media_source_id, session_state)
         if server_name and session_state and session_state.server_type == "trimemedia":
-            return _trime_session_response(request, server_name, media_source_id, session_state)
+            target, hosts = _trime_session_source(server_name, media_source_id, session_state)
+            headers = _merge_stream_user_agent(session_state.upstream_headers, request.headers.get("user-agent"))
+            return _remote_stream_response(target, request.headers.get("range"), hosts, extra_headers=headers,
+                                           head_only=request.method == "HEAD")
         if server_name and getattr(_find_mediaserver_config(server_name), "type", None) == "trimemedia":
             if play_session_id or media_source_id or not path:
                 raise HTTPException(403, "飞牛播放会话不可用")
             # 未获上游会话时，只允许清单已确认可读的本地文件或 STRM 回退路径。
             server_name = None
-        user_cred = (
-            get_user_mediaserver_credential(userinfo.username, server_name)
-            if session_state and server_name and userinfo.username
-            else None
-        )
-        source_type, source, configured_hosts = _playback_source(
-            server_name,
-            itemid,
-            item,
-            path,
-            media_source_id=media_source_id,
-            play_session_id=session_state.upstream_play_session_id if session_state else None,
-            user_token=user_cred.token if user_cred else None,
+        source_type, source, configured_hosts = self._original(
+            server_name, itemid, item, path, media_source_id, session_state,
         )
         range_header = request.headers.get("range")
         client_user_agent = request.headers.get("user-agent")
@@ -887,6 +960,70 @@ class _ConfiguredStream:
         return _remote_stream_response(
             str(source), range_header, configured_hosts, extra_headers=remote_headers, head_only=head_only
         )
+
+    def _original(
+        self, server: Optional[str], itemid: str, item: _SchemaMediaServerItem, path: Optional[Path],
+        source_id: Optional[str], session: Optional[PlaybackSessionState],
+    ) -> tuple[str, Path | str, set[str]]:
+        """
+        原画和兼容播放均使用当前成员的有效绑定及同一上游版本。
+
+        :param server: 当前服务器配置名
+        :param itemid: 条目或票据编号
+        :param item: 已授权的条目
+        :param path: 本机可读的原始路径
+        :param source_id: 选定版本
+        :param session: 已验证的播放会话
+        :return: 来源类型、已核验的原画地址及允许的主机
+        """
+        credential = (get_user_mediaserver_credential(self.user.username, server)
+                      if session and server and self.user.username else None)
+        return _playback_source(
+            server, itemid, item, path, media_source_id=source_id,
+            play_session_id=session.upstream_play_session_id if session else None,
+            user_token=credential.token if credential else None,
+        )
+
+    def _web_content(
+        self, request: Request, itemid: str, item: _SchemaMediaServerItem, path: Optional[Path],
+        source_id: Optional[str], session: Optional[PlaybackSessionState],
+    ) -> StreamingResponse:
+        """
+        每次取流都复核会话与版本，主清单、档位和 HEAD 请求无需读取视频内容。
+
+        :param request: 已认证的资源请求
+        :param itemid: 请求指向的条目
+        :param item: 已重新查询的条目
+        :param path: 本机可读的原始路径
+        :param source_id: 当前请求指定的原始版本
+        :param session: 已核验的播放会话
+        :return: 自适应兼容清单或分片
+        """
+        if (not session or not session.web_transcode or session.stopped_reported
+                or session.user_id != self.user.sub or session.server != self.server or session.item_id != itemid
+                or session.media_source_id != source_id or request.query_params.get("transcode") != "auto"):
+            raise HTTPException(403, "兼容播放会话不可用")
+        duration, hdr = session.web_transcode
+
+        def render_segment(position: float, quality: str, length: float) -> StreamingResponse:
+            """
+            按本次分片的有效时间段打开原片，流地址和上游认证信息仅留在媒体代理内。
+            """
+            if session.server_type == "trimemedia":
+                source, hosts = _trime_session_source(session.server, source_id, session)
+                kind = "server"
+            else:
+                kind, original, hosts = self._original(session.server, itemid, item, path, source_id, session)
+                if kind == "file":
+                    return _render(request, Path(original), position, quality, hdr, length)
+                source = str(original)
+            headers = _merge_stream_user_agent(session.upstream_headers if kind == "server" else None,
+                                               request.headers.get("user-agent"))
+            return _render(request, media_input(upstream_media_ranges(source, hosts, headers)),
+                           position, quality, hdr, length)
+
+        return hls_response(request, _web_stream_params(session), "auto",
+                            media_files.segment_times(duration), render_segment)
 
     def preview(self, request: Request, itemid: str, index: int) -> StreamingResponse:
         """
@@ -1262,7 +1399,7 @@ def search_library(
     limit: int = Query(default=30, ge=1, le=50),
     server: Optional[str] = None,
     library_id: Optional[str] = None,
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_library),
 ) -> _SchemaResponse[List[_SchemaMediaServerPlayItem]]:
     """
     使用已配置媒体服务器自身的搜索接口查找电影、电视剧和音乐单曲。
@@ -1447,7 +1584,7 @@ def stream_info(
     request: Request,
     server: Optional[str] = None,
     media_source_id: Optional[str] = None,
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
 ) -> _SchemaResponse[_SchemaMediaServerStreamInfo]:
     """
     返回当前实例代理的媒体流地址；当条目确认为无内嵌凭据的 HTTP(S) STRM 时同时附带客户端直链地址。
@@ -1471,7 +1608,7 @@ def stream_info(
 def music_stream_info(
     music: _SchemaMediaServerMusicStreamRequest,
     request: Request,
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
 ) -> _SchemaResponse[_SchemaMediaServerStreamInfo]:
     """
     将音乐元数据源的曲目身份匹配到媒体服务器中的单曲并返回流与 LRC 歌词。
@@ -1490,17 +1627,16 @@ def music_stream_info(
     return _SchemaResponse(success=True, data=stream.music(request, itemid, music, item, path))
 
 
-def _trime_session_response(
-    request: Request, server: str, source_id: Optional[str], session: PlaybackSessionState,
-) -> StreamingResponse:
+def _trime_session_source(
+    server: str, source_id: Optional[str], session: PlaybackSessionState,
+) -> tuple[str, set[str]]:
     """
     只向当前配置的飞牛源站转发服务端会话，避免每个 Range 请求重新选版或暴露凭据。
 
-    :param request: 经过播放器身份验证的请求
     :param server: 媒体服务器名称
     :param source_id: 可选的显式版本
     :param session: 已核验成员及条目归属的服务端会话
-    :return: 代理原始媒体流
+    :return: 经过同源验证的原始流地址和允许的主机
     :raises HTTPException: 版本或源站改变，或上游未返回可用会话
     """
     if source_id and source_id != session.media_source_id:
@@ -1517,9 +1653,7 @@ def _trime_session_response(
         raise HTTPException(502, "飞牛服务地址异常") from exc
     hosts = _configured_stream_hosts(None, include_media_servers=True)
     target = _validate_stream_url(url, configured_hosts=hosts)
-    headers = _merge_stream_user_agent(session.upstream_headers, request.headers.get("user-agent"))
-    return _remote_stream_response(target, request.headers.get("range"), hosts, extra_headers=headers,
-                                   head_only=request.method == "HEAD")
+    return target, hosts
 
 
 @router.api_route(
@@ -1527,6 +1661,7 @@ def _trime_session_response(
     methods=["GET", "HEAD"],
     summary="流式读取已入库媒体",
     name="stream_item_content",
+    dependencies=[Depends(watch_segment, scope="function")],
     response_class=StreamingResponse,
     response_model=None,
     responses={
@@ -1540,7 +1675,7 @@ def stream_item_content(
     server: Optional[str] = None,
     media_source_id: Optional[str] = None,
     play_session_id: Optional[str] = None,
-    userinfo: _SchemaTokenPayload = Depends(verify_media_stream_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library_stream),
 ) -> StreamingResponse:
     """
     媒体服务器条目优先代理原始流，明确不支持时回退本地；文件票据只读本地。
@@ -1571,7 +1706,7 @@ def stream_chapter_image(
     itemid: str,
     index: int,
     request: Request,
-    userinfo: _SchemaTokenPayload = Depends(verify_resource_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library_image),
     server: Optional[str] = None,
 ) -> StreamingResponse:
     """
@@ -1608,7 +1743,7 @@ def stream_item_subtitle(
     itemid: str,
     subtitle_id: str,
     request: Request,
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
     server: Optional[str] = None,
 ) -> StreamingResponse:
     """
@@ -1635,7 +1770,7 @@ def stream_item_subtitle(
 def stream_item_lyrics(
     itemid: str,
     request: Request,
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
     server: Optional[str] = None,
     media_source_id: Optional[str] = None,
 ) -> StreamingResponse:
@@ -1660,7 +1795,7 @@ def stream_item_lyrics(
 )
 def episode_ids(
     itemid: str,
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_library),
     server: Optional[str] = None,
 ) -> _SchemaResponse[dict[int, dict[int, str]]]:
     """
@@ -1684,7 +1819,7 @@ def episode_metadata(
     itemid: str,
     season: int = Query(ge=0),
     server: Optional[str] = None,
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_library),
     page: CompatiblePageParam = None,
     count: CompatibleCountParam = None,
 ) -> _SchemaResponse[list[_SchemaTmdbEpisode]]:
@@ -1716,7 +1851,7 @@ def episode_metadata(
 def season_episode_ids(
     itemid: str,
     season: int,
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_library),
     server: Optional[str] = None,
 ) -> _SchemaResponse[dict[int, str]]:
     """
@@ -1759,7 +1894,7 @@ def _require_mediaserver_result(result: Optional[List[Any]]) -> List[Any]:
     response_model=_SchemaResponse[_SchemaMediaServerPlayData],
 )
 def play_item(
-    itemid: str, _: _SchemaTokenPayload = Depends(verify_token), server: Optional[str] = None,
+    itemid: str, _: _SchemaTokenPayload = Depends(require_library), server: Optional[str] = None,
 ) -> _SchemaResponse[dict[str, Any]]:
     """
     在已授权的媒体库中解析规范条目编号及播放地址，兼容未携带来源的旧链接。
@@ -1831,7 +1966,7 @@ async def exists_local(
     summary="查询已存在的剧集信息（媒体服务器）",
     response_model=_SchemaMediaServerExistingEpisodes,
 )
-def exists(media_in: _SchemaMediaInfo, _: _SchemaTokenPayload = Depends(verify_token)) -> Any:
+def exists(media_in: _SchemaMediaInfo, _: _SchemaTokenPayload = Depends(require_library)) -> Any:
     """
     根据媒体信息查询媒体库已存在的剧集信息
     """
@@ -1863,7 +1998,7 @@ def exists(media_in: _SchemaMediaInfo, _: _SchemaTokenPayload = Depends(verify_t
     openapi_extra={COLLECTION_PAGINATION_OPENAPI_KEY: True},
 )
 def not_exists(
-    media_in: _SchemaMediaInfo, _: _SchemaTokenPayload = Depends(verify_token),
+    media_in: _SchemaMediaInfo, _: _SchemaTokenPayload = Depends(require_library),
     page: CompatiblePageParam = None,
     count: CompatibleCountParam = None,
 ) -> Any:
@@ -1926,7 +2061,7 @@ def _browse_user_options(username: Optional[str], server: str) -> dict[str, Any]
 @router.post("/played", summary="修改当前账号已播放状态", response_model=_SchemaResponse[bool])
 def set_played(
     body: _SchemaMediaServerPlayedRequest,
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
 ) -> _SchemaResponse[bool]:
     """
     使用当前用户的有效绑定凭据标记或取消已播放，不伪造播放会话与时长。
@@ -1943,7 +2078,7 @@ def set_played(
 @router.post("/delete", summary="删除媒体服务器条目", response_model=_SchemaResponse[bool])
 def delete_item(
     body: _SchemaMediaServerDeleteRequest,
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
     favorite_service: Optional[MediaServerFavoriteService] = Depends(get_optional_mediaserver_favorite_service),
 ) -> _SchemaResponse[bool]:
     """
@@ -2098,7 +2233,7 @@ def list_favorites(
     server: Optional[str] = None,
     count: int = Query(default=20, ge=1, le=100),
     page: int = Query(default=1, ge=1),
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
     favorite_service: MediaServerFavoriteService = Depends(get_mediaserver_favorite_service),
 ) -> List[_SchemaMediaServerPlayItem]:
     """
@@ -2121,7 +2256,7 @@ def list_favorites(
 def get_favorite_status(
     server: str = Query(..., min_length=1, max_length=120),
     item_id: str = Query(..., min_length=1, max_length=200),
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
     favorite_service: MediaServerFavoriteService = Depends(get_mediaserver_favorite_service),
 ) -> _SchemaResponse[bool]:
     """
@@ -2144,7 +2279,7 @@ def get_favorite_status(
 @router.post("/favorite", summary="收藏或取消收藏媒体库条目", response_model=_SchemaResponse[bool])
 def set_favorite(
     body: _SchemaMediaServerFavoriteRequest,
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
     favorite_service: MediaServerFavoriteService = Depends(get_mediaserver_favorite_service),
 ) -> _SchemaResponse[bool]:
     """
@@ -2218,7 +2353,7 @@ def latest(
 def playing(
     server: str,
     count: Optional[int] = 12,
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
     favorite_service: Optional[MediaServerFavoriteService] = Depends(get_optional_mediaserver_favorite_service),
 ) -> Any:
     """
@@ -2246,7 +2381,7 @@ def playing(
 def library(
     server: str,
     hidden: Optional[bool] = False,
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
     page: CompatiblePageParam = None,
     count: CompatibleCountParam = None,
 ) -> Any:
@@ -2266,7 +2401,7 @@ def library(
 
 @router.get("/wallpapers", summary="当前用户可见的媒体库壁纸", response_model=list[str])
 def member_wallpapers(
-    response: Response, user: _SchemaTokenPayload = Depends(verify_token),
+    response: Response, user: _SchemaTokenPayload = Depends(require_library),
     page: CompatiblePageParam = None, count: CompatibleCountParam = None,
 ) -> list[str]:
     """
@@ -2307,7 +2442,7 @@ def browse_library(
     keyword: Optional[str] = None,
     start_index: int = Query(default=0, ge=0),
     limit: int = Query(default=30, ge=1, le=100),
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
     favorite_service: Optional[MediaServerFavoriteService] = Depends(get_optional_mediaserver_favorite_service),
 ) -> _SchemaResponse[_SchemaMediaServerBrowsePage]:
     """
@@ -2364,7 +2499,7 @@ def browse_library(
 def browse_library_index(
     query: Annotated[_SchemaMediaServerBrowseIndexQuery, Query()],
     response: Response,
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
 ) -> _SchemaResponse[_SchemaMediaServerBrowseIndex]:
     """
     返回当前账号在全库筛选结果中可见的字母和跳转位置。
@@ -2396,7 +2531,7 @@ def browse_library_index(
 def library_filters(
     server: str,
     library_id: Optional[str] = None,
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
 ) -> _SchemaResponse[_SchemaMediaServerFilterOptions]:
     """
     返回指定媒体服务器媒体库支持的风格、年份和排序键列表。
@@ -2427,7 +2562,7 @@ def library_filters(
 def item_detail(
     itemid: str,
     server: Optional[str] = None,
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
     favorite_service: Optional[MediaServerFavoriteService] = Depends(get_optional_mediaserver_favorite_service),
 ) -> _SchemaResponse[_SchemaMediaServerItemDetail]:
     """
@@ -2475,7 +2610,7 @@ def item_detail(
 def item_seasons(
     itemid: str,
     server: str,
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
     page: CompatiblePageParam = None,
     count: CompatibleCountParam = None,
 ) -> _SchemaResponse[List[_SchemaMediaServerBrowseItem]]:
@@ -2509,7 +2644,7 @@ def item_season_episodes(
     server: str,
     season_id: Optional[str] = None,
     season: Optional[int] = Query(default=None, ge=0),
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
     page: CompatiblePageParam = None,
     count: CompatibleCountParam = None,
 ) -> _SchemaResponse[List[_SchemaMediaServerBrowseItem]]:
@@ -2615,6 +2750,63 @@ def _dispatch_progress_report(
     }
 
 
+def _playback_receipt(snapshot: PlaybackSnapshot) -> _SchemaResponse[MediaServerPlaybackLease]:
+    """返回当前会话的有限控制信息，不回显成员或媒体数据。"""
+    return _SchemaResponse(success=True, data=MediaServerPlaybackLease(
+        state=snapshot.state, remaining_ms=snapshot.remaining_ms, reason=snapshot.reason,
+    ))
+
+
+def _playback_member(user: _SchemaTokenPayload) -> int:
+    """只允许直接登录的真实成员操作自己的播放会话。"""
+    if user.sub is None or user.agent_authorization_id or user.agent_channel or user.agent_channel_user:
+        raise playback_denied("请使用本地成员账号")
+    return user.sub
+
+
+@router.get("/playback/{session_id}", response_model=_SchemaResponse[MediaServerPlaybackLease],
+            summary="等待当前播放会话的停播指令")
+async def watch_playback(session_id: str, request: Request, response: Response,
+                         userinfo: _SchemaTokenPayload = Depends(require_library)) -> _SchemaResponse[MediaServerPlaybackLease]:
+    """等待该会话终止，短时间内无变更则返回当前状态供客户端重新连接。"""
+    member_id = _playback_member(userinfo)
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        for _ in range(40):
+            snapshot = local_playback.status(session_id, member_id)
+            if snapshot.state == "stopped" or await request.is_disconnected():
+                return _playback_receipt(snapshot)
+            await sleep(0.25)
+        return _playback_receipt(local_playback.status(session_id, member_id))
+    except PlaybackDenied as exc:
+        raise playback_denied(str(exc)) from exc
+
+
+@router.post("/playback/{session_id}", response_model=_SchemaResponse[MediaServerPlaybackLease],
+             summary="提交在线播放控制")
+def update_playback(session_id: str, command: MediaServerPlaybackCommand, response: Response,
+                    userinfo: _SchemaTokenPayload = Depends(require_library)) -> _SchemaResponse[MediaServerPlaybackLease]:
+    """续期、暂停、恢复或结束本次会话，观看断点补报不能调用此入口。"""
+    member_id = _playback_member(userinfo)
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        snapshot = local_playback.status(session_id, member_id)
+        if snapshot.state != "stopped" and command.sequence > snapshot.sequence and command.action in {"renew", "resume"}:
+            try:
+                access = LocalMediaAccess.resolve(userinfo, LOCAL_MEDIA_SERVER)
+                if access is None:
+                    raise MediaServerItemUnavailable("本地媒体库已关闭")
+                view = access.stream(snapshot.context.item_id).view
+                view.select(snapshot.context.item_id, snapshot.context.media_source_id)
+            except (HTTPException, MediaServerItemUnavailable):
+                local_playback.terminate(session_id, "此媒体的分库授权已失效")
+        return _playback_receipt(local_playback.update(
+            session_id, member_id, command.sequence, command.position_ms, command.action,
+        ))
+    except PlaybackDenied as exc:
+        raise playback_denied(str(exc)) from exc
+
+
 @router.post(
     "/progress",
     summary="回传原生播放器播放进度到媒体服务器",
@@ -2622,7 +2814,7 @@ def _dispatch_progress_report(
 )
 def report_progress(
     payload: _SchemaMediaServerProgressReportRequest,
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
 ) -> _SchemaResponse[_SchemaMediaServerProgressReportResult]:
     """
     将客户端当前播放位置与会话生命周期同步回源媒体服务器，更新正在播放、继续观看与已看标记。
@@ -2640,7 +2832,7 @@ def report_progress(
     response_model=_SchemaResponse[List[_SchemaMediaServerAccountBinding]],
 )
 def list_account_bindings(
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
     page: CompatiblePageParam = None,
     count: CompatibleCountParam = None,
 ) -> _SchemaResponse[List[_SchemaMediaServerAccountBinding]]:
@@ -2666,7 +2858,7 @@ def list_account_bindings(
 )
 def bind_account(
     payload: _SchemaMediaServerAccountBindRequest,
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
 ) -> _SchemaResponse[_SchemaMediaServerAccountBinding]:
     """
     一次性验证用户提供的媒体服务器账号密码或 Plex 访问令牌，并加密持久化用户级令牌。
@@ -2733,7 +2925,7 @@ def bind_account(
 )
 def unbind_account(
     server: str,
-    userinfo: _SchemaTokenPayload = Depends(verify_token),
+    userinfo: _SchemaTokenPayload = Depends(require_library),
 ) -> _SchemaResponse[None]:
     """
     清除当前用户在指定媒体服务器上绑定的访问令牌，恢复为服务器默认同步模式。
@@ -2792,7 +2984,7 @@ def edit_local_libraries(
     response_model=List[_SchemaServiceClientInfo],
 )
 def clients(
-    _: _SchemaTokenPayload = Depends(verify_token),
+    _: _SchemaTokenPayload = Depends(require_library),
     page: CompatiblePageParam = None,
     count: CompatibleCountParam = None,
 ) -> Any:

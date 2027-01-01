@@ -9200,7 +9200,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "使用精确命名规则组测试标题及可选副标题。请求方法：GET；路径：/api/v1/system/ruletest。操作效果：external_side_effect；身份范围：bound_user。所需角色：user。",
+      "description": "使用精确命名规则组测试标题及可选副标题。请求方法：GET；路径：/api/v1/system/ruletest。操作效果：external_side_effect；身份范围：admin。所需角色：system_admin。",
       "properties": {
         "operation_id": {
           "const": "filter.test",
@@ -16365,7 +16365,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "列出已启用模块标识及本地化名称。请求方法：GET；路径：/api/v1/system/modulelist。操作效果：safe_read；身份范围：bound_user。所需角色：user。",
+      "description": "列出已启用模块标识及本地化名称。请求方法：GET；路径：/api/v1/system/modulelist。操作效果：safe_read；身份范围：admin。所需角色：system_admin。",
       "properties": {
         "operation_id": {
           "const": "system.module.list",
@@ -16397,7 +16397,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "对指定已启用模块执行内置可用性测试。请求方法：GET；路径：/api/v1/system/moduletest/{moduleid}。操作效果：external_side_effect；身份范围：bound_user。所需角色：user。",
+      "description": "对指定已启用模块执行内置可用性测试。请求方法：GET；路径：/api/v1/system/moduletest/{moduleid}。操作效果：external_side_effect；身份范围：admin。所需角色：system_admin。",
       "properties": {
         "operation_id": {
           "const": "system.module.test",
@@ -16429,7 +16429,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "列出获准网络测试目标及脱敏目标地址，不暴露请求路径、查询参数或凭据。请求方法：GET；路径：/api/v1/system/nettest/targets。操作效果：safe_read；身份范围：bound_user。所需角色：user。集合响应：data 保持列表形式；同时省略 page 和 count 可保留原有完整结果。网关成功响应会增加 collection.result_count 和精确的 collection.total_count。查询数量或摘要时，请传入 page=1 和 count=1，再读取 collection.total_count；不要仅因条目数据被截断就查询数据库。",
+      "description": "列出获准网络测试目标及脱敏目标地址，不暴露请求路径、查询参数或凭据。请求方法：GET；路径：/api/v1/system/nettest/targets。操作效果：safe_read；身份范围：admin。所需角色：system_admin。集合响应：data 保持列表形式；同时省略 page 和 count 可保留原有完整结果。网关成功响应会增加 collection.result_count 和精确的 collection.total_count。查询数量或摘要时，请传入 page=1 和 count=1，再读取 collection.total_count；不要仅因条目数据被截断就查询数据库。",
       "properties": {
         "operation_id": {
           "const": "system.network.targets",
@@ -16485,7 +16485,7 @@
     },
     {
       "additionalProperties": false,
-      "description": "测试一个获准目标，或受约束的历史 URL 输入的连通性。请求方法：GET；路径：/api/v1/system/nettest。操作效果：external_side_effect；身份范围：bound_user。所需角色：user。",
+      "description": "测试一个获准目标，或受约束的历史 URL 输入的连通性。请求方法：GET；路径：/api/v1/system/nettest。操作效果：external_side_effect；身份范围：admin。所需角色：system_admin。",
       "properties": {
         "operation_id": {
           "const": "system.network.test",
