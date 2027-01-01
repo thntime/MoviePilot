@@ -1670,6 +1670,8 @@ class TorrentInfo:
     :param download_type: 资源类型；torrent 表示种子资源，netdisk 表示网盘分享资源
     :param netdisk_platform: 网盘平台标识，例如 quark/115/pan123
     :param share_password: 网盘分享链接的提取码，无提取码时为空
+    :param verification_state: 网盘候选校验状态；pending 表示待确认，verified 表示已确认
+    :param verification_job_id: 后台校验任务标识，供搜索流轮询校验进度
     """
 
     site: Optional[int] = None
@@ -1702,6 +1704,8 @@ class TorrentInfo:
     download_type: str = "torrent"
     netdisk_platform: Optional[str] = None
     share_password: Optional[str] = None
+    verification_state: Optional[str] = None
+    verification_job_id: Optional[str] = None
 
     def __post_init__(self) -> None:
         """

@@ -331,6 +331,11 @@ async def _iter_batched_search_events(
                     next_event_task = None
 
             if event.get("type") == "append":
+                if pending_append_event is not None and bool(
+                    pending_append_event.get("verification_update")
+                ) != bool(event.get("verification_update")):
+                    yield pending_append_event
+                    pending_append_event = None
                 pending_append_event = _merge_append_event(pending_append_event, event)
                 if (
                     len(pending_append_event.get("items") or [])

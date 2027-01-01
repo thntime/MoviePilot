@@ -894,6 +894,7 @@ class ChainBase(RecognitionMixin, MessageProcessingMixin, NotificationMixin, met
         keyword: str,
         mtype: Optional[MediaType] = None,
         page: Optional[int] = 0,
+        progressive: bool = False,
     ) -> List[TorrentInfo]:
         """
         搜索一个网盘站点（CD 或 PS）的网盘分享资源。
@@ -902,11 +903,18 @@ class ChainBase(RecognitionMixin, MessageProcessingMixin, NotificationMixin, met
         :param keyword: 搜索关键词
         :param mtype: 媒体类型
         :param page: 页码
+        :param progressive: 是否先返回待确认候选并在后台逐条校验
         :return: 网盘候选列表；模块不可用时为空列表
         """
         return (
             self._module_dispatcher.execute_system_modules(
-                "search_netdisk_torrents", None, site=site, keyword=keyword, mtype=mtype, page=page
+                "search_netdisk_torrents",
+                None,
+                site=site,
+                keyword=keyword,
+                mtype=mtype,
+                page=page,
+                progressive=progressive,
             )
             or []
         )
@@ -917,6 +925,7 @@ class ChainBase(RecognitionMixin, MessageProcessingMixin, NotificationMixin, met
         keyword: str,
         mtype: Optional[MediaType] = None,
         page: Optional[int] = 0,
+        progressive: bool = False,
     ) -> List[TorrentInfo]:
         """
         异步搜索一个网盘站点（CD 或 PS）的网盘分享资源。
@@ -925,11 +934,18 @@ class ChainBase(RecognitionMixin, MessageProcessingMixin, NotificationMixin, met
         :param keyword: 搜索关键词
         :param mtype: 媒体类型
         :param page: 页码
+        :param progressive: 是否先返回待确认候选并在后台逐条校验
         :return: 网盘候选列表；模块不可用时为空列表
         """
         return (
             await self._module_dispatcher.async_execute_system_modules(
-                "async_search_netdisk_torrents", None, site=site, keyword=keyword, mtype=mtype, page=page
+                "async_search_netdisk_torrents",
+                None,
+                site=site,
+                keyword=keyword,
+                mtype=mtype,
+                page=page,
+                progressive=progressive,
             )
             or []
         )

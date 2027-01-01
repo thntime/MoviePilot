@@ -1432,6 +1432,8 @@ class DownloadSubmissionOwner(_DownloadResourceOwner):
             return None, "下载上下文缺少媒体、元数据或种子信息"
         is_netdisk = str(getattr(torrent, "download_type", "torrent") or "torrent") == "netdisk"
         is_musicdock = str(getattr(torrent, "download_type", "torrent") or "torrent") == "musicdock"
+        if is_netdisk and getattr(torrent, "verification_state", None) == "pending":
+            return None, "网盘候选尚未校验完成，请等待校验通过后再下载"
         rejection = self._netdisk_platform_rejection(torrent)
         if rejection:
             return None, rejection

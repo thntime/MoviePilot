@@ -2,6 +2,7 @@
 站点与插件资源搜索的并发分发、预算控制与结果归集。
 """
 
+import asyncio
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, Future, wait
@@ -11,6 +12,7 @@ from datetime import datetime
 from typing import Any, AsyncGenerator, Awaitable, Callable, Dict, Iterator, List, Optional, Set
 
 from app.application.configuration import get_configured_system_config
+from app.application.netdisk.verification import NetdiskVerificationHub
 from app.application.site.observation import (
     SiteSearchObservation,
     capture_site_search_observation,
@@ -1007,6 +1009,7 @@ class SearchProviderOwner(_SearchProviderSyncOwner):
         should_continue: Callable[[SiteIndexer, List[Any]], bool],
         task_owner: str,
         subtitle: bool,
+        progressive: bool = False,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """
         统一管理 provider 进度生命周期，并把 batch 投影为流式事件。
@@ -1024,6 +1027,8 @@ class SearchProviderOwner(_SearchProviderSyncOwner):
 
         started_at = datetime.now()
         last_total_items = len(initial_items)
+        confirmed_items = len(initial_items)
+        pending_jobs: Dict[str, tuple[SiteIndexer, int]] = {}
         site_durations: Dict[str, tuple[str, float]] = {}
         # 既有流式协议约定插件资源先于站点进度发布；列表入口也消费同一事件流。
         if initial_items:
@@ -1056,6 +1061,15 @@ class SearchProviderOwner(_SearchProviderSyncOwner):
             async with aclosing(batches):
                 async for batch in batches:
                     last_total_items = batch.total_items
+                    if progressive:
+                        for item in batch.items:
+                            job_id = getattr(item, "verification_job_id", None)
+                            if job_id:
+                                pending_jobs[job_id] = (batch.site, batch.page)
+                            elif getattr(item, "verification_state", None) != "pending":
+                                confirmed_items += 1
+                    else:
+                        confirmed_items += len(batch.items)
                     duration_key = _site_duration_key(batch.site)
                     previous = site_durations.get(duration_key)
                     site_durations[duration_key] = (
@@ -1068,6 +1082,39 @@ class SearchProviderOwner(_SearchProviderSyncOwner):
                         label=label,
                         progress=progress,
                     )
+
+            if pending_jobs:
+                hub = NetdiskVerificationHub.shared()
+                await progress.update(value=99, text="正在校验网盘候选 ...")
+                while pending_jobs:
+                    progressed = False
+                    for job_id in list(pending_jobs):
+                        update = hub.poll(job_id)
+                        items = update.get("items") or []
+                        if items:
+                            confirmed_items += len(items)
+                            progressed = True
+                            site, page_number = pending_jobs[job_id]
+                            yield {
+                                "type": "append",
+                                "stage": "searching",
+                                "value": 99,
+                                "text": "正在校验网盘候选 ...",
+                                "items": items,
+                                "site": site.get("name"),
+                                "site_id": site.get("id"),
+                                "page": page_number,
+                                "finished": total,
+                                "total": total,
+                                "total_items": confirmed_items,
+                                "verification_update": True,
+                            }
+                        if update.get("done"):
+                            pending_jobs.pop(job_id, None)
+                            progressed = True
+                    if pending_jobs and not progressed:
+                        await asyncio.sleep(0.2)
+                last_total_items = confirmed_items
 
             elapsed = (datetime.now() - started_at).seconds
             done_text = (
@@ -1087,6 +1134,7 @@ class SearchProviderOwner(_SearchProviderSyncOwner):
         page: Optional[int],
         area: Optional[str],
         mtype: Optional[MediaType],
+        streaming: bool = False,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """
         构造种子 provider 的 canonical 事件流。
@@ -1114,6 +1162,7 @@ class SearchProviderOwner(_SearchProviderSyncOwner):
                     keyword=_site_keyword(site, search_keyword, mediainfo),
                     mtype=media_type,
                     page=page_number,
+                    progressive=streaming,
                 )
             if _is_musicdock_site(site):
                 return await self.async_search_musicdock_torrents(
@@ -1152,6 +1201,7 @@ class SearchProviderOwner(_SearchProviderSyncOwner):
             should_continue=should_continue,
             task_owner="chain.search.media.site_page",
             subtitle=False,
+            progressive=streaming,
         )
         async with aclosing(events):
             async for event in events:
@@ -1177,6 +1227,7 @@ class SearchProviderOwner(_SearchProviderSyncOwner):
             page=page,
             area=area,
             mtype=mtype,
+            streaming=False,
         )
         async with aclosing(events):
             async for event in events:
@@ -1203,6 +1254,7 @@ class SearchProviderOwner(_SearchProviderSyncOwner):
             page=page,
             area=area,
             mtype=mtype,
+            streaming=True,
         )
         async with aclosing(events):
             async for event in events:

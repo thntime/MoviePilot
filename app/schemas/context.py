@@ -419,6 +419,8 @@ class TorrentInfo(OptionalMediaIdentityMixin, BaseModel):
     netdisk_platform: Optional[str] = Field(default=None, description="网盘平台标识，例如 quark/115/pan123")
     share_password: Optional[str] = Field(default=None, description="网盘分享链接的提取码，无提取码时为空")
     netdisk_share_token: Optional[str] = Field(default=None, description="网盘分享令牌，候选透传后下载阶段复用")
+    verification_state: Optional[str] = Field(default=None, description="网盘候选校验状态；pending 表示待确认，verified 表示已确认")
+    verification_job_id: Optional[str] = Field(default=None, description="后台校验任务标识，供搜索流轮询校验进度")
 
 
 class SubtitleInfo(BaseModel):

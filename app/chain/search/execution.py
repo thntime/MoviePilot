@@ -260,8 +260,16 @@ class SearchExecutionOwner:
                 batch: List[TorrentInfo] = []
                 async for event in SearchExecutionOwner._provider_events(owner, step, streaming):
                     items = event.pop("items", []) or []
-                    batch.extend(items)
-                    raw_count += len(items)
+                    verification_update = bool(event.get("verification_update"))
+                    pending_ids = {
+                        id(item)
+                        for item in items
+                        if getattr(item, "verification_state", None) == "pending"
+                    }
+                    confirmed_items = [item for item in items if id(item) not in pending_ids]
+                    batch.extend(confirmed_items)
+                    if not verification_update:
+                        raw_count += len(items)
                     if streaming:
                         previews = await run_in_threadpool(_candidate_contexts, step.params["mediainfo"], items)
                         yield {

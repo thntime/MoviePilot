@@ -9,6 +9,8 @@ import pytest
 
 import app.chain.search.provider as search_module
 from app.chain.search import SearchChain
+from app.application.netdisk.verification import NetdiskVerificationHub
+from app.domain.context import TorrentInfo
 
 
 class _Progress:
@@ -376,3 +378,57 @@ async def test_provider_failure_always_ends_progress(monkeypatch) -> None:
             pass
 
     assert ended == [True]
+
+
+@pytest.mark.asyncio
+async def test_provider_progressive_publishes_pending_then_verified(monkeypatch) -> None:
+    """
+    渐进式网盘搜索先发布待确认候选，后台校验通过后再追加已确认结果。
+    """
+    chain = _make_chain()
+    monkeypatch.setattr(search_module, "AsyncProgressHelper", _Progress)
+    hub = NetdiskVerificationHub.shared()
+    job_id = hub.create(site_id=1, site_name="PanSou", page=0)
+    pending = TorrentInfo(
+        title="待确认",
+        download_type="netdisk",
+        verification_state="pending",
+        verification_job_id=job_id,
+    )
+    verified = TorrentInfo(
+        title="已确认",
+        download_type="netdisk",
+        verification_state="verified",
+        verification_job_id=job_id,
+    )
+    hub.publish(job_id, verified)
+    hub.finish(job_id, 1)
+
+    async def search_page(_site: dict, _page: int) -> list[TorrentInfo]:
+        """
+        返回一条带后台校验任务的待确认候选。
+        """
+        return [pending]
+
+    iterator = chain._iter_provider_events(
+        keyword="demo",
+        indexer_sites=[{"id": 1, "name": "PanSou"}],
+        search_pages=[0],
+        initial_items=[],
+        initial_page=None,
+        search_page=search_page,
+        should_continue=lambda _site, _items: False,
+        task_owner="test.search.provider.progressive",
+        subtitle=False,
+        progressive=True,
+    )
+
+    events = [event async for event in iterator]
+    appends = [event for event in events if event.get("type") == "append"]
+
+    assert appends[0]["items"][0].verification_state == "pending"
+    assert any(
+        event.get("verification_update")
+        and event["items"][0].title == "已确认"
+        for event in appends
+    )

@@ -63,6 +63,34 @@ def test_small_replace_event_keeps_original_protocol(monkeypatch):
     assert list(search_endpoint._iter_replace_event_batches(source_event)) == [source_event]
 
 
+def test_verification_update_is_not_merged_into_pending_append():
+    """
+    待确认候选与后台校验更新必须分开投递，避免校验更新吞掉待确认数量。
+    """
+    async def _source():
+        """
+        依次输出待确认追加和已确认更新。
+        """
+        yield {"type": "append", "items": [1], "total_items": 1}
+        yield {
+            "type": "append",
+            "items": [2],
+            "total_items": 1,
+            "verification_update": True,
+        }
+
+    async def _collect():
+        """
+        收集批处理后的搜索事件。
+        """
+        return [event async for event in search_endpoint._iter_batched_search_events(_source())]
+
+    events = asyncio.run(_collect())
+
+    assert [event["items"] for event in events] == [[1], [2]]
+    assert events[1].get("verification_update") is True
+
+
 def test_batched_search_events_emit_heartbeat_while_source_is_idle(monkeypatch):
     """
     上游长时间无业务事件时应持续输出心跳，避免连接被空闲超时关闭。

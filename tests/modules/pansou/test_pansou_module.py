@@ -5,12 +5,15 @@
 """
 
 import json
+import time
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 import pytest
 
 from app.application.netdisk.resolve import NetdiskResolveService, ResolvedShare
+from app.application.netdisk.search_index import reset_search_index
+from app.application.netdisk.verification import NetdiskVerificationHub
 from app.domain.netdisk import (
     NetdiskError,
     NetdiskErrorCode,
@@ -251,6 +254,93 @@ def test_search_parses_merge_response_into_candidates(
     assert candidate.site == 7
 
 
+def test_progressive_search_returns_pending_then_publishes_verified(
+    server: FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    渐进式搜索先返回待确认候选，后台只发布校验通过的候选。
+    """
+    server.responses["/api/search"] = FakeResponse(_merge_payload({
+        "quark": [
+            {"url": "https://pan.quark.cn/s/live1", "note": "有效资源"},
+            {"url": "https://pan.quark.cn/s/dead1", "note": "失效资源"},
+        ],
+    }))
+    _install_walk(
+        monkeypatch,
+        files={"live1": [ShareFile(file_id="f1", name="有效资源.mkv", size=1024)]},
+        errors={"dead1": NetdiskError(NetdiskErrorCode.SHARE_INVALID, "分享不存在")},
+    )
+
+    pending = PansouModule().search_netdisk_torrents(_ps_site(), "火影", progressive=True)
+
+    assert pending is not None
+    assert len(pending) == 2
+    assert {item.verification_state for item in pending} == {"pending"}
+    job_id = pending[0].verification_job_id
+    assert job_id
+    assert all(item.verification_job_id == job_id for item in pending)
+
+    hub = NetdiskVerificationHub.shared()
+    verified = []
+    deadline = time.monotonic() + 3
+    while time.monotonic() < deadline:
+        update = hub.poll(job_id)
+        verified.extend(update["items"])
+        if update["done"]:
+            break
+        time.sleep(0.01)
+
+    assert [item.title for item in verified] == ["有效资源"]
+    assert verified[0].verification_state == "verified"
+
+
+def test_search_uses_persistent_index_after_restart(
+    server: FakeServer,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    同一分享、媒体和规则版本在新搜索实例中命中持久索引，不再真实取链。
+    """
+    server.responses["/api/search"] = FakeResponse(_merge_payload({
+        "quark": [{
+            "url": "https://pan.quark.cn/s/persisted1",
+            "note": "火影忍者 全集 1080p",
+        }],
+    }))
+    _install_walk(monkeypatch, files={
+        "persisted1": [ShareFile(file_id="f1", name="火影忍者 全集 1080p.mkv", size=1024)],
+    })
+    reset_search_index()
+    first = PansouModule().search_netdisk_torrents(_ps_site(), "火影")
+    assert first is not None
+    assert [item.title for item in first] == ["火影忍者 全集 1080p"]
+
+    reset_search_index()
+
+    def fail_inspect(*args: Any, **kwargs: Any) -> Any:
+        """
+        持久索引命中时不得再次真实取链。
+        """
+        raise AssertionError("不应再次校验已持久化的分享")
+
+    def fail_job(*args: Any, **kwargs: Any) -> Any:
+        """
+        全部命中索引时不应再创建后台校验任务。
+        """
+        raise AssertionError("全部命中索引时不应创建校验任务")
+
+    monkeypatch.setattr(PansouModule, "_inspect_share", fail_inspect)
+    monkeypatch.setattr(PansouModule, "_start_verification_job", fail_job)
+    second = PansouModule().search_netdisk_torrents(_ps_site(), "火影", progressive=True)
+
+    assert second is not None
+    assert [item.title for item in second] == ["火影忍者 全集 1080p"]
+    assert second[0].verification_state == "verified"
+    assert second[0].verification_job_id is None
+
+
 def test_search_strips_channel_note_prefix_from_title(
     server: FakeServer,
     monkeypatch: pytest.MonkeyPatch,
@@ -473,7 +563,7 @@ def test_async_search_delegates_to_sync(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setattr(
         PansouModule,
         "search_netdisk_torrents",
-        lambda self, site, keyword, mtype=None, page=0: [],
+        lambda self, site, keyword, mtype=None, page=0, progressive=False: [],
     )
 
     assert asyncio_run(module.async_search_netdisk_torrents(_ps_site(), "火影")) == []

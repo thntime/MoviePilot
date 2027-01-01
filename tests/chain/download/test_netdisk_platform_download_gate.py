@@ -115,6 +115,37 @@ def test_enabled_platform_still_prepares_download(
     assert error is None
 
 
+def test_chain_rejects_pending_netdisk_candidate_before_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """
+    尚未完成校验的网盘候选在准备阶段直接拒绝，不能进入下载器或失败冷却。
+    """
+    monkeypatch.setattr(
+        download_submission,
+        "enabled_platforms",
+        lambda: frozenset(NetdiskPlatform),
+    )
+    context = _netdisk_context("quark")
+    context.torrent_info.verification_state = "pending"
+    chain = DownloadChain()
+    dispatched = Mock()
+    recorded_failure = Mock()
+    monkeypatch.setattr(chain, "download", dispatched)
+    monkeypatch.setattr(chain, "_record_download_failure", recorded_failure)
+
+    download_hash, reason = chain.download_single(
+        context=context,
+        episodes={1},
+        return_detail=True,
+    )
+
+    assert download_hash is None
+    assert "尚未校验" in reason
+    dispatched.assert_not_called()
+    recorded_failure.assert_not_called()
+
+
 def test_module_rejects_disabled_platform_without_task(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

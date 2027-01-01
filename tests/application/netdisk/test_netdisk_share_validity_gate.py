@@ -5,12 +5,16 @@
 确认的分享、搜索阶段先查分享黑名单。全部用例使用本地替身，不访问真实网络。
 """
 
+import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from typing import Any, Dict, List, Optional
 
 import pytest
 
 from app.adapters.external.netdisk import quark as quark_module
 from app.adapters.external.netdisk import uc as uc_module
+from app.application.netdisk.search_index import QUALITY_RULE_VERSION, get_search_index
 from app.domain.context import TorrentInfo
 from app.domain.netdisk import NetdiskErrorCode, NetdiskPlatform, ShareFile
 from app.modules.cloudsaver import CloudSaverModule
@@ -291,6 +295,137 @@ def test_pansou_filter_drops_blacklisted_share(
 
     assert [item.title for item in results] == ["有效资源"]
     assert called == ["live1"]
+
+
+def test_pansou_concurrent_same_share_validates_once(
+    monkeypatch: pytest.MonkeyPatch,
+    pansou_cache: Any,
+) -> None:
+    """
+    两个并发搜索命中同一分享时只发生一次真实校验。
+    """
+    del pansou_cache
+    calls: List[str] = []
+    gate = Barrier(2)
+
+    def fake_inspect(
+        self: Any,
+        torrent: TorrentInfo,
+        cached_detail: Any = None,
+        media_type: Any = None,
+        target_names: Any = (),
+    ) -> Any:
+        """
+        记录真实取链次数，并停留片刻让并发请求进入单飞等待。
+        """
+        del self, cached_detail, media_type, target_names
+        calls.append(str(torrent.enclosure or ""))
+        time.sleep(0.2)
+        return _quark_detail(), True
+
+    monkeypatch.setattr(PansouModule, "_inspect_share", fake_inspect)
+    monkeypatch.setattr(
+        "app.application.netdisk.share_blacklist.get_share_blacklist",
+        lambda: _FakeBlacklist(set()),
+    )
+
+    def run() -> List[TorrentInfo]:
+        """
+        在屏障后同时开始一次搜索校验。
+        """
+        gate.wait()
+        return PansouModule()._filter_alive_shares(
+            {"id": 7, "name": "PanSou"},
+            [_torrent("concurrent1", "并发资源")],
+            "电视剧",
+            ("并发资源",),
+        )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(executor.map(lambda _: run(), range(2)))
+
+    assert all([item.title for item in result] == ["并发资源"] for result in results)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("state", ["invalid", "quality"])
+def test_pansou_persistent_non_verified_state_is_not_available(
+    state: str,
+    monkeypatch: pytest.MonkeyPatch,
+    pansou_cache: Any,
+) -> None:
+    """
+    持久索引里的失效、无法确认或质量不符记录不能标成可用，也不能触发真实取链。
+    """
+    del pansou_cache
+    site = {"id": 7, "name": "PanSou"}
+    torrent = _torrent("persist-bad", "测试资源")
+    module = PansouModule()
+    index = get_search_index()
+    index.put(
+        site_id=module._index_site_id(site),
+        share_key=module._share_identity(torrent),
+        media_key=module._index_media_key("电视剧", ("测试资源",)),
+        rule_version=QUALITY_RULE_VERSION,
+        state=state,
+        detail=None,
+        title=torrent.title or "",
+        ttl_seconds=60,
+    )
+    called: List[str] = []
+
+    def fail_inspect(*args: Any, **kwargs: Any) -> Any:
+        """
+        非已验证记录不得触发取链。
+        """
+        del args
+        called.append(str(kwargs))
+        raise AssertionError("非已验证索引记录不应触发取链")
+
+    monkeypatch.setattr(PansouModule, "_inspect_share", fail_inspect)
+    results = module._filter_alive_shares(site, [torrent], "电视剧", ("测试资源",))
+
+    assert results == []
+    assert called == []
+
+
+def test_pansou_persistent_undecidable_is_revalidated(
+    monkeypatch: pytest.MonkeyPatch,
+    pansou_cache: Any,
+) -> None:
+    """
+    上一次无法确认的记录不能当已验证展示，允许重新校验但失败时仍不展示。
+    """
+    del pansou_cache
+    site = {"id": 7, "name": "PanSou"}
+    torrent = _torrent("persist-undecidable", "测试资源")
+    module = PansouModule()
+    index = get_search_index()
+    index.put(
+        site_id=module._index_site_id(site),
+        share_key=module._share_identity(torrent),
+        media_key=module._index_media_key("电视剧", ("测试资源",)),
+        rule_version=QUALITY_RULE_VERSION,
+        state="undecidable",
+        detail=None,
+        title=torrent.title or "",
+        ttl_seconds=60,
+    )
+    called: List[str] = []
+
+    def still_unverified(self: Any, *args: Any, **kwargs: Any) -> Any:
+        """
+        重新校验仍无法确认，不能放行。
+        """
+        del self, args, kwargs
+        called.append(str(torrent.enclosure))
+        return {"alive": True, "unverified": True}, True
+
+    monkeypatch.setattr(PansouModule, "_inspect_share", still_unverified)
+    results = module._filter_alive_shares(site, [torrent], "电视剧", ("测试资源",))
+
+    assert results == []
+    assert called == ["https://pan.quark.cn/s/persist-undecidable"]
 
 
 def test_cloudsaver_filter_drops_undecidable(

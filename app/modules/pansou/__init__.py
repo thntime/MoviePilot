@@ -5,14 +5,24 @@ PanSou 网盘搜索模块，按 PS 站点地址搜索 PanSou 并把链接展开�
 from __future__ import annotations
 
 import asyncio
+import copy
 import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 from app.application.netdisk import candidates
+from app.application.netdisk.search_index import (
+    INVALID_TTL_SECONDS,
+    QUALITY_RULE_VERSION,
+    QUALITY_TTL_SECONDS,
+    UNDECIDABLE_TTL_SECONDS,
+    VERIFIED_TTL_SECONDS,
+    get_search_index,
+)
+from app.application.netdisk.verification import NetdiskVerificationHub
 from app.application.site.observation import report_site_search_outcome, report_site_search_page
 from app.domain.context import TorrentInfo
 from app.domain.netdisk import parse_share_link
@@ -366,6 +376,106 @@ class PansouModule(_ModuleBase):
         return f"{site.get('id') or site.get('url')}:{identity}"
 
     @staticmethod
+    def _index_site_id(site: Dict[str, Any]) -> str:
+        """
+        构造持久索引中的站点标识。
+        """
+        return str(site.get("id") or site.get("url") or site.get("name") or "")
+
+    @staticmethod
+    def _index_media_key(media_type: Optional[Any], target_names: Tuple[str, ...]) -> str:
+        """
+        构造持久索引中的媒体身份；类型与目标名称共同决定质量门结论。
+        """
+        type_value = getattr(media_type, "value", media_type)
+        names = "|".join(sorted({str(name).strip() for name in target_names if str(name).strip()}))
+        return f"{type_value or ''}:{names}"
+
+    @staticmethod
+    def _index_title(torrent: TorrentInfo) -> str:
+        """
+        返回用于判断标题变化后是否仍可复用质量结论的标题文本。
+        """
+        return str(torrent.title or "")
+
+    @staticmethod
+    def _index_get(
+        index: Any,
+        *,
+        site_id: str,
+        share_key: str,
+        media_key: str,
+        rule_version: str,
+        title: str,
+    ) -> Any:
+        """
+        读取持久索引；索引故障时退回真实校验，不阻断搜索。
+        """
+        try:
+            return index.get(
+                site_id=site_id,
+                share_key=share_key,
+                media_key=media_key,
+                rule_version=rule_version,
+                title=title,
+            )
+        except Exception as error:  # noqa: BLE001 - 索引故障不能影响正常搜索
+            logger.warning(f"网盘搜索索引读取失败，继续真实校验：{type(error).__name__} {error}")
+            return None
+
+    @staticmethod
+    def _index_put(
+        index: Any,
+        *,
+        site_id: str,
+        share_key: str,
+        media_key: str,
+        rule_version: str,
+        state: str,
+        detail: Optional[Dict[str, Any]],
+        title: str,
+        ttl_seconds: float,
+    ) -> None:
+        """
+        写入持久索引；写入失败只记录告警，不改变搜索结果。
+        """
+        try:
+            index.put(
+                site_id=site_id,
+                share_key=share_key,
+                media_key=media_key,
+                rule_version=rule_version,
+                state=state,
+                detail=detail,
+                title=title,
+                ttl_seconds=ttl_seconds,
+            )
+        except Exception as error:  # noqa: BLE001 - 索引故障不能影响正常搜索
+            logger.warning(f"网盘搜索索引写入失败：{type(error).__name__} {error}")
+
+    def _inspect_with_singleflight(
+        self,
+        index: Any,
+        singleflight_key: str,
+        torrent: TorrentInfo,
+        cached_detail: Optional[Dict[str, Any]],
+        media_type: Optional[Any],
+        target_names: Tuple[str, ...],
+    ) -> Tuple[Optional[Dict[str, Any]], bool]:
+        """
+        对同一分享、媒体与规则版本的并发校验只执行一次真实取链。
+        """
+        return index.singleflight(
+            singleflight_key,
+            lambda: self._inspect_share(
+                torrent,
+                cached_detail,
+                media_type,
+                target_names,
+            ),
+        )
+
+    @staticmethod
     def _cached_alive(key: str) -> Optional[Tuple[bool, Optional[Dict[str, Any]]]]:
         """
         读取缓存中的分享有效性与分享详情。
@@ -621,6 +731,7 @@ class PansouModule(_ModuleBase):
         torrents: List[TorrentInfo],
         media_type: Optional[Any] = None,
         target_names: Tuple[str, ...] = (),
+        on_verified: Optional[Callable[[TorrentInfo], None]] = None,
     ) -> List[TorrentInfo]:
         """
         只保留确认有效的分享，候选全量检查，不按条数截断。
@@ -632,6 +743,8 @@ class PansouModule(_ModuleBase):
         :param site: PS 站点配置
         :param torrents: 去重后的网盘候选
         :param media_type: 目标媒体类型，用于按影视或音乐分流判定
+        :param target_names: 目标作品名集合，供质量门判断内容是否相关
+        :param on_verified: 每确认一条有效候选时立即调用的回调；用于渐进式搜索
         :return: 确认有效的候选，保持原顺序
         """
         if not torrents:
@@ -644,30 +757,75 @@ class PansouModule(_ModuleBase):
         )
         alive_flags: Dict[int, bool] = {}
         dropped = {"invalid": 0, "undecidable": 0, "quality": 0, "blocked": 0}
-        pending: List[Tuple[TorrentInfo, str, Optional[Dict[str, Any]]]] = []
+        pending: List[Tuple[TorrentInfo, str, Optional[Dict[str, Any]], str, str]] = []
+        index = get_search_index()
+        site_id = self._index_site_id(site)
+        media_key = self._index_media_key(media_type, target_names)
+        rule_version = QUALITY_RULE_VERSION
         for torrent in ordered:
             if self._blacklist_hit(torrent):
                 alive_flags[id(torrent)] = False
                 dropped["blocked"] += 1
                 continue
-            cache_key = self._alive_cache_key(site, self._share_identity(torrent))
+            share_key = self._share_identity(torrent)
+            title = self._index_title(torrent)
+            indexed = self._index_get(
+                index,
+                site_id=site_id,
+                share_key=share_key,
+                media_key=media_key,
+                rule_version=rule_version,
+                title=title,
+            )
+            if indexed is not None:
+                if indexed.state == "verified":
+                    torrent.verification_state = "verified"
+                    if on_verified is not None:
+                        on_verified(torrent)
+                    alive_flags[id(torrent)] = True
+                    continue
+                if indexed.state in {"invalid", "quality"}:
+                    alive_flags[id(torrent)] = False
+                    dropped[indexed.state] += 1
+                    continue
+            cache_key = self._alive_cache_key(site, share_key)
             cached = self._cached_alive(cache_key)
             if cached is not None and not cached[0]:
                 alive_flags[id(torrent)] = False
                 dropped["invalid"] += 1
+                self._index_put(
+                    index,
+                    site_id=site_id,
+                    share_key=share_key,
+                    media_key=media_key,
+                    rule_version=rule_version,
+                    state="invalid",
+                    detail=None,
+                    title=title,
+                    ttl_seconds=INVALID_TTL_SECONDS,
+                )
                 continue
-            pending.append((torrent, cache_key, cached[1] if cached else None))
+            pending.append((torrent, cache_key, cached[1] if cached else None, share_key, title))
         if pending:
             executor = ThreadPoolExecutor(max_workers=_ALIVE_WORKERS)
             try:
-                futures = {
-                    executor.submit(
-                self._inspect_share, torrent, cached_detail, media_type, target_names
-            ): (torrent, cache_key)
-                    for torrent, cache_key, cached_detail in pending
-                }
+                futures = {}
+                for torrent, cache_key, cached_detail, share_key, title in pending:
+                    singleflight_key = (
+                        f"{site_id}|{share_key}|{media_key}|{rule_version}|{title}"
+                    )
+                    future = executor.submit(
+                        self._inspect_with_singleflight,
+                        index,
+                        singleflight_key,
+                        torrent,
+                        cached_detail,
+                        media_type,
+                        target_names,
+                    )
+                    futures[future] = (torrent, cache_key, share_key, title)
                 for future in as_completed(futures, timeout=_ALIVE_BUDGET_SECONDS):
-                    torrent, cache_key = futures[future]
+                    torrent, cache_key, share_key, title = futures[future]
                     try:
                         detail, passed = future.result()
                     except Exception:  # noqa: BLE001 - 无法判定同样不展示
@@ -676,18 +834,65 @@ class PansouModule(_ModuleBase):
                         detail, passed = {"alive": True, "unverified": True}, True
                     if not detail.get("alive"):
                         self._store_alive(cache_key, False)
+                        self._index_put(
+                            index,
+                            site_id=site_id,
+                            share_key=share_key,
+                            media_key=media_key,
+                            rule_version=rule_version,
+                            state="invalid",
+                            detail=None,
+                            title=title,
+                            ttl_seconds=INVALID_TTL_SECONDS,
+                        )
                         alive_flags[id(torrent)] = False
                         dropped["invalid"] += 1
                         continue
                     if detail.get("unverified"):
+                        self._index_put(
+                            index,
+                            site_id=site_id,
+                            share_key=share_key,
+                            media_key=media_key,
+                            rule_version=rule_version,
+                            state="undecidable",
+                            detail=None,
+                            title=title,
+                            ttl_seconds=UNDECIDABLE_TTL_SECONDS,
+                        )
                         alive_flags[id(torrent)] = False
                         dropped["undecidable"] += 1
                         continue
                     if not passed:
+                        self._index_put(
+                            index,
+                            site_id=site_id,
+                            share_key=share_key,
+                            media_key=media_key,
+                            rule_version=rule_version,
+                            state="quality",
+                            detail=detail,
+                            title=title,
+                            ttl_seconds=QUALITY_TTL_SECONDS,
+                        )
                         alive_flags[id(torrent)] = False
                         dropped["quality"] += 1
                         continue
                     self._store_alive(cache_key, True, detail)
+                    self._index_put(
+                        index,
+                        site_id=site_id,
+                        share_key=share_key,
+                        media_key=media_key,
+                        rule_version=rule_version,
+                        state="verified",
+                        detail=detail,
+                        title=title,
+                        ttl_seconds=VERIFIED_TTL_SECONDS,
+                    )
+                    torrent.verification_state = "verified"
+                    if on_verified is not None:
+                        on_verified(torrent)
                     alive_flags[id(torrent)] = True
             except TimeoutError:
                 logger.debug("PS 站点分享有效性检查超时，未完成的候选按无法确认丢弃")
@@ -708,12 +913,72 @@ class PansouModule(_ModuleBase):
         )
         return kept
 
+    def _start_verification_job(
+        self,
+        site: Dict[str, Any],
+        torrents: List[TorrentInfo],
+        media_type: Optional[Any],
+        target_names: Tuple[str, ...],
+        page: int,
+    ) -> str:
+        """
+        启动后台分享校验任务，并立即返回任务标识。
+
+        :param site: PS 站点配置
+        :param torrents: 去重后的网盘候选
+        :param media_type: 目标媒体类型
+        :param target_names: 目标作品名集合
+        :param page: 触发校验的站点页码
+        :return: 后台校验任务标识
+        """
+        hub = NetdiskVerificationHub.shared()
+        job_id = hub.create(
+            site_id=site.get("id"),
+            site_name=site.get("name"),
+            page=page,
+        )
+        for torrent in torrents:
+            torrent.verification_job_id = job_id
+
+        def publish_verified(torrent: TorrentInfo) -> None:
+            """
+            把新确认的候选副本交给轮询方。
+            """
+            hub.publish(job_id, torrent)
+
+        def run() -> None:
+            """
+            在后台执行全量校验，并在结束时收口任务。
+            """
+            kept_count = 0
+            try:
+                kept = self._filter_alive_shares(
+                    site,
+                    torrents,
+                    media_type,
+                    target_names,
+                    on_verified=publish_verified,
+                )
+                kept_count = len(kept)
+            except Exception as error:  # noqa: BLE001 - 后台任务异常不能让任务永久悬挂
+                logger.warning(f"PS 站点后台分享校验失败：{type(error).__name__} {error}")
+            finally:
+                hub.finish(job_id, kept_count)
+
+        threading.Thread(
+            target=run,
+            name=f"pansou-verify-{job_id[:8]}",
+            daemon=True,
+        ).start()
+        return job_id
+
     def search_netdisk_torrents(
         self,
         site: Dict[str, Any],
         keyword: str,
         mtype: Optional[Any] = None,
         page: int = 0,
+        progressive: bool = False,
     ) -> Optional[List[TorrentInfo]]:
         """
         搜索一个 PS 站点的网盘分享，并把每条链接展开为候选。
@@ -722,6 +987,7 @@ class PansouModule(_ModuleBase):
         :param keyword: 搜索关键词
         :param mtype: 媒体类型，用于区分影视与音乐的质量门判据
         :param page: 页码，PanSou 搜索不使用
+        :param progressive: 是否立即返回待确认候选并在后台逐条校验
         :return: 网盘候选列表；非 ps 站点返回 None，失败时返回空列表
         """
         if not isinstance(site, dict) or site.get("kind") != "ps":
@@ -750,9 +1016,55 @@ class PansouModule(_ModuleBase):
             logger.warn(f"PS 站点 {site_name} 网盘搜索失败：{err}")
             report_site_search_outcome(attempted=True, outcome="error", error=str(err))
             return []
-        torrents = self._filter_alive_shares(
-            site, self._build_torrents(site, entries), mtype, (str(keyword or ""),)
-        )
+        torrents = self._build_torrents(site, entries)
+        if progressive and torrents:
+            index = get_search_index()
+            site_id = self._index_site_id(site)
+            media_key = self._index_media_key(mtype, (str(keyword or ""),))
+            rule_version = QUALITY_RULE_VERSION
+            unresolved: List[TorrentInfo] = []
+            for torrent in torrents:
+                entry = self._index_get(
+                    index,
+                    site_id=site_id,
+                    share_key=self._share_identity(torrent),
+                    media_key=media_key,
+                    rule_version=rule_version,
+                    title=self._index_title(torrent),
+                )
+                if entry is not None:
+                    if entry.state == "verified":
+                        torrent.verification_state = "verified"
+                        continue
+                    if entry.state in {"invalid", "quality"}:
+                        continue
+                unresolved.append(torrent)
+            job_id = ""
+            if unresolved:
+                job_id = self._start_verification_job(
+                    site,
+                    unresolved,
+                    mtype,
+                    (str(keyword or ""),),
+                    page,
+                )
+            unresolved_ids = {id(torrent) for torrent in unresolved}
+            items = []
+            for torrent in torrents:
+                if id(torrent) in unresolved_ids:
+                    item = copy.copy(torrent)
+                    item.verification_state = "pending"
+                    item.verification_job_id = job_id
+                    items.append(item)
+                elif torrent.verification_state == "verified":
+                    items.append(torrent)
+            report_site_search_outcome(attempted=True, outcome="success")
+            report_site_search_page(raw_count=len(items), has_more=False)
+            return items
+        if not progressive:
+            torrents = self._filter_alive_shares(
+                site, torrents, mtype, (str(keyword or ""),)
+            )
         report_site_search_outcome(attempted=True, outcome="success")
         report_site_search_page(raw_count=len(torrents), has_more=False)
         return torrents
@@ -763,11 +1075,19 @@ class PansouModule(_ModuleBase):
         keyword: str,
         mtype: Optional[Any] = None,
         page: int = 0,
+        progressive: bool = False,
     ) -> Optional[List[TorrentInfo]]:
         """
         异步搜索一个 PS 站点的网盘分享，阻塞请求放到线程池执行。
         """
-        return await asyncio.to_thread(self.search_netdisk_torrents, site, keyword, mtype, page)
+        return await asyncio.to_thread(
+            self.search_netdisk_torrents,
+            site,
+            keyword,
+            mtype,
+            page,
+            progressive,
+        )
 
     def test_netdisk_site(self, site: Dict[str, Any]) -> Optional[Tuple[bool, str]]:
         """

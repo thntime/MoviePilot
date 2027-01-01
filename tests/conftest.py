@@ -26,6 +26,26 @@ prepare_backend()
 # 隔离配置后才导入自动启用的网络守卫；pytest 需要保留此未直接调用的导入。
 from app.testing.network import block_real_network  # noqa: E402,F401
 
+
+@pytest.fixture(autouse=True)
+def _clear_netdisk_search_index():
+    """
+    每个用例前后清空持久搜索索引，避免固定分享码在用例之间串缓存。
+    """
+    from app.application.netdisk.search_index import get_search_index, reset_search_index
+
+    reset_search_index()
+    try:
+        get_search_index().clear()
+    except Exception:  # noqa: BLE001 - 测试环境未初始化配置时不影响用例收集
+        pass
+    yield
+    try:
+        get_search_index().clear()
+    except Exception:  # noqa: BLE001 - 同上
+        pass
+    reset_search_index()
+
 TResult = TypeVar("TResult")
 
 
