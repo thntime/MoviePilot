@@ -20,6 +20,7 @@ from app.application.mediaserver import (
     cached_media_server_browse_index,
     current_library_scope,
     get_builtin_media_config,
+    get_enabled_external_mediaservers,
     get_mediaserver_configs,
     library_change_path,
     media_library_scope,
@@ -30,6 +31,7 @@ from app.runtime.events import Event, eventmanager
 from app.runtime.features import media_enabled, music_enabled
 from app.runtime.gc import release_task_memory
 from app.runtime.log import logger
+from app.runtime.reload import ConfigReloadMixin
 from app.runtime.stop import runtime_stop_state
 from app.schemas.event import AuthCredentials
 from app.schemas.mediaserver import (
@@ -51,7 +53,7 @@ from app.schemas.mediaserver import (
     WebhookEventInfo,
 )
 from app.schemas.token import TokenPayload
-from app.schemas.types import EventType, MediaType
+from app.schemas.types import EventType, MediaType, SystemConfigKey
 
 lock = threading.Lock()
 _local_scan_lock = threading.Lock()
@@ -65,10 +67,18 @@ _LIBRARY_SYNC_QUERY = MediaServerQueryOptions(fields=frozenset({MediaServerField
 _EPISODE_SYNC_QUERY = MediaServerQueryOptions(fields=frozenset())
 
 
-class MediaServerChain(ChainBase):
+class MediaServerChain(ChainBase, ConfigReloadMixin):
     """
     媒体服务器处理链
     """
+
+    CONFIG_WATCH = {SystemConfigKey.MediaServers.value}
+
+    def on_config_changed(self) -> None:
+        """
+        媒体服务器配置变更后立即清理已禁用或已移除外部服务器的同步缓存。
+        """
+        self.cleanup_disabled_servers()
 
     def member_scope(self, user: TokenPayload, *, paged: bool = False) -> ContextManager[None]:
         """
@@ -1363,6 +1373,31 @@ class MediaServerChain(ChainBase):
         except Exception as exc:
             logger.warning("本地播放事件未能通知，已保存观看进度：%s", type(exc).__name__)
 
+    def cleanup_disabled_servers(self) -> int:
+        """
+        媒体服务器配置保存后立即清理已禁用或已移除外部服务器的同步缓存，
+        避免停用 Emby 等外部服务后详情与入库状态仍命中旧缓存并遮蔽本地媒体库。
+        """
+        enabled_servers = [
+            item.name
+            for item in get_mediaserver_configs()
+            if item and item.enabled and isinstance(item.name, str)
+            and item.name and item.name != LOCAL_MEDIA_SERVER
+        ]
+        with lock:
+            deleted = self.media_server_repository.delete_excluded_servers(enabled_servers)
+        if deleted:
+            logger.info(f"媒体服务器配置变更，已清理 {deleted} 条已停用或已移除服务器的缓存条目")
+        return deleted
+
+    def _cleanup_empty_external_servers(self) -> None:
+        """
+        外部媒体服务器配置已显式清空时，清除遗留的外部服务器同步缓存。
+        """
+        if get_enabled_external_mediaservers() is not None:
+            with lock:
+                self.media_server_repository.delete_excluded_servers([])
+
     @eventmanager.register(EventType.AudioTransferComplete)
     def refresh_after_audio_transfer(self, event: Event) -> None:
         """
@@ -1568,6 +1603,7 @@ class MediaServerChain(ChainBase):
                 self._execute_sync(progress_callback=progress_callback, server=server)
                 raise
             if local is not None and not get_mediaserver_configs(include_disabled=True):
+                self._cleanup_empty_external_servers()
                 if progress_callback:
                     progress_callback(value=100, text=f"本地媒体库同步完成，更新 {local[0]} 部，移除 {local[1]} 部")
                 return
@@ -1589,6 +1625,7 @@ class MediaServerChain(ChainBase):
         """
         mediaservers = get_mediaserver_configs(include_disabled=True)
         if not mediaservers:
+            self._cleanup_empty_external_servers()
             if progress_callback:
                 progress_callback(value=100, text="未配置媒体服务器，跳过同步")
             return

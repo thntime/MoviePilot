@@ -6139,6 +6139,30 @@
           "description": "上传统计倍率，例如 2 表示按实际上传量的两倍计入站点统计",
           "title": "Uploadvolumefactor"
         },
+        "verification_job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "后台校验任务标识，供搜索流轮询校验进度",
+          "title": "Verification Job Id"
+        },
+        "verification_state": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "网盘候选校验状态；pending 表示待确认，verified 表示已确认",
+          "title": "Verification State"
+        },
         "volume_factor": {
           "anyOf": [
             {

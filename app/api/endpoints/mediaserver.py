@@ -82,6 +82,7 @@ from app.application.mediaserver import (
     MediaServerQueryError,
     MediaServerQueryService,
     get_builtin_media_config,
+    get_enabled_external_mediaservers,
     get_mediaserver_configs,
     media_library_scope,
     member_library_restricted,
@@ -1937,15 +1938,22 @@ async def exists_local(
         season = meta.begin_season if meta else None
     # 返回对象
     ret_info = {}
-    # 本地数据库是否存在
-    found = await service.find_item(
-        title=meta.name if meta else None,
-        year=year,
-        mtype=mtype,
-        media_source=media_source,
-        media_id=media_id,
-        season=season,
-    )
+    # 本地数据库是否存在（已禁用或已移除的外部媒体服务器缓存不参与命中）
+    enabled_servers = get_enabled_external_mediaservers()
+    if enabled_servers is not None and not enabled_servers:
+        found = None
+    else:
+        find_kwargs: dict[str, Any] = {
+            "title": meta.name if meta else None,
+            "year": year,
+            "mtype": mtype,
+            "media_source": media_source,
+            "media_id": media_id,
+            "season": season,
+        }
+        if enabled_servers is not None:
+            find_kwargs["servers"] = enabled_servers
+        found = await service.find_item(**find_kwargs)
     if not found and getattr(_, "sub", None):
         kind = MediaType.from_agent(mtype or "") or next((t for t in MediaType if t.value == mtype), None)
         target = MediaStatusQuery(title=meta.name if meta else None, year=year, mtype=kind,
@@ -2169,6 +2177,8 @@ def _enrich_favorite_play_item(
             played=detail.played,
             unplayed_count=detail.unplayed_count,
             image=detail.poster or detail.thumb or detail.backdrop,
+            backdrop=detail.backdrop or detail.thumb,
+            genres=list(detail.genres) if detail.genres else None,
             link=detail.play_url or record.link,
             percent=detail.played_percentage,
             use_cookies=detail.use_cookies if detail.use_cookies is not None else record.use_cookies,
