@@ -449,6 +449,8 @@ This runtime model has no directly writable fields.
 - `size` (number|null; default `0.0`): 种子包含的文件总大小，单位为字节
 - `title` (string|null): 种子名称
 - `uploadvolumefactor` (number|null): 上传统计倍率，例如 2 表示按实际上传量的两倍计入站点统计
+- `verification_job_id` (string|null): 后台校验任务标识，供搜索流轮询校验进度
+- `verification_state` (string|null): 网盘候选校验状态；pending 表示待确认，verified 表示已确认
 - `volume_factor` (string|null): 促销
 
 ### `TransferRegistrationAudit`

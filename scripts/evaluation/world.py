@@ -45,8 +45,9 @@ _TORRENT_FIELDS = frozenset({
     "category", "date_elapsed", "description", "downloadvolumefactor", "enclosure", "freedate", "freedate_diff",
     "grabs", "hit_and_run", "labels", "media_id", "media_source", "page_url", "peers", "pri_order", "pubdate",
     "seeders", "site", "site_cookie", "site_downloader", "site_name", "site_order", "site_proxy", "site_ua",
-    "size", "title", "uploadvolumefactor", "volume_factor",
-    "download_type", "netdisk_platform", "share_password", "netdisk_share_token",
+  "size", "title", "uploadvolumefactor", "volume_factor",
+  "download_type", "netdisk_platform", "share_password", "netdisk_share_token",
+  "verification_job_id", "verification_state",
 })
 _SUBSCRIPTION_FIELDS = frozenset({
     "air_search_interval_minutes", "air_search_time", "air_search_weekdays", "audio_format", "audio_quality", "backdrop", "best_version", "best_version_full", "classification_policy_revision",
